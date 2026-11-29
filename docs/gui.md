@@ -467,9 +467,10 @@ Implemented in `Toolbar.tsx`.  All actions include keyboard shortcuts:
 |--------|----------|-------------|
 | Back | — | Restore previous session snapshot |
 | New | — | Clear editor and start fresh |
-| Open | `Ctrl+O` | Load a ZIP bundle (`.eescode` + companion files) |
+| Open | `Ctrl+O` | Load a ZIP bundle (`.eescode` + companion files). Uses `showOpenFilePicker` when supported so subsequent *Save* actions overwrite the opened file directly; falls back to `<input type="file">` otherwise |
 | Library | — | Drop-down that follows the taxonomy of the model library (category → sub-category → model) with a search box; lists the **verified** models only. Picking one opens the whole model folder (§7.3). The last entry opens the dashboard `/library/` with all the models |
-| Save | `Ctrl+S` | Download ZIP bundle |
+| Save | `Ctrl+S` | Save the ZIP bundle. On first save, opens the native OS Save picker (`showSaveFilePicker`) and remembers the `FileSystemFileHandle`; subsequent saves silently overwrite the same file and clear the unsaved `*` indicator. Falls back to browser download when the File System Access API is unavailable |
+| Save As | `Ctrl+Shift+S` | Always open the native OS Save picker (or prompt for a new bundle name in fallback browsers) and switch the active target file to the newly chosen `.zip` |
 | Solve | `F2` or `Ctrl+Enter` | Run async solve, stream progress via SSE. `F2` is the EES key; it also works while the editor has the focus (Monaco's own `F2`, *Rename Symbol*, is overridden) |
 | Try Harder | `F2` or `Ctrl+Enter` (after a failure) | Re-run with `deepSearch: true` — substitutes `deepSearchPipeline`, forces tearing, symbolic reduction and equation scaling (`enableEquationScaling`) on, and consults `multiStartMode`.  The Solve button morphs into Try Harder automatically when the previous run failed; editing the model, initials, or config reverts it to Solve. |
 | Debug Solve | `Ctrl+Shift+Enter` | Solve with tracing enabled, generate debug output |
@@ -1029,13 +1030,16 @@ gui/
     │   ├── session.ts             # Per-tab session ID (X-CoolSolve-Session header / ?sid=)
     │   └── types.ts               # TypeScript interfaces for all API responses (incl. parametric types)
     ├── stores/
-    │   ├── modelStore.ts          # Zustand: eescode, initials, sol, conf, parse errors, solve result, parametric studies, lookup tables, integral table, user unit overrides
+    │   ├── modelStore.ts          # Zustand: eescode, initials, sol, conf, fileHandle, dirty, parse errors, solve result, parametric studies, lookup tables, integral table, user unit overrides
     │   └── uiStore.ts             # Zustand: theme, active tabs (incl. 'lookuptables', 'integral'), panel visibility (persisted to localStorage)
+    ├── hooks/
+    │   └── useFilePersistence.ts  # Desktop-style Save, Save As, and Open workflow (File System Access API + Blob fallback)
     ├── languages/
     │   └── ees.ts                 # Monaco Monarch language definition for CoolSolve syntax
     ├── utils/
     │   ├── diagrams.ts            # Diagram definitions: empty document, debounced PUT to the session
-    │   ├── download.ts            # downloadBlob(): save a file of the server (diagram downloads)
+    │   ├── download.ts            # downloadBlob(): save a file of the server (diagram, PDF/TeX, fallback bundle downloads)
+    │   ├── filePersistence.ts     # Strictly typed File System Access API wrappers (`showSaveFilePicker`, `showOpenFilePicker`, `createWritable`)
     │   ├── library.ts             # openLibraryModel(): load a library model folder into the session; dashboard URLs
     │   └── sessionModel.ts        # showSessionModel(): editor state read back from the session (open, Back, upload, reload)
     └── components/

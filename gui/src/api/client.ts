@@ -73,6 +73,13 @@ export const api = {
   /** URL of the model bundle (ZIP) download: a plain navigation, so the session goes in the URL. */
   bundleUrl: () => withSession(`${API_BASE}/files/bundle`),
 
+  /** Fetch the current model bundle (ZIP) as a Blob (preserves per-tab session headers). */
+  getBundleBlob: async (): Promise<Blob> => {
+    const res = await apiFetch('/files/bundle');
+    if (!res.ok) throw await responseError(res);
+    return res.blob();
+  },
+
   // Health
   health: () => request<HealthResponse>('/health'),
 

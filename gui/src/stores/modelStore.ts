@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { SolveResponse, ParseError, SolvedVariable, VariableInfo, SavedParametricStudy, UserUnitOverride, LookupTableInfo, IntegralTableData, IncludeInfo, DiagramDefinition, DiagramsDocument } from '../api/types';
+import type { WritableFileHandle } from '../utils/filePersistence';
 
 /** The diagram definitions of a model that has none (utils/diagrams.ts). */
 const noDiagrams = (): DiagramsDocument => ({ format: 'coolsolve-diagrams', version: 1, diagrams: [] });
@@ -8,6 +9,8 @@ interface ModelState {
   // File state
   filePath: string;
   modelName: string;
+  /** Persistent browser File System Access handle for silent Save overwrites, or null. */
+  fileHandle: WritableFileHandle | null;
   /** Library ID ("CSL-0012") when the model was opened from the model library, else ''. */
   libraryId: string;
   eescode: string;
@@ -66,6 +69,8 @@ interface ModelState {
   setConf: (conf: string) => void;
   setFilePath: (path: string) => void;
   setModelName: (name: string) => void;
+  setFileHandle: (handle: WritableFileHandle | null) => void;
+  setDirty: (dirty: boolean) => void;
   setParseResult: (errors: ParseError[], eqCount: number, varCount: number, isSquare: boolean) => void;
   setParsedVariables: (vars: VariableInfo[]) => void;
   setIncludes: (includes: IncludeInfo[]) => void;
@@ -99,6 +104,7 @@ interface ModelState {
 export const useModelStore = create<ModelState>((set) => ({
   filePath: '',
   modelName: '',
+  fileHandle: null,
   libraryId: '',
   eescode: '',
   initials: '',
@@ -131,11 +137,16 @@ export const useModelStore = create<ModelState>((set) => ({
 
   consoleLines: [],
 
-  setEescode: (code) => set({ eescode: code, dirty: true, tryHarderAvailable: false }),
-  setInitials: (initials) => set({ initials, tryHarderAvailable: false }),
-  setConf: (conf) => set({ conf, tryHarderAvailable: false }),
+  setEescode: (code) =>
+    set((state) => (code === state.eescode ? state : { eescode: code, dirty: true, tryHarderAvailable: false })),
+  setInitials: (initials) =>
+    set((state) => (initials === state.initials ? state : { initials, dirty: true, tryHarderAvailable: false })),
+  setConf: (conf) =>
+    set((state) => (conf === state.conf ? state : { conf, dirty: true, tryHarderAvailable: false })),
   setFilePath: (path) => set({ filePath: path }),
   setModelName: (name) => set({ modelName: name }),
+  setFileHandle: (handle) => set({ fileHandle: handle }),
+  setDirty: (dirty) => set({ dirty }),
   setParseResult: (errors, eqCount, varCount, isSquare) =>
     set({ parseErrors: errors, equationCount: eqCount, variableCount: varCount, isSquare }),
   setParsedVariables: (vars) => set({ parsedVariables: vars }),
@@ -151,9 +162,9 @@ export const useModelStore = create<ModelState>((set) => ({
     set((state) => ({ consoleLines: [...state.consoleLines, line] })),
   clearConsole: () => set({ consoleLines: [] }),
   loadFile: (path, eescode, initials, sol, conf, modelName, libraryId) =>
-    set({ filePath: path, eescode, initials, sol, conf, dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, tryHarderAvailable: false, deepSearchRunning: false }),
+    set({ filePath: path, fileHandle: null, eescode, initials, sol, conf, dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, tryHarderAvailable: false, deepSearchRunning: false }),
   clearModel: () =>
-    set({ filePath: '', modelName: '', libraryId: '', eescode: '', initials: '', sol: '', conf: '', dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], parseErrors: [], equationCount: 0, variableCount: 0, isSquare: true, parametricStudies: [], parsedVariables: [], includes: [], userUnitOverrides: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, tryHarderAvailable: false, deepSearchRunning: false }),
+    set({ filePath: '', modelName: '', fileHandle: null, libraryId: '', eescode: '', initials: '', sol: '', conf: '', dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], parseErrors: [], equationCount: 0, variableCount: 0, isSquare: true, parametricStudies: [], parsedVariables: [], includes: [], userUnitOverrides: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, tryHarderAvailable: false, deepSearchRunning: false }),
   addParametricStudy: (study) =>
     set((state) => ({ parametricStudies: [...state.parametricStudies, study] })),
   removeParametricStudy: (id) =>
@@ -175,16 +186,18 @@ export const useModelStore = create<ModelState>((set) => ({
       lookupTables: state.lookupTables.some((t) => t.name === name)
         ? state.lookupTables
         : [...state.lookupTables, { name, columns: [], rows: 0 }],
+      dirty: true,
     })),
   removeLookupTable: (name) =>
     set((state) => {
       const { [name]: _removed, ...rest } = state.lookupTableCSVs;
-      return { lookupTableCSVs: rest, lookupTables: state.lookupTables.filter((t) => t.name !== name) };
+      return { lookupTableCSVs: rest, lookupTables: state.lookupTables.filter((t) => t.name !== name), dirty: true };
     }),
   setDiagrams: (doc) => set({ diagrams: doc, diagramsEdits: 0 }),
   setDiagramDefinition: (def) =>
     set((state) => ({
       diagrams: { ...state.diagrams, diagrams: [def, ...state.diagrams.diagrams.slice(1)] },
       diagramsEdits: state.diagramsEdits + 1,
+      dirty: true,
     })),
 }));

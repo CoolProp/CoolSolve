@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  Play, FolderOpen, Save, RefreshCw, Bug, Sun, Moon,
+  Play, FolderOpen, Save, SaveAll, Check, RefreshCw, Bug, Sun, Moon,
   ChevronDown, ChevronUp, Square, Zap,
   Braces, Quote, FilePlus, Undo, Pencil, FileText, Library, Info,
 } from 'lucide-react';
@@ -13,6 +13,8 @@ import { toErrMsg } from '../utils/errors';
 import { openLibraryModel, libraryModelPageUrl } from '../utils/library';
 import { showSessionModel } from '../utils/sessionModel';
 import { flushDiagramsPut } from '../utils/diagrams';
+import { downloadBlob } from '../utils/download';
+import { useFilePersistence } from '../hooks/useFilePersistence';
 import LibraryMenu from './LibraryMenu';
 import type { SSEEvent, SolveResponse } from '../api/types';
 
@@ -24,11 +26,11 @@ export default function Toolbar() {
   const clearConsole = useModelStore((s) => s.clearConsole);
   const eescode = useModelStore((s) => s.eescode);
   const initials = useModelStore((s) => s.initials);
-  const sol = useModelStore((s) => s.sol);
-  const conf = useModelStore((s) => s.conf);
   const modelName = useModelStore((s) => s.modelName);
+  const dirty = useModelStore((s) => s.dirty);
   const libraryId = useModelStore((s) => s.libraryId);
   const setModelName = useModelStore((s) => s.setModelName);
+  const setDirty = useModelStore((s) => s.setDirty);
   const setLookupTables = useModelStore((s) => s.setLookupTables);
   const setIntegralTable = useModelStore((s) => s.setIntegralTable);
   const setIntegralCSV = useModelStore((s) => s.setIntegralCSV);
@@ -49,15 +51,27 @@ export default function Toolbar() {
   const toggleBottomPanel = useUIStore((s) => s.toggleBottomPanel);
   const setBottomPanelOpen = useUIStore((s) => s.setBottomPanelOpen);
 
+  const {
+    handleSave,
+    handleSaveAs,
+    handleOpen,
+    saveStatus,
+    recentlySaved,
+    activeFileName,
+  } = useFilePersistence();
+
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const nameInputRef = useRef<HTMLInputElement>(null);
   const eventSourceRef = useRef<EventSource | null>(null);
 
-  // Update page title when model name changes
+  const displayName = activeFileName || modelName;
+
+  // Update page title when active file, model name, or dirty state changes
   useEffect(() => {
-    document.title = modelName ? `CoolSolve: ${modelName}` : 'CoolSolve';
-  }, [modelName]);
+    const dirtyPrefix = dirty ? '* ' : '';
+    document.title = displayName ? `${dirtyPrefix}CoolSolve: ${displayName}` : `${dirtyPrefix}CoolSolve`;
+  }, [displayName, dirty]);
 
   // Focus name input when editing starts
   useEffect(() => {
@@ -242,80 +256,6 @@ export default function Toolbar() {
   }, [clearModel, addConsoleLine, setCanGoBack]);
 
   // ================================================================
-  // Open — upload ZIP file
-  // ================================================================
-  const handleOpen = useCallback(() => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.zip';
-    input.onchange = async (e) => {
-      const files = (e.target as HTMLInputElement).files;
-      if (!files || files.length === 0) return;
-      const file = files[0];
-      const formData = new FormData();
-      formData.append('file', file);
-      try {
-        await flushDiagramsPut();
-        const res = await api.uploadFiles(formData);
-        if (res.success) {
-          // Also restores the integral trajectory: its CSV round-trips through the bundle
-          await showSessionModel();
-          setCanGoBack(true);
-          addConsoleLine(`>>> Opened: ${res.files.join(', ')}`);
-          if (res.mainFile && res.files.filter((f) => f.endsWith('.eescode')).length > 1) {
-            addConsoleLine(`>>> Model: ${res.mainFile} (the other .eescode files can be included with $INCLUDE)`);
-          }
-        }
-      } catch (err: unknown) {
-        addConsoleLine(`>>> ERROR: ${toErrMsg(err)}`);
-      }
-    };
-    input.click();
-  }, [addConsoleLine, setCanGoBack]);
-
-  // ================================================================
-  // Save — download ZIP bundle
-  // ================================================================
-  const handleSave = useCallback(async () => {
-    if (!eescode.trim()) {
-      addConsoleLine('>>> Nothing to save');
-      return;
-    }
-    try {
-      // Sync current content to backend before downloading
-      await api.putEescode(eescode);
-      if (initials) await api.putInitials(initials);
-      await flushDiagramsPut();  // diagrams.json
-
-      // If no model name, prompt for one
-      let name = modelName;
-      if (!name) {
-        const input = prompt('Enter model name:', 'model');
-        if (!input) return; // cancelled
-        name = input.trim() || 'model';
-        setModelName(name);
-        await api.setModelName(name);
-      }
-
-      // Build file list for logging
-      const fileNames: string[] = [name + '.eescode'];
-      if (initials) fileNames.push(name + '.initials');
-      if (sol) fileNames.push(name + '.sol');
-      if (conf) fileNames.push('coolsolve.conf');
-      // Check for debug files
-      try {
-        const debugRes = await api.getDebugFiles();
-        if (debugRes.files.length > 0) fileNames.push('debug_output/');
-      } catch { /* no debug */ }
-
-      addConsoleLine(`>>> Saved: ${fileNames.join(', ')}`);
-      window.location.href = api.bundleUrl();
-    } catch (err: unknown) {
-      addConsoleLine(`>>> ERROR: ${toErrMsg(err)}`);
-    }
-  }, [eescode, initials, sol, conf, modelName, setModelName, addConsoleLine]);
-
-  // ================================================================
   // Back — restore previous model
   // ================================================================
   const handleBack = useCallback(async () => {
@@ -364,22 +304,6 @@ export default function Toolbar() {
     toggleQuoteComment(editorInstance);
   }, []);
 
-  // Helper: trigger a file download from a Blob
-  const downloadBlob = useCallback((blob: Blob, filename: string) => {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    // Small delay before cleanup so the download starts
-    setTimeout(() => {
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    }, 100);
-  }, []);
-
   // Compile LaTeX report to PDF (with embedded plot images)
   const handleLatexReport = useCallback(async () => {
     try {
@@ -421,34 +345,39 @@ export default function Toolbar() {
         addConsoleLine('>>> Could not download .tex fallback either');
       }
     }
-  }, [modelName, addConsoleLine, downloadBlob]);
+  }, [modelName, addConsoleLine]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         if (!solving) handleSolve(e.shiftKey, tryHarderAvailable && !e.shiftKey);
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+      } else if ((e.ctrlKey || e.metaKey) && !e.altKey && key === 's') {
         e.preventDefault();
-        handleSave();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'o') {
+        if (e.shiftKey) {
+          void handleSaveAs();
+        } else {
+          void handleSave();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === 'o') {
         e.preventDefault();
-        handleOpen();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'n') {
+        void handleOpen();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === 'n') {
         e.preventDefault();
-        handleNew();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'g') {
+        void handleNew();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === 'g') {
         e.preventDefault();
-        handleUpdateGuesses();
+        void handleUpdateGuesses();
       } else if (e.key === 'Escape' && solving) {
         e.preventDefault();
-        handleStopSolve();
+        void handleStopSolve();
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [solving, handleSolve, handleSave, handleOpen, handleNew, handleUpdateGuesses, handleStopSolve, tryHarderAvailable]);
+  }, [solving, handleSolve, handleSave, handleSaveAs, handleOpen, handleNew, handleUpdateGuesses, handleStopSolve, tryHarderAvailable]);
 
   // EES function keys (https://fchartsoftware.com/ees/eeshelp/windows_keys.htm).
   // Only F2 is implemented; the others are listed for future work:
@@ -479,8 +408,27 @@ export default function Toolbar() {
         <button className="toolbar-btn" onClick={handleOpen} title="Open ZIP file (Ctrl+O)">
           <FolderOpen size={16} /> Open
         </button>
-        <button className="toolbar-btn" onClick={handleSave} disabled={!eescode.trim()} title="Save as ZIP (Ctrl+S)">
-          <Save size={16} /> Save
+        <button
+          className={`toolbar-btn${recentlySaved ? ' saved-confirm' : ''}`}
+          onClick={handleSave}
+          disabled={!eescode.trim() || saveStatus === 'saving'}
+          title={
+            activeFileName
+              ? `Save to ${activeFileName} (Ctrl+S)`
+              : 'Save model bundle (Ctrl+S)'
+          }
+        >
+          {recentlySaved ? <Check size={16} /> : <Save size={16} />}
+          {saveStatus === 'saving' ? 'Saving...' : recentlySaved ? 'Saved' : 'Save'}
+          {dirty && !recentlySaved && <span className="unsaved-dot" aria-label="Unsaved changes" />}
+        </button>
+        <button
+          className="toolbar-btn"
+          onClick={handleSaveAs}
+          disabled={!eescode.trim() || saveStatus === 'saving'}
+          title="Save As new file (Ctrl+Shift+S)"
+        >
+          <SaveAll size={16} /> Save As
         </button>
         <button className="toolbar-btn" onClick={handleBack} disabled={!canGoBack} title="Restore previous model">
           <Undo size={16} /> Back
@@ -592,8 +540,15 @@ export default function Toolbar() {
 
       <div className="toolbar-spacer" />
 
-      {/* Status — editable model name */}
-      <div className="toolbar-status" title="Click to rename model">
+      {/* Status — active file / editable model name & dirty/saved indicators */}
+      <div
+        className="toolbar-status"
+        title={
+          activeFileName
+            ? `Active file: ${activeFileName}${dirty ? ' (unsaved changes)' : ''} — Click to rename model`
+            : `Click to rename model${dirty ? ' (unsaved changes)' : ''}`
+        }
+      >
         {editingName ? (
           <input
             ref={nameInputRef}
@@ -604,6 +559,7 @@ export default function Toolbar() {
               const trimmed = nameInput.trim();
               if (trimmed && trimmed !== modelName) {
                 setModelName(trimmed);
+                setDirty(true);
                 api.setModelName(trimmed).catch(() => {});
               }
               setEditingName(false);
@@ -624,7 +580,14 @@ export default function Toolbar() {
               setEditingName(true);
             }}
           >
-            {modelName || 'Untitled'} <Pencil size={12} />
+            <span className="model-name-text">{displayName || 'Untitled'}</span>
+            {dirty && <span className="dirty-indicator" title="Unsaved changes">*</span>}
+            <Pencil size={12} />
+          </span>
+        )}
+        {recentlySaved && (
+          <span className="save-toast" role="status" aria-live="polite">
+            <Check size={12} /> Saved
           </span>
         )}
         {libraryId && (
