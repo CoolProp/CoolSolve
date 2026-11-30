@@ -375,7 +375,7 @@ python3 ../tests/test_gui_diagrams.py --auto
 ./coolsolve_tests "[zip]"
 python3 ../tests/test_bundle_api.py --auto
 
-# GUI keyboard shortcuts (F2 = Solve) in headless Chromium, against the GUI server
+# GUI keyboard shortcuts (F2 = Solve; Ctrl+S, Ctrl+Shift+S, Ctrl+O = Save, Save As, Open) in headless Chromium, against the GUI server
 # (needs Chromium/Chrome and the Python package websockets; skipped without them)
 python3 ../tests/test_gui_shortcuts.py --auto
 
@@ -567,7 +567,7 @@ CoolSolve/
 │   ├── test_diagram_api.py     # Diagram routes, definitions, `diagrams.json` in the bundle (REST, needs the GUI build)
 │   ├── fixtures/coolplot/      # Compose records and scenes written by CoolPlot (tools/coolplot_fixtures.py)
 │   ├── test_library_api.py     # Library menu, open, per-tab sessions, /library/, `$INCLUDE` (REST, needs the GUI build)
-│   ├── test_gui_shortcuts.py   # GUI keyboard shortcuts (F2) in headless Chromium (needs the GUI build)
+│   ├── test_gui_shortcuts.py   # GUI keyboard shortcuts (F2, Save, Save As, Open) in headless Chromium (needs the GUI build)
 │   ├── test_gui_diagrams.py    # Diagrams tab in headless Chromium: chart, cycle states, arrays overlays, zoom, report figure (needs the GUI build)
 │   ├── test_charconv_compat.cpp # The to_chars/from_chars substitute of coolplot-core on macOS vs the standard functions
 │   ├── test_ees_tools.py       # EES import tools (ees_extract.py, compare_solution.py) on synthetic files (plain Python, no build)

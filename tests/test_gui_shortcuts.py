@@ -5,8 +5,10 @@ test_gui_shortcuts.py — End-to-end test of the GUI keyboard shortcuts in a rea
 Opens the GUI in headless Chromium, driven over the Chrome DevTools Protocol, presses keys
 as a user would (trusted key events, so the browser and Monaco see them exactly like real
 key presses) and checks the requests that reach the CoolSolve server. Covers F2 (Solve,
-or Try Harder after a failed solve, as in EES); see the comment on the F2 handler in
-gui/src/components/Toolbar.tsx.
+or Try Harder after a failed solve, as in EES; see the comment on the F2 handler in
+gui/src/components/Toolbar.tsx), and Ctrl+S, Ctrl+Shift+S and Ctrl+O (Save, Save As and Open
+of gui/src/hooks/useFilePersistence.ts, with the native file dialogs replaced by stubs, and the
+download of the browsers that have none).
 
 Usage:
     # Start CoolSolve with --gui, then:
@@ -21,6 +23,8 @@ Exit code 0 if all tests pass, 1 otherwise.
 """
 
 import asyncio
+import base64
+import io
 import json
 import os
 import shutil
@@ -30,12 +34,48 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zipfile
 
 BASE_URL = "http://localhost:8550"
 VERBOSE = "--verbose" in sys.argv or "-v" in sys.argv
 DEVTOOLS_PORT = 18611
 # The Solve button shows "Solving..." / "Searching..." while a solve runs
 SOLVING = "[...document.querySelectorAll('button')].some(b => /Solving|Searching/.test(b.textContent))"
+# The native file dialogs (File System Access API) replaced by stubs: a dialog picks the next name of
+# window.__names (none left: the user cancels), and each file written is kept in window.__saves
+# ({name, zip: base64}). A file picked by Open reads window.__openFile and asks for the write
+# permission, answered by window.__permission.
+STUB_FILE_PICKERS = """(() => {
+  Object.assign(window, { __names: [], __saves: [], __pickers: 0, __permission: 'granted', __openFile: null });
+  const base64 = async (blob) => {
+    let s = '';
+    for (const b of new Uint8Array(await blob.arrayBuffer())) s += String.fromCharCode(b);
+    return btoa(s);
+  };
+  const handle = (name, file) => ({
+    kind: 'file', name,
+    getFile: async () => file,
+    queryPermission: async () => (file ? 'prompt' : 'granted'),
+    requestPermission: async () => window.__permission,
+    createWritable: async () => {
+      const parts = [];
+      return {
+        write: async (data) => { parts.push(data); },
+        close: async () => { window.__saves.push({ name, zip: await base64(new Blob(parts)) }); },
+        abort: async () => {},
+      };
+    },
+  });
+  const pick = () => {
+    window.__pickers += 1;
+    const name = window.__names.shift();
+    if (!name) throw new DOMException('The user aborted a request.', 'AbortError');
+    return name;
+  };
+  window.showSaveFilePicker = async () => handle(pick());
+  window.showOpenFilePicker = async () => [handle(pick(), window.__openFile)];
+  return true;
+})()"""
 
 passed = 0
 failed = 0
@@ -129,6 +169,18 @@ class Page:
     def console_text(self):
         return "document.body.innerText"
 
+    async def save_shortcut(self, shift: bool = False):
+        """Ctrl+S, or Ctrl+Shift+S (Save As)."""
+        await self.press("S" if shift else "s", "KeyS", 83, 2 | (8 if shift else 0))
+
+    async def saved_files(self, index: int) -> tuple[str, dict]:
+        """The name of the index-th file written by the GUI, and the files of its ZIP bundle."""
+        entry = await self.eval(f"window.__saves[{index}]") or {}
+        if not entry:
+            return "", {}
+        bundle = zipfile.ZipFile(io.BytesIO(base64.b64decode(entry["zip"])))
+        return entry["name"], {n: bundle.read(n).decode("utf-8", "replace") for n in bundle.namelist()}
+
 
 async def run_tests(page: Page):
     await page.send("Network.enable")
@@ -199,6 +251,87 @@ async def run_tests(page: Page):
           f"running={running}, {n} request(s)")
     await page.press("Escape", "Escape", 27)
     check("Escape stops it", await page.wait_for(f"!{SOLVING}", 30))
+
+    print("\n=== Ctrl+S, Ctrl+Shift+S, Ctrl+O: Save, Save As, Open ===")
+    await page.eval(STUB_FILE_PICKERS)
+    unsaved = "document.title.startsWith('* ')"
+    count = "window.__saves.length"
+    pickers = "window.__pickers"
+
+    await page.set_model("a = 2\nb = 3*a")
+    check("an edit marks the model unsaved (* in the tab title)", await page.wait_for(unsaved, 5),
+          await page.eval("document.title"))
+    await page.eval("window.__names.push('cycle.zip')")
+    await page.save_shortcut()
+    written = await page.wait_for(f"{count} === 1")
+    name, files = await page.saved_files(0)
+    check("Ctrl+S asks for the file once and writes the bundle to it",
+          written and await page.eval(pickers) == 1 and name == "cycle.zip", f"{name}, {list(files)}")
+    check("the model takes the name of the file (cycle.eescode, the text of the editor)",
+          "b = 3*a" in files.get("cycle.eescode", ""), str(list(files)))
+    check("the model is then saved: the tab title names the file, without *",
+          await page.wait_for(f"!{unsaved} && document.title.includes('cycle.zip')", 5),
+          await page.eval("document.title"))
+
+    await page.set_model("a = 2\nb = 4*a")
+    check("a new edit marks it unsaved again", await page.wait_for(unsaved, 5))
+    await page.save_shortcut()
+    written = await page.wait_for(f"{count} === 2")
+    name, files = await page.saved_files(1)
+    check("Ctrl+S again overwrites the same file without asking",
+          written and await page.eval(pickers) == 1 and name == "cycle.zip" and "b = 4*a" in files.get("cycle.eescode", ""),
+          f"{name}, {list(files)}")
+
+    await page.eval("window.__names.push('cycle_b.zip')")
+    await page.save_shortcut(shift=True)
+    written = await page.wait_for(f"{count} === 3")
+    name, files = await page.saved_files(2)
+    check("Ctrl+Shift+S asks for a new file and writes the model under its name",
+          written and await page.eval(pickers) == 2 and name == "cycle_b.zip" and "cycle_b.eescode" in files,
+          f"{name}, {list(files)}")
+    await page.save_shortcut()
+    written = await page.wait_for(f"{count} === 4")
+    name, _ = await page.saved_files(3)
+    check("then Ctrl+S writes the new file", written and await page.eval(pickers) == 2 and name == "cycle_b.zip", name)
+
+    await page.set_model("a = 2\nb = 5*a")
+    await page.save_shortcut(shift=True)   # no name: the user cancels the dialog
+    await asyncio.sleep(1.0)
+    check("a cancelled Save As writes nothing, reports no error and leaves the model unsaved",
+          await page.eval(pickers) == 3 and await page.eval(count) == 4 and await page.eval(unsaved)
+          and not await page.eval(f"{page.console_text()}.includes('ERROR saving')"))
+
+    # Open the first bundle again (a = 2, b = 3*a) from opened.zip: the model takes the name of the ZIP file
+    # (the upload route), and the file it was read from is kept
+    await page.eval("window.__openFile = new File([Uint8Array.from(atob(window.__saves[0].zip), c => c.charCodeAt(0))],"
+                    " 'opened.zip', {type: 'application/zip'}); window.__names.push('opened.zip'); true")
+    await page.press("o", "KeyO", 79, 2)
+    check("Ctrl+O opens the chosen bundle, not marked unsaved",
+          await page.wait_for("window.monaco.editor.getModels()[0].getValue().includes('b = 3*a')", 15)
+          and await page.wait_for(f"!{unsaved}", 5), await page.eval("document.title"))
+    await page.eval("window.__permission = 'denied'")
+    await page.save_shortcut()
+    check("Ctrl+S on the opened file whose write permission is refused writes nothing and says so",
+          await page.wait_for(f"{page.console_text()}.includes('Write permission denied for opened.zip')", 5)
+          and await page.eval(count) == 4 and await page.eval(pickers) == 4)
+    await page.eval("window.__permission = 'granted'")
+    await page.save_shortcut()
+    written = await page.wait_for(f"{count} === 5")
+    name, files = await page.saved_files(4)
+    check("with the permission granted, Ctrl+S overwrites the opened file without asking",
+          written and await page.eval(pickers) == 4 and name == "opened.zip" and "b = 3*a" in files.get("opened.eescode", ""),
+          f"{name}, {list(files)}")
+
+    # A browser without the File System Access API (Firefox, Safari): a download, named after the model
+    await page.eval("window.showSaveFilePicker = undefined; window.__downloads = [];"
+                    " HTMLAnchorElement.prototype.click = function () { if (this.download) window.__downloads.push(this.download); };"
+                    " true")
+    await page.set_model("a = 2\nb = 6*a")
+    await page.save_shortcut()
+    check("without the File System Access API, Ctrl+S downloads the bundle (opened.zip)",
+          await page.wait_for("window.__downloads.length === 1 && window.__downloads[0] === 'opened.zip'", 15)
+          and await page.eval(count) == 5 and await page.wait_for(f"!{unsaved}", 5),
+          str(await page.eval("window.__downloads")))
 
 
 async def run_browser(browser: str):
