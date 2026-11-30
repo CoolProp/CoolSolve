@@ -84,6 +84,11 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 - **Conditions in `IF(cond, a, b)`**: the condition is written as the one of an `IF ... THEN` statement: `=` and
   `<>` beside the orderings, strings compared with `=` and `<>` (`IF(layout$ = 'staggered', a, b)`), `AND`, `OR`
   and parentheses (GitHub issues #3 and #4). `IF(a = 5, 1, 2)`, until now a parse error, tests `a = 5`.
+- **GUI: Save and Save As** (pull request #11): in Chrome, Edge and the other Chromium browsers, the first *Save*
+  asks where to write the ZIP bundle, and the next ones overwrite that file without asking; *Save As*
+  (`Ctrl+Shift+S`) picks another file, and *Open* remembers the file it read. The model takes the name of the
+  file. A `*` in the toolbar and the tab title marks unsaved changes. Firefox and Safari download the bundle, as
+  before.
 
 ### Solver
 

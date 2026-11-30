@@ -580,7 +580,7 @@ export default function Toolbar() {
               setEditingName(true);
             }}
           >
-            <span className="model-name-text">{displayName || 'Untitled'}</span>
+            <span className="model-name-text">{modelName || 'Untitled'}</span>
             {dirty && <span className="dirty-indicator" title="Unsaved changes">*</span>}
             <Pencil size={12} />
           </span>

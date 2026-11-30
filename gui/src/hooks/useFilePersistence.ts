@@ -143,6 +143,17 @@ export function useFilePersistence(): FilePersistenceState {
   }, [uploadZipFile]);
 
   /**
+   * Mark the model saved as its content is read for the bundle, so that an edit made while the
+   * save runs marks it unsaved again. Returns the previous mark, restored if the save fails.
+   */
+  const beginSave = useCallback((): boolean => {
+    const wasDirty = useModelStore.getState().dirty;
+    setDirty(false);
+    setSaveStatus('saving');
+    return wasDirty;
+  }, [setDirty]);
+
+  /**
    * Core save routine.
    * - `forcePicker = false` ("Save"): overwrites active `fileHandle` silently if present;
    *   otherwise opens the native Save picker (or falls back to Blob download).
@@ -159,6 +170,7 @@ export function useFilePersistence(): FilePersistenceState {
     }
 
     savingRef.current = true;
+    let wasDirty = false;
     try {
       let fallBackToDownload = !isSaveFilePickerSupported();
 
@@ -199,14 +211,13 @@ export function useFilePersistence(): FilePersistenceState {
         }
 
         if (!fallBackToDownload && targetHandle) {
-          setSaveStatus('saving');
+          wasDirty = beginSave();
           const { blob, fileList } = await syncAndFetchBundle(stemForBundle);
           await writeBlobToHandle(targetHandle, blob);
 
           if (targetHandle !== currentHandle) {
             setFileHandle(targetHandle);
           }
-          setDirty(false);
           flashSavedIndicator();
           addConsoleLine(
             `${forcePicker || !currentHandle ? '>>> Saved as' : '>>> Saved'}: ${targetHandle.name} (${fileList.join(', ')})`
@@ -226,21 +237,21 @@ export function useFilePersistence(): FilePersistenceState {
         name = stripZipExtension(input) || 'model';
       }
 
-      setSaveStatus('saving');
+      wasDirty = beginSave();
       const { blob, fileList } = await syncAndFetchBundle(name);
       const filename = buildBundleFilename(name);
       downloadBlob(blob, filename);
 
-      setDirty(false);
       flashSavedIndicator();
       addConsoleLine(`>>> Downloaded: ${filename} (${fileList.join(', ')})`);
     } catch (err: unknown) {
       setSaveStatus('idle');
+      if (wasDirty) setDirty(true);
       addConsoleLine(`>>> ERROR saving file: ${toErrMsg(err)}`);
     } finally {
       savingRef.current = false;
     }
-  }, [addConsoleLine, flashSavedIndicator, setDirty, setFileHandle, syncAndFetchBundle]);
+  }, [addConsoleLine, beginSave, flashSavedIndicator, setDirty, setFileHandle, syncAndFetchBundle]);
 
   const handleSave = useCallback(() => performSave(false), [performSave]);
   const handleSaveAs = useCallback(() => performSave(true), [performSave]);
