@@ -1,0 +1,449 @@
+/**
+ * CoolSolve dashboard runtime (v1) — entry point built by Vite into
+ * `gui/dist/dashboard/coolsolve-dashboard.js`.
+ *
+ * Works both hosted inside the CoolSolve GUI (`<iframe sandbox="allow-scripts">`,
+ * communicating via `postMessage`) and standalone (inlined snapshot or
+ * companion `results.js`, including `file://`).
+ */
+
+import {
+  actionUnavailableReason,
+  DASHBOARD_ACTIONS,
+  setupActions,
+  setupBindings,
+  setupButton,
+  setupInput,
+  setupStatus,
+  setupValue,
+} from './elements';
+import { setupLayoutHelper } from './layout';
+import { createPlayerState, interpolateColumn, makePlayerController, setupPlayer } from './player';
+import { setupPlot } from './plots';
+import { setupStage } from './stage';
+import { injectDefaultStyle } from './style';
+import type {
+  CoolSolveAPI,
+  DashboardData,
+  DashboardStatus,
+  FrameContext,
+  HostStatus,
+  RuntimeEnv,
+  VariableRecord,
+} from './types';
+
+declare global {
+  interface Window {
+    CoolSolve?: CoolSolveAPI;
+    COOLSOLVE_DATA?: DashboardData;
+  }
+}
+
+function initRuntime(): void {
+  let data: DashboardData | null = null;
+  let hosted = false;
+  let hostStatus: Partial<DashboardStatus> = {};
+  let lookup = new Map<string, VariableRecord>();
+  let columns = new Map<string, number[]>();
+  let integralVar: string | null = null;
+  let built = false;
+  let autosolveTimer: number | null = null;
+
+  const updaters: (() => void)[] = [];
+  const statusListeners: (() => void)[] = [];
+  const dataListeners: (() => void)[] = [];
+  const frameHooks: ((ctx: FrameContext) => void)[] = [];
+  const dataHooks: ((d: DashboardData) => void)[] = [];
+  const statusHooks: ((s: HostStatus) => void)[] = [];
+  const problems = new Set<string>();
+  const playerState = createPlayerState();
+
+  function addProblem(msg: string): void {
+    problems.add(msg);
+  }
+
+  function showProblems(): void {
+    let badge = document.querySelector('.cs-problems') as HTMLDetailsElement | null;
+    if (problems.size === 0) {
+      badge?.remove();
+      return;
+    }
+    if (!badge) {
+      badge = document.createElement('details');
+      badge.className = 'cs-problems';
+      document.body.appendChild(badge);
+    }
+    badge.innerHTML =
+      `<summary>${problems.size} binding problem${problems.size > 1 ? 's' : ''}</summary><ul>` +
+      [...problems].map((p) => `<li>${p.replace(/</g, '&lt;')}</li>`).join('') +
+      '</ul>';
+  }
+
+  function known(name: string): boolean {
+    const k = name.toLowerCase();
+    if (lookup.has(k) || columns.has(k)) return true;
+    const firstRun = data?.parametric?.runs?.[0];
+    if (firstRun) {
+      for (const rk of Object.keys(firstRun)) {
+        if (rk.toLowerCase() === k) return true;
+      }
+    }
+    return false;
+  }
+
+  function getParametricRun(): Record<string, number> | null {
+    if (playerState.source !== 'parametric' || !data?.parametric?.runs?.length || !Number.isFinite(playerState.t)) {
+      return null;
+    }
+    const sweepVar = data.parametric.sweep[0];
+    if (!sweepVar) return null;
+    let best = data.parametric.runs[0];
+    let bestDist = Infinity;
+    for (const run of data.parametric.runs) {
+      const v = run[sweepVar];
+      if (!Number.isFinite(v)) continue;
+      const dist = Math.abs(v - playerState.t);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = run;
+      }
+    }
+    return best;
+  }
+
+  function value(name: string): number {
+    const k = name.toLowerCase();
+    if (playerState.source === 'parametric' && Number.isFinite(playerState.t)) {
+      const run = getParametricRun();
+      if (run) {
+        for (const [rk, rv] of Object.entries(run)) {
+          if (rk.toLowerCase() === k && Number.isFinite(rv)) return rv;
+        }
+      }
+    }
+    if (columns.has(k) && integralVar && Number.isFinite(playerState.t)) {
+      const x = columns.get(integralVar);
+      const col = columns.get(k);
+      if (x && col) return interpolateColumn(x, col, playerState.t);
+    }
+    const rec = lookup.get(k);
+    return rec && typeof rec.value === 'number' ? rec.value : NaN;
+  }
+
+  function stringValue(name: string): string {
+    const rec = lookup.get(name.toLowerCase());
+    if (!rec) return '';
+    return typeof rec.value === 'string' ? rec.value : String(rec.value);
+  }
+
+  function unitsOf(name: string): string {
+    const k = name.toLowerCase();
+    const rec = lookup.get(k);
+    if (rec?.units) return rec.units;
+    const iUnits = data?.integral?.units;
+    if (iUnits) {
+      for (const [uk, uv] of Object.entries(iUnits)) {
+        if (uk.toLowerCase() === k) return uv;
+      }
+    }
+    return '';
+  }
+
+  function format(v: number, decimals?: number | string | null): string {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return '—';
+    if (decimals !== null && decimals !== undefined && decimals !== '') return v.toFixed(+decimals);
+    const a = Math.abs(v);
+    if (a !== 0 && (a >= 1e6 || a < 1e-3)) return v.toExponential(3);
+    return String(parseFloat(v.toPrecision(4)));
+  }
+
+  function currentStatus(): HostStatus {
+    return Object.assign({ state: 'unsolved' }, data?.status, hostStatus, { hosted });
+  }
+
+  function statusChanged(): void {
+    for (const f of statusListeners) f();
+    const s = currentStatus();
+    for (const f of statusHooks) {
+      try {
+        f(s);
+      } catch (e) {
+        addProblem(`onStatus: ${(e as Error).message}`);
+        showProblems();
+      }
+    }
+  }
+
+  const ctx: FrameContext = {
+    get: value,
+    getString: stringValue,
+    format,
+    get t() {
+      return playerState.t;
+    },
+    get playing() {
+      return playerState.playing;
+    },
+    get data() {
+      return data;
+    },
+  };
+
+  function render(): void {
+    for (const u of updaters) u();
+    for (const f of frameHooks) {
+      try {
+        f(ctx);
+      } catch (e) {
+        addProblem(`onFrame: ${(e as Error).message}`);
+        showProblems();
+      }
+    }
+  }
+
+  function post(msg: Record<string, unknown>): void {
+    if (hosted) {
+      window.parent.postMessage(Object.assign({ source: 'coolsolve-dashboard', version: 1 }, msg), '*');
+    }
+  }
+
+  function isAutosolveEnabled(): boolean {
+    const root = document.querySelector('cs-dashboard');
+    return root?.getAttribute('autosolve') === 'true';
+  }
+
+  function scheduleAutosolve(): void {
+    if (!hosted || !isAutosolveEnabled()) return;
+    if (autosolveTimer !== null) window.clearTimeout(autosolveTimer);
+    autosolveTimer = window.setTimeout(() => {
+      autosolveTimer = null;
+      if (hostStatus.state === 'solving') post({ type: 'action', action: 'stop' });
+      post({ type: 'action', action: 'solve' });
+    }, 400);
+  }
+
+  const playerController = makePlayerController(playerState, () => render());
+
+  const api: CoolSolveAPI = {
+    onFrame(fn) {
+      frameHooks.push(fn);
+      if (data) {
+        try {
+          fn(ctx);
+        } catch (e) {
+          addProblem(`onFrame: ${(e as Error).message}`);
+          showProblems();
+        }
+      }
+    },
+    onData(fn) {
+      dataHooks.push(fn);
+      if (data) {
+        try {
+          fn(data);
+        } catch (e) {
+          addProblem(`onData: ${(e as Error).message}`);
+          showProblems();
+        }
+      }
+    },
+    onStatus(fn) {
+      statusHooks.push(fn);
+      if (data) {
+        try {
+          fn(currentStatus());
+        } catch (e) {
+          addProblem(`onStatus: ${(e as Error).message}`);
+          showProblems();
+        }
+      }
+    },
+    value,
+    format,
+    setInputs(values) {
+      if (!hosted) {
+        console.info('[CoolSolve] inputs change only when the dashboard is opened from the CoolSolve GUI');
+        return;
+      }
+      post({ type: 'set-input', values });
+      scheduleAutosolve();
+    },
+    setInput(name, v) {
+      api.setInputs({ [name]: v });
+    },
+    action(name) {
+      if (!DASHBOARD_ACTIONS[name]) {
+        addProblem(`CoolSolve.action("${name}"): unknown action`);
+        showProblems();
+        return;
+      }
+      const why = actionUnavailableReason(name, env);
+      if (why) {
+        console.info(`[CoolSolve] ${name}: ${why}`);
+        return;
+      }
+      if (autosolveTimer !== null && name === 'solve') {
+        window.clearTimeout(autosolveTimer);
+        autosolveTimer = null;
+      }
+      post({ type: 'action', action: name });
+    },
+    get hosted() {
+      return hosted;
+    },
+    get player() {
+      return playerController;
+    },
+  };
+
+  window.CoolSolve = api;
+
+  const env: RuntimeEnv = {
+    getData: () => data,
+    isHosted: () => hosted,
+    getHostStatus: () => hostStatus,
+    currentStatus,
+    known,
+    getVar: (n) => lookup.get(n.toLowerCase()),
+    getColumn: (n) => columns.get(n.toLowerCase()),
+    getIntegralVar: () => integralVar,
+    getParametricRun,
+    getPlayerSource: () => playerState.source,
+    value,
+    stringValue,
+    unitsOf,
+    format,
+    addProblem,
+    addUpdater: (fn) => updaters.push(fn),
+    addStatusListener: (fn) => statusListeners.push(fn),
+    addDataListener: (fn) => dataListeners.push(fn),
+    render,
+    post,
+    api,
+  };
+
+  function applyThemeSetting(hostTheme?: string): void {
+    const root = document.querySelector('cs-dashboard');
+    const pref = root?.getAttribute('theme') || 'auto';
+    if (pref === 'light' || pref === 'dark') {
+      document.documentElement.dataset.theme = pref;
+    } else if (hostTheme === 'light' || hostTheme === 'dark') {
+      document.documentElement.dataset.theme = hostTheme;
+    }
+  }
+
+  function start(d: DashboardData): void {
+    data = d;
+    lookup = new Map(Object.entries(data.variables ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
+    columns = new Map(
+      data.integral ? Object.entries(data.integral.columns ?? {}).map(([k, v]) => [k.toLowerCase(), v]) : [],
+    );
+    integralVar = data.integral ? data.integral.var.toLowerCase() : null;
+
+    if (!built) {
+      built = true;
+      for (const s of Array.from(document.querySelectorAll('cs-stage'))) setupStage(s as HTMLElement);
+      for (const el of Array.from(document.querySelectorAll('cs-player'))) {
+        setupPlayer(el as HTMLElement, playerState, env, playerController);
+      }
+      for (const el of Array.from(document.querySelectorAll('cs-value'))) setupValue(el as HTMLElement, env);
+      for (const el of Array.from(document.querySelectorAll('cs-input'))) setupInput(el as HTMLElement, env);
+      for (const el of Array.from(document.querySelectorAll('cs-button'))) setupButton(el as HTMLElement, env);
+      for (const el of Array.from(document.querySelectorAll('cs-status'))) setupStatus(el as HTMLElement, env);
+      for (const el of Array.from(document.querySelectorAll('cs-plot'))) setupPlot(el as HTMLElement, env);
+      setupBindings(document, env);
+      setupActions(document, env);
+      setupLayoutHelper();
+    } else {
+      for (const fn of dataListeners) fn();
+    }
+
+    for (const el of Array.from(document.querySelectorAll('[data-cs-model-title]'))) {
+      el.textContent = data.model?.title || data.model?.name || '';
+    }
+
+    document.documentElement.classList.toggle('cs-hosted', hosted);
+    document.documentElement.classList.toggle('cs-standalone', !hosted);
+
+    for (const fn of dataHooks) {
+      try {
+        fn(data);
+      } catch (e) {
+        addProblem(`onData: ${(e as Error).message}`);
+      }
+    }
+
+    statusChanged();
+    render();
+    showProblems();
+  }
+
+  window.addEventListener('message', (e: MessageEvent) => {
+    const m = e.data as Record<string, unknown> | null;
+    if (!m || m.source !== 'coolsolve-host' || e.source !== window.parent) return;
+    if (typeof m.theme === 'string') applyThemeSetting(m.theme);
+    if (m.type === 'data' && m.data && typeof m.data === 'object') {
+      hosted = true;
+      const incoming = m.data as DashboardData;
+      hostStatus = Object.assign({}, hostStatus, incoming.status);
+      start(incoming);
+    } else if (m.type === 'status' && hosted && m.status && typeof m.status === 'object') {
+      hostStatus = Object.assign({}, hostStatus, m.status as Partial<DashboardStatus>);
+      statusChanged();
+    }
+  });
+
+  function loadStandalone(): void {
+    applyThemeSetting();
+    if (window.COOLSOLVE_DATA) {
+      start(window.COOLSOLVE_DATA);
+      return;
+    }
+    const inline = document.getElementById('coolsolve-data');
+    if (inline && inline.textContent) {
+      try {
+        start(JSON.parse(inline.textContent) as DashboardData);
+      } catch (e) {
+        addProblem(`coolsolve-data JSON: ${(e as Error).message}`);
+        showProblems();
+      }
+      return;
+    }
+    const root = document.querySelector('cs-dashboard');
+    const s = document.createElement('script');
+    s.src = root?.getAttribute('results') || 'results.js';
+    s.onload = () => {
+      if (window.COOLSOLVE_DATA) start(window.COOLSOLVE_DATA);
+    };
+    s.onerror = () => {
+      addProblem(
+        `no results: ${s.src} not found (open the dashboard from CoolSolve, or export it as a standalone file)`,
+      );
+      showProblems();
+    };
+    document.head.appendChild(s);
+  }
+
+  function boot(): void {
+    injectDefaultStyle();
+    applyThemeSetting();
+    if (window.parent !== window) {
+      const plots = Array.from(document.querySelectorAll('cs-plot[ref]')).map((el) => ({
+        ref: el.getAttribute('ref') ?? '',
+        width: +(el.getAttribute('width') ?? 640) || 640,
+        height: +(el.getAttribute('height') ?? 440) || 440,
+      }));
+      window.parent.postMessage({ source: 'coolsolve-dashboard', version: 1, type: 'ready', plots }, '*');
+      window.setTimeout(() => {
+        if (!hosted) loadStandalone();
+      }, 400);
+    } else {
+      loadStandalone();
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+}
+
+initRuntime();

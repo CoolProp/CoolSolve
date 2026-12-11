@@ -1,7 +1,9 @@
 # Dashboards plan
 
-**Status:** proposal, 2026-11-20, not started (Phase 0 done: this plan, a prototype runtime and
-two example dashboards in [`dashboards/`](dashboards/)). Amended 2026-11-21 (R15): actions on any
+**Status:** in progress — Phase 0 and **Phase 1 done** (contract `docs/dashboards.md`, TypeScript
+runtime `gui/src/dashboard/` + shared `gui/src/plots/figures.ts`, `src/model_inputs.cpp`,
+`src/dashboard.cpp`, CLI `--dashboard-check` / `--dashboard-export` / `--from-sol`,
+`examples/dashboards/`, Catch2 + Chromium tests). Amended 2026-11-21 (R15): actions on any
 element and preset buttons, actions from pop-up windows, dashboards that open in a pop-up window;
 then, after the merge into `main`, diagrams built on the CoolPlot Diagrams tab (`diagrams.json`,
 server-drawn SVG) instead of Plotly.
@@ -913,7 +915,7 @@ Sizes are rough.
 | Phase | Content | Done when |
 |---|---|---|
 | **0 — Plan and prototype** *(done)* | This plan; prototype runtime and two examples (§18) | — |
-| **1 — Contract, runtime, standalone export** | `gui/src/dashboard/` (port of the prototype, Plotly charts, ~1 500 lines TS); `src/dashboard.cpp`: data builder (live result or `.sol`), checker, exporter (~1 200 lines C++); `--dashboard-check`, `--dashboard-export`; `docs/dashboards.md` (contract reference) | An agent makes a standalone dashboard of a library model with the CLI alone |
+| **1 — Contract, runtime, standalone export** *(done)* | `gui/src/dashboard/` (TypeScript runtime built via `vite.dashboard.config.ts` to `dist/dashboard/coolsolve-dashboard.js` + `plotly.js`), `gui/src/plots/figures.ts`, `src/model_inputs.cpp` (early implementation so Phase 1 data builder & checker share the real input rule), `src/dashboard.cpp` (`.sol` parser, HTML inspector, data builder, static checker, deterministic standalone exporter), `--dashboard-check`, `--dashboard-export` (`--from-sol`, `--dashboard-max-rows`), `docs/dashboards.md` (embedded in every build via `cmake/embed_dashboard_doc.cmake`), `examples/dashboards/`, `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py` | Verified: Catch2 `[dashboard]` (140 assertions) + Chromium standalone test (17 checks incl. prototypes `heat_pump.html` & `engine.html`) |
 | **2 — GUI host and bundle** | Session state, routes (§9.5), bundle and disk folder (§9.7), toolbar menu, bottom tabs, sandboxed host and message bridge, `sessionActions.ts` shared with the toolbar, buttons and `data-cs-action`, live updates, pop-up windows (`open="window"`, *Always open in a window*), `BroadcastChannel`, editor ownership and the pop-up fallback (§9.4), presentation mode | A dashboard of a bundle opens in the GUI, solves from its button — also from its pop-up window, and still after the main window was closed — follows a solve made in the editor, and survives a download/upload round trip |
 | **3 — Inputs** | `src/model_inputs.cpp` (detection with array elements and strings, rewrite), parametric study on the shared detection, `/api/v1/inputs`, undoable editor edits, `autosolve`, *Reset inputs*, string widgets, `data-cs-set` presets | `CSL-0345`: the radio button switches the refrigerant, the editor shows it, Ctrl+Z undoes it; a preset button of `CSL-0025` sets two inputs and solves once |
 | **4 — Diagrams and saved plots** | *Save* on the Diagrams tab (several definitions in `diagrams.json`, the selector of the tab: *Multiple diagrams* of gui.md §14.4) and on the Parametric and Integral plots (`plots.json`); bottom tabs (`DiagramView`, `gui/src/plots/figures.ts`); scenes in the data at the size and theme a dashboard asks (§9.10), ids prefixed, state tooltips; diagrams in the standalone export and in `--dashboard-export`; `cs-plot ref` | The p-h diagram of `CSL-0025` is a bottom tab and is in its dashboard, live and in the standalone file |

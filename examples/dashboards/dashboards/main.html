@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="coolsolve-dashboard" content="1">
+<title>R134a heat pump cycle</title>
+<style>
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--cs-bg); color: var(--cs-fg); }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5em 1em; padding: 14px 18px 6px; }
+  h1 { font-size: 1.25em; margin: 0; }
+  main { display: grid; grid-template-columns: minmax(280px, 3fr) minmax(240px, 2fr); gap: 14px; padding: 10px 18px 18px; }
+  .card { background: var(--cs-card); border: 1px solid var(--cs-line); border-radius: 10px; padding: 12px; }
+  .inputs { display: grid; gap: 8px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .state { font-size: 14px; background: var(--cs-card); border: 1px solid var(--cs-line); border-radius: 6px; padding: 4px 8px; display: grid; }
+  .big { font-size: 28px; font-weight: 700; }
+  .pipe { fill: none; stroke-width: 8; stroke-linejoin: round; stroke-linecap: round; }
+  .box { fill: var(--cs-card); stroke: var(--cs-muted); stroke-width: 2; }
+  @media (max-width: 820px) { main { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<cs-dashboard autosolve="false" theme="auto"></cs-dashboard>
+
+<header>
+  <h1>R134a heat pump</h1>
+  <cs-status></cs-status>
+</header>
+
+<main>
+  <section class="card">
+    <cs-stage width="800" height="440">
+      <svg width="800" height="440" viewBox="0 0 800 440" aria-label="Heat pump schematic">
+        <path class="pipe" d="M500 340 L660 340 L660 250" data-cs-stroke="T[1]" data-cs-colormap="0:#2563eb,50:#f97316,90:#dc2626"/>
+        <path class="pipe" d="M660 170 L660 80 L500 80" data-cs-stroke="T[2]" data-cs-colormap="0:#2563eb,50:#f97316,90:#dc2626"/>
+        <path class="pipe" d="M300 80 L140 80 L140 190" data-cs-stroke="T[3]" data-cs-colormap="0:#2563eb,50:#f97316,90:#dc2626"/>
+        <path class="pipe" d="M140 230 L140 340 L300 340" data-cs-stroke="T[4]" data-cs-colormap="0:#2563eb,50:#f97316,90:#dc2626"/>
+        <rect class="box" x="300" y="55" width="200" height="50" rx="8"/>
+        <rect class="box" x="300" y="315" width="200" height="50" rx="8"/>
+        <circle class="box" cx="660" cy="210" r="38" data-cs-action="solve"/>
+        <path class="box" d="M122 190 L158 190 L122 230 L158 230 Z"/>
+      </svg>
+      <div class="state" x="676" y="300" anchor="left"><b>1</b>
+        <cs-value name="T[1]" decimals="1" label="T"></cs-value>
+        <cs-value name="P[1]" unit="bar" decimals="2" label="P"></cs-value>
+      </div>
+      <div class="state" x="676" y="120" anchor="left"><b>2</b>
+        <cs-value name="T[2]" decimals="1" label="T"></cs-value>
+        <cs-value name="P[2]" unit="bar" decimals="2" label="P"></cs-value>
+      </div>
+      <div class="state" x="124" y="120" anchor="right"><b>3</b>
+        <cs-value name="T[3]" decimals="1" label="T"></cs-value>
+        <cs-value name="h[3]" unit="kJ/kg" decimals="1" label="h"></cs-value>
+      </div>
+      <div class="state" x="124" y="300" anchor="right"><b>4</b>
+        <cs-value name="T[4]" decimals="1" label="T"></cs-value>
+        <cs-value name="x_4" decimals="3" label="x"></cs-value>
+      </div>
+      <cs-value class="big" x="400" y="210" anchor="center" name="COP" decimals="2" label="COP"></cs-value>
+    </cs-stage>
+  </section>
+
+  <section class="card">
+    <div class="inputs">
+      <cs-input name="T_ev" label="Evaporation" min="-15" max="20" step="0.5"></cs-input>
+      <cs-input name="T_cond" label="Condensation" min="30" max="70" step="0.5"></cs-input>
+      <cs-input name="eta_s" label="Efficiency" min="0.5" max="0.95" step="0.01"></cs-input>
+    </div>
+    <div class="buttons">
+      <cs-button action="solve"></cs-button>
+      <cs-button action="update-guesses"></cs-button>
+      <button type="button" data-cs-set="T_ev = -5; T_cond = 55" data-cs-action="solve">Cold day</button>
+    </div>
+    <div style="margin-top: 12px;">
+      <cs-plot ref="ph" width="600" height="400"></cs-plot>
+    </div>
+  </section>
+</main>
+
+<script src="coolsolve-dashboard.js"></script>
+</body>
+</html>

@@ -83,6 +83,7 @@ Try CoolSolve in your browser: **[https://coolsolve.squoilin.eu/](https://coolso
 | [Symbolic Block Reduction](docs/symbolic_redecomposition.md) | Symbolic block reduction algorithm |
 | [Solid Phases (design study)](docs/solid_phase_properties.md) | Proposal for ice, dry ice, PCM and brine freezing properties coherent with CoolProp (not implemented) |
 | [GUI & REST API](docs/gui.md) | Web interface, REST API, and parametric studies |
+| [Dashboards](docs/dashboards.md) | HTML dashboards: v1 authoring contract, CLI validation and standalone export |
 | [CoolPlot Integration](docs/coolplot_integration.md) | The Diagrams tab on CoolPlot: architecture, REST contract, diagram definitions, phases and status |
 | [Deployment Guide](docs/deployment_ubuntu_apache.md) | Deploying CoolSolve on Ubuntu with Apache |
 | [Desktop Application](docs/desktop_app_options.md) | Installers for Windows, macOS (`.dmg`, built on GitHub Actions) and Linux (`.deb`), the release checklist, native-window options |
@@ -318,6 +319,8 @@ The debug folder contains:
 | `--no-superancillary` | Disable CoolProp superancillary functions |
 | `--diagram <file>` | Solve the model, then draw a diagram of a diagram definitions document (the `diagrams.json` of a ZIP bundle, saved by the Diagrams tab) with the solution, to `-o chart.svg` or `-o chart.pdf` (the format from the extension; the spec's page size, 576 × 432 pt by default). The PDF embeds TrueType fonts found on the system (e.g. DejaVu Sans) |
 | `--diagram-name <name>` | The diagram of the document to draw (default: the first one) |
+| `--dashboard-check <file>` | Statically check a dashboard HTML file against the model (Markdown or `--format json`; exit 1 on errors) |
+| `--dashboard-export <file>` | Solve the model (or read `<model>.sol` with `--from-sol`) and write a single self-contained HTML dashboard to `-o <out.html>` (`--dashboard-max-rows <N>` decimates large integral tables, default 5000) |
 | `--version` | Print the CoolSolve version, the CoolProp version and git revision, (GUI builds) the embedded model library commit, and the coolplot-core version with its CoolPlot commit |
 | `--gui [port]` | Start the GUI web server (default port: 8550); with an input file, open it in the GUI |
 | `--no-browser` | Do not open the browser automatically (with `--gui`) |
