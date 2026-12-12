@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { SolveResponse, ParseError, SolvedVariable, VariableInfo, SavedParametricStudy, UserUnitOverride, LookupTableInfo, IntegralTableData, IncludeInfo, DiagramDefinition, DiagramsDocument } from '../api/types';
+import type { SolveResponse, ParseError, SolvedVariable, VariableInfo, SavedParametricStudy, UserUnitOverride, LookupTableInfo, IntegralTableData, IncludeInfo, DiagramDefinition, DiagramsDocument, DashboardInfo } from '../api/types';
 import type { WritableFileHandle } from '../utils/filePersistence';
 
 /** The diagram definitions of a model that has none (utils/diagrams.ts). */
@@ -60,6 +60,12 @@ interface ModelState {
    *  change above 0 writes the document to the session (utils/diagrams.ts, `watchDiagramEdits`). */
   diagramsEdits: number;
 
+  // Dashboards (`dashboards/*.html`) and server session ID (for `/d/{sid}/...` and BroadcastChannel)
+  sessionId: string;
+  dashboards: DashboardInfo[];
+  dashboardsRevision: number;
+  solveRevision: number;
+
   // Console log
   consoleLines: string[];
 
@@ -99,6 +105,9 @@ interface ModelState {
   setDiagrams: (doc: DiagramsDocument) => void;
   /** An edit of the first diagram (created if the document has none), written to the session. */
   setDiagramDefinition: (def: DiagramDefinition) => void;
+  setSessionId: (id: string) => void;
+  setDashboards: (dashboards: DashboardInfo[]) => void;
+  bumpDashboardsRevision: () => void;
 }
 
 export const useModelStore = create<ModelState>((set) => ({
@@ -134,6 +143,10 @@ export const useModelStore = create<ModelState>((set) => ({
   integralCSV: '',
   diagrams: noDiagrams(),
   diagramsEdits: 0,
+  sessionId: '',
+  dashboards: [],
+  dashboardsRevision: 0,
+  solveRevision: 0,
 
   consoleLines: [],
 
@@ -154,7 +167,7 @@ export const useModelStore = create<ModelState>((set) => ({
   setSolving: (solving) => set({ solving }),
   setTryHarderAvailable: (available) => set({ tryHarderAvailable: available }),
   setDeepSearchRunning: (running) => set({ deepSearchRunning: running }),
-  setSolveResult: (result) => set({ lastResult: result }),
+  setSolveResult: (result) => set((s) => ({ lastResult: result, solveRevision: s.solveRevision + 1 })),
   setSolvedVariables: (vars) => set({ solvedVariables: vars }),
   setSol: (sol) => set({ sol }),
   setCanGoBack: (canGoBack) => set({ canGoBack }),
@@ -162,9 +175,9 @@ export const useModelStore = create<ModelState>((set) => ({
     set((state) => ({ consoleLines: [...state.consoleLines, line] })),
   clearConsole: () => set({ consoleLines: [] }),
   loadFile: (path, eescode, initials, sol, conf, modelName, libraryId) =>
-    set({ filePath: path, fileHandle: null, eescode, initials, sol, conf, dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, tryHarderAvailable: false, deepSearchRunning: false }),
+    set((s) => ({ filePath: path, fileHandle: null, eescode, initials, sol, conf, dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
   clearModel: () =>
-    set({ filePath: '', modelName: '', fileHandle: null, libraryId: '', eescode: '', initials: '', sol: '', conf: '', dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], parseErrors: [], equationCount: 0, variableCount: 0, isSquare: true, parametricStudies: [], parsedVariables: [], includes: [], userUnitOverrides: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, tryHarderAvailable: false, deepSearchRunning: false }),
+    set((s) => ({ filePath: '', modelName: '', fileHandle: null, libraryId: '', eescode: '', initials: '', sol: '', conf: '', dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], parseErrors: [], equationCount: 0, variableCount: 0, isSquare: true, parametricStudies: [], parsedVariables: [], includes: [], userUnitOverrides: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), diagramsEdits: 0, dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
   addParametricStudy: (study) =>
     set((state) => ({ parametricStudies: [...state.parametricStudies, study] })),
   removeParametricStudy: (id) =>
@@ -200,4 +213,7 @@ export const useModelStore = create<ModelState>((set) => ({
       diagramsEdits: state.diagramsEdits + 1,
       dirty: true,
     })),
+  setSessionId: (sessionId) => set({ sessionId }),
+  setDashboards: (dashboards) => set({ dashboards }),
+  bumpDashboardsRevision: () => set((s) => ({ dashboardsRevision: s.dashboardsRevision + 1 })),
 }));

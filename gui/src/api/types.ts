@@ -690,3 +690,66 @@ export interface UsageStatsResponse {
   /** Client networks (IPv4 /24, IPv6 /48), never full addresses */
   topNetworks: UsageNameCount[];
 }
+
+// ============================================================================
+// Dashboard Types (docs/dashboards.md, docs/plans/dashboards.md §9.5)
+// ============================================================================
+
+/** Summary metadata for one dashboard of the session (GET /api/v1/dashboards). */
+export interface DashboardInfo {
+  name: string;
+  title: string;
+  open: 'tab' | 'window';
+  windowSize: string;
+  stageWidth: number;
+  stageHeight: number;
+  autosolve: boolean;
+  bytes: number;
+}
+
+/** Response of GET /api/v1/dashboards. */
+export interface DashboardsListResponse {
+  sessionId: string;
+  dashboards: DashboardInfo[];
+}
+
+/** One static-checker issue returned by POST /api/v1/dashboards/check or PUT. */
+export interface DashboardCheckIssue {
+  severity: 'error' | 'warning' | 'info';
+  line: number;
+  element: string;
+  message: string;
+  suggestion?: string;
+}
+
+/** Static check report for a dashboard HTML file. */
+export interface DashboardCheckReport {
+  ok: boolean;
+  errors: number;
+  warnings: number;
+  info: number;
+  issues: DashboardCheckIssue[];
+  fixupPrompt: string;
+}
+
+/** Response of PUT /api/v1/dashboards/{name}. */
+export interface DashboardPutResponse {
+  success: boolean;
+  name: string;
+  meta: {
+    title: string;
+    open: 'tab' | 'window';
+    windowSize: string;
+    stageWidth: number;
+    stageHeight: number;
+    autosolve: boolean;
+  };
+  check: DashboardCheckReport;
+}
+
+/** One `<cs-plot ref>` requested by a dashboard in its `ready` message. */
+export interface DashboardPlotRequest {
+  ref: string;
+  width: number;
+  height: number;
+}

@@ -28,6 +28,10 @@ import type {
   LookupTablesResponse,
   IntegralTableData,
   UsageStatsResponse,
+  DashboardsListResponse,
+  DashboardCheckReport,
+  DashboardPutResponse,
+  DashboardPlotRequest,
 } from './types';
 import { sessionHeaders, withSession } from './session';
 
@@ -354,4 +358,64 @@ export const api = {
 
   // Usage log statistics (hidden dashboard at /stats)
   getUsageStats: () => request<UsageStatsResponse>('/stats/log'),
+
+  // Dashboards (docs/dashboards.md)
+  getDashboards: () => request<DashboardsListResponse>('/dashboards'),
+
+  getDashboardHtml: async (name: string, reload = false): Promise<string> => {
+    const q = reload ? '?reload=1' : '';
+    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}${q}`);
+    if (!res.ok) throw await responseError(res);
+    return res.text();
+  },
+
+  putDashboard: async (name: string, html: string): Promise<DashboardPutResponse> => {
+    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      body: html,
+    });
+    if (!res.ok) throw await responseError(res);
+    return res.json();
+  },
+
+  deleteDashboard: (name: string) =>
+    request<{ success: boolean; name: string }>(
+      `/dashboards/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+
+  putDashboardAsset: async (file: string, content: Blob | ArrayBuffer): Promise<{ success: boolean; file: string; bytes: number }> => {
+    const res = await apiFetch(`/dashboards/assets/${encodeURIComponent(file)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: content,
+    });
+    if (!res.ok) throw await responseError(res);
+    return res.json();
+  },
+
+  deleteDashboardAsset: (file: string) =>
+    request<{ success: boolean; file: string }>(
+      `/dashboards/assets/${encodeURIComponent(file)}`,
+      { method: 'DELETE' },
+    ),
+
+  checkDashboard: (html: string) =>
+    request<DashboardCheckReport>('/dashboards/check', {
+      method: 'POST',
+      body: JSON.stringify({ html }),
+    }),
+
+  getDashboardData: (plots: DashboardPlotRequest[] = [], theme: 'light' | 'dark' = 'light') =>
+    request<Record<string, unknown>>('/dashboard-data', {
+      method: 'POST',
+      body: JSON.stringify({ plots, theme }),
+    }),
+
+  downloadDashboardStandalone: async (name: string): Promise<Blob> => {
+    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}/standalone`);
+    if (!res.ok) throw await responseError(res);
+    return res.blob();
+  },
 };

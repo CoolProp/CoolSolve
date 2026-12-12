@@ -1,9 +1,11 @@
 # Dashboards plan
 
-**Status:** in progress — Phase 0 and **Phase 1 done** (contract `docs/dashboards.md`, TypeScript
-runtime `gui/src/dashboard/` + shared `gui/src/plots/figures.ts`, `src/model_inputs.cpp`,
-`src/dashboard.cpp`, CLI `--dashboard-check` / `--dashboard-export` / `--from-sol`,
-`examples/dashboards/`, Catch2 + Chromium tests). Amended 2026-11-21 (R15): actions on any
+**Status:** in progress — **Phases 0, 1, and 2 done** (Phase 1: contract `docs/dashboards.md`,
+TS runtime `gui/src/dashboard/` + shared `gui/src/plots/figures.ts`, `src/model_inputs.cpp`,
+`src/dashboard.cpp`, CLI `--dashboard-check` / `--dashboard-export` / `--from-sol`; Phase 2:
+GUI host, session routes & CSP-sandboxed `/d/{sid}/...`, ZIP bundle & disk auto-discovery,
+toolbar *Dashboards* menu, bottom tabs, shared `sessionActions.ts`, `BroadcastChannel` pop-up
+windows & closed-editor fallback, presentation mode). Amended 2026-11-21 (R15): actions on any
 element and preset buttons, actions from pop-up windows, dashboards that open in a pop-up window;
 then, after the merge into `main`, diagrams built on the CoolPlot Diagrams tab (`diagrams.json`,
 server-drawn SVG) instead of Plotly.
@@ -916,7 +918,7 @@ Sizes are rough.
 |---|---|---|
 | **0 — Plan and prototype** *(done)* | This plan; prototype runtime and two examples (§18) | — |
 | **1 — Contract, runtime, standalone export** *(done)* | `gui/src/dashboard/` (TypeScript runtime built via `vite.dashboard.config.ts` to `dist/dashboard/coolsolve-dashboard.js` + `plotly.js`), `gui/src/plots/figures.ts`, `src/model_inputs.cpp` (early implementation so Phase 1 data builder & checker share the real input rule), `src/dashboard.cpp` (`.sol` parser, HTML inspector, data builder, static checker, deterministic standalone exporter), `--dashboard-check`, `--dashboard-export` (`--from-sol`, `--dashboard-max-rows`), `docs/dashboards.md` (embedded in every build via `cmake/embed_dashboard_doc.cmake`), `examples/dashboards/`, `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py` | Verified: Catch2 `[dashboard]` (140 assertions) + Chromium standalone test (17 checks incl. prototypes `heat_pump.html` & `engine.html`) |
-| **2 — GUI host and bundle** | Session state, routes (§9.5), bundle and disk folder (§9.7), toolbar menu, bottom tabs, sandboxed host and message bridge, `sessionActions.ts` shared with the toolbar, buttons and `data-cs-action`, live updates, pop-up windows (`open="window"`, *Always open in a window*), `BroadcastChannel`, editor ownership and the pop-up fallback (§9.4), presentation mode | A dashboard of a bundle opens in the GUI, solves from its button — also from its pop-up window, and still after the main window was closed — follows a solve made in the editor, and survives a download/upload round trip |
+| **2 — GUI host and bundle** *(done)* | Session state (`dashboards`, `dashboardAssets`, `savedPlots`, `sessionId`), REST routes (`/api/v1/dashboards/*`, `/api/v1/dashboard-data`, `/d/{sid}/*` with path-scoped CSP `http(s)://<host>/d/<sid>/` + `sandbox allow-scripts` + `connect-src 'none'`), ZIP bundle round-trip + disk folder auto-discovery, `DashboardMenu`, `DashboardTab`, `DashboardHost`, `DashboardWindow`, `sessionActions.ts`, `sessionChannel.ts`, presentation mode, `tests/test_dashboard_api.py`, `tests/test_gui_dashboards.py` | Verified: API (29/29), Chromium GUI + OOPIF security + pop-up + closed-editor fallback (13/13), bundle (65/65), security (64/64), shortcuts (29/29) |
 | **3 — Inputs** | `src/model_inputs.cpp` (detection with array elements and strings, rewrite), parametric study on the shared detection, `/api/v1/inputs`, undoable editor edits, `autosolve`, *Reset inputs*, string widgets, `data-cs-set` presets | `CSL-0345`: the radio button switches the refrigerant, the editor shows it, Ctrl+Z undoes it; a preset button of `CSL-0025` sets two inputs and solves once |
 | **4 — Diagrams and saved plots** | *Save* on the Diagrams tab (several definitions in `diagrams.json`, the selector of the tab: *Multiple diagrams* of gui.md §14.4) and on the Parametric and Integral plots (`plots.json`); bottom tabs (`DiagramView`, `gui/src/plots/figures.ts`); scenes in the data at the size and theme a dashboard asks (§9.10), ids prefixed, state tooltips; diagrams in the standalone export and in `--dashboard-export`; `cs-plot ref` | The p-h diagram of `CSL-0025` is a bottom tab and is in its dashboard, live and in the standalone file |
 | **5 — Animation** | Player complete (`realtime`, events, `CoolSolve.player`), `data-cs-translate` / `data-cs-scale-y`, cursors on all plot kinds (on diagrams through the `axes` mapping), parametric player (with the run's cycle drawn over a diagram, §8.4) | `CSL-0339`, `CSL-0024` (variant) and `CSL-0009` animate smoothly |
@@ -1024,9 +1026,11 @@ Taken while hesitating, without asking (R14). Each can be revisited; the alterna
 
 ## 16. Risks and open questions
 
-- **CSP and opaque origins.** `'self'` in a policy of a sandboxed document must still match the
-  server's URLs for the runtime and assets (it is the URL's origin in CSP 3); to verify on Chromium,
-  Firefox and Safari in Phase 2. Fallback: inline the runtime into the served document.
+- **CSP and opaque origins.** *(Resolved in Phase 2, verified in Chromium OOPIF)* Sandboxed
+  `/d/<sid>/<name>.html` responses send `sandbox allow-scripts`, `connect-src 'none'`, and
+  `script-src` / `style-src` / `img-src` scoped to `'self' http://<host>/d/<sid>/ https://<host>/d/<sid>/`:
+  Chromium loads the session's runtime, Plotly and assets inside the opaque-origin iframe while
+  blocking every API route (`fetch('/api/v1/files/eescode')` fails) and external host.
 - **CoolPlot SVG in a page.** Labels are laid out by the server with its font metrics (`Inter,
   'Helvetica Neue', Arial, 'DejaVu Sans'`); a viewer without these fonts may see labels shift a
   little. Several charts on one page share ids unless prefixed (done by the prototype). The cost
