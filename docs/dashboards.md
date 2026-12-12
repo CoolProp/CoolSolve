@@ -155,7 +155,7 @@ CoolSolve.onFrame((ctx) => {
 CoolSolve.onData((data) => { /* called whenever new solve data arrive */ });
 CoolSolve.onStatus((status) => { /* state, message, canTryHarder, hosted */ });
 CoolSolve.value('COP');         // current value of a variable
-CoolSolve.player.play();        // play(), pause(), seek(t)
+CoolSolve.player.play();        // play(), pause(), seek(t), onChange(fn)
 CoolSolve.setInput('T_ev', 5);  // hosted mode only (no-op standalone)
 CoolSolve.setInputs({ T_ev: 5, T_cond: 45 });
 CoolSolve.action('solve');      // hosted mode only

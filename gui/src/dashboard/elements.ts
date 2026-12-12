@@ -419,44 +419,66 @@ export function setupBindings(root: ParentNode, env: RuntimeEnv): void {
     });
   }
 
-  for (const el of Array.from(root.querySelectorAll('[data-cs-rotate]'))) {
-    const expr = el.getAttribute('data-cs-rotate') ?? '';
-    const get = compileBinding(expr, `data-cs-rotate="${expr}"`, env);
-    const origin = (el.getAttribute('data-cs-origin') || '0 0').trim().split(/[\s,]+/).join(' ');
-    env.addUpdater(() => {
-      const deg = get();
-      if (Number.isFinite(deg)) el.setAttribute('transform', `rotate(${deg} ${origin})`);
-    });
-  }
+  // Compose transform bindings per element so translate + rotate + scale-y can combine cleanly
+  const transformEls = Array.from(
+    root.querySelectorAll('[data-cs-rotate], [data-cs-translate], [data-cs-scale-y]'),
+  );
+  for (const el of transformEls) {
+    const rotAttr = el.getAttribute('data-cs-rotate');
+    const trAttr = el.getAttribute('data-cs-translate');
+    const syAttr = el.getAttribute('data-cs-scale-y');
 
-  for (const el of Array.from(root.querySelectorAll('[data-cs-translate]'))) {
-    const raw = el.getAttribute('data-cs-translate') ?? '';
-    const parts = raw.split(',').map((s) => s.trim());
-    const getX = compileBinding(parts[0] || '0', `data-cs-translate="${raw}"`, env);
-    const getY = compileBinding(parts[1] || '0', `data-cs-translate="${raw}"`, env);
-    env.addUpdater(() => {
-      const dx = getX();
-      const dy = getY();
-      if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-      if (el instanceof SVGElement) el.setAttribute('transform', `translate(${dx} ${dy})`);
-      else if (el instanceof HTMLElement) el.style.transform = `translate(${dx}px, ${dy}px)`;
-    });
-  }
-
-  for (const el of Array.from(root.querySelectorAll('[data-cs-scale-y]'))) {
-    const expr = el.getAttribute('data-cs-scale-y') ?? '';
-    const get = compileBinding(expr, `data-cs-scale-y="${expr}"`, env);
+    const getRot = rotAttr !== null ? compileBinding(rotAttr, `data-cs-rotate="${rotAttr}"`, env) : null;
+    let getTx: (() => number) | null = null;
+    let getTy: (() => number) | null = null;
+    if (trAttr !== null) {
+      const parts = trAttr.split(',').map((s) => s.trim());
+      getTx = compileBinding(parts[0] || '0', `data-cs-translate="${trAttr}"`, env);
+      getTy = compileBinding(parts[1] || '0', `data-cs-translate="${trAttr}"`, env);
+    }
+    const getSy = syAttr !== null ? compileBinding(syAttr, `data-cs-scale-y="${syAttr}"`, env) : null;
     const originParts = (el.getAttribute('data-cs-origin') || '0 0').trim().split(/[\s,]+/).map(Number);
     const ox = Number.isFinite(originParts[0]) ? originParts[0] : 0;
     const oy = Number.isFinite(originParts[1]) ? originParts[1] : 0;
+    const originStr = `${ox} ${oy}`;
+
+    const fmtTr = (v: number) => String(+v.toFixed(4));
     env.addUpdater(() => {
-      const sy = get();
-      if (!Number.isFinite(sy)) return;
       if (el instanceof SVGElement) {
-        el.setAttribute('transform', `translate(${ox} ${oy}) scale(1 ${sy}) translate(${-ox} ${-oy})`);
+        const ops: string[] = [];
+        if (getTx && getTy) {
+          const dx = getTx();
+          const dy = getTy();
+          if (Number.isFinite(dx) && Number.isFinite(dy)) ops.push(`translate(${fmtTr(dx)} ${fmtTr(dy)})`);
+        }
+        if (getRot) {
+          const deg = getRot();
+          if (Number.isFinite(deg)) ops.push(`rotate(${fmtTr(deg)} ${originStr})`);
+        }
+        if (getSy) {
+          const sy = getSy();
+          if (Number.isFinite(sy)) ops.push(`translate(${ox} ${oy}) scale(1 ${fmtTr(sy)}) translate(${-ox} ${-oy})`);
+        }
+        if (ops.length > 0) el.setAttribute('transform', ops.join(' '));
       } else if (el instanceof HTMLElement) {
-        el.style.transformOrigin = `${ox}px ${oy}px`;
-        el.style.transform = `scaleY(${sy})`;
+        const ops: string[] = [];
+        if (getTx && getTy) {
+          const dx = getTx();
+          const dy = getTy();
+          if (Number.isFinite(dx) && Number.isFinite(dy)) ops.push(`translate(${fmtTr(dx)}px, ${fmtTr(dy)}px)`);
+        }
+        if (getRot) {
+          const deg = getRot();
+          if (Number.isFinite(deg)) ops.push(`rotate(${fmtTr(deg)}deg)`);
+        }
+        if (getSy) {
+          const sy = getSy();
+          if (Number.isFinite(sy)) ops.push(`scaleY(${fmtTr(sy)})`);
+        }
+        if (ops.length > 0) {
+          if (el.hasAttribute('data-cs-origin')) el.style.transformOrigin = `${ox}px ${oy}px`;
+          el.style.transform = ops.join(' ');
+        }
       }
     });
   }

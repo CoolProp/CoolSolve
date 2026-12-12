@@ -251,8 +251,162 @@ async def run_browser_checks(
                     f"y0={y0}, y_mid={y_mid}, label={t_text}",
                 )
 
-                # 3. Verify built runtime works directly on Phase 0 prototype heat_pump.html
+                # 3. Phase 5: Animation bindings (data-cs-translate, data-cs-scale-y, realtime, events),
+                # diagram cursor, parametric player over CoolPlot diagram, and 18k-row decimation
                 built_rt = repo_root / "gui" / "dist" / "dashboard" / "coolsolve-dashboard.js"
+                if built_rt.is_file():
+                    with tempfile.TemporaryDirectory(prefix="coolsolve_p5_") as td5:
+                        td5_p = Path(td5)
+                        shutil.copy(built_rt, td5_p / "coolsolve-dashboard.js")
+
+                        # 3a. Oscillator with translate + scale-y + realtime + player events + diagram cursor
+                        osc_data = {
+                            "schema": "coolsolve-dashboard-data/1",
+                            "model": {"name": "osc", "title": "Oscillator"},
+                            "status": {"state": "solved", "message": "ok"},
+                            "variables": {
+                                "t": {"value": 2.0, "units": "s", "input": False},
+                                "L": {"value": 0.1, "units": "m", "input": False},
+                                "H": {"value": 1.0, "units": "m", "input": False},
+                                "h_x": {"value": 300000.0, "units": "J/kg", "input": False},
+                                "P_x": {"value": 500000.0, "units": "Pa", "input": False},
+                            },
+                            "integral": {
+                                "var": "t",
+                                "units": {"t": "s", "L": "m", "h_x": "J/kg", "P_x": "Pa"},
+                                "columns": {
+                                    "t": [0.0, 1.0, 2.0],
+                                    "L": [0.1, 0.5, 0.9],
+                                    "h_x": [250000.0, 350000.0, 450000.0],
+                                    "P_x": [300000.0, 600000.0, 1200000.0],
+                                },
+                            },
+                            "plots": {
+                                "ph": {
+                                    "kind": "diagram",
+                                    "title": "p-h",
+                                    "svg": '<svg viewBox="0 0 400 300" data-x-limits="200 500" data-y-limits="1 20" data-x-log="0" data-y-log="1"><rect class="cp-background" x="50" y="20" width="300" height="240"/></svg>',
+                                    "axes": {
+                                        "x": {"key": "h", "units": "kJ/kg", "scale": 1e-3, "offset": 0},
+                                        "y": {"key": "p", "units": "bar", "scale": 1e-5, "offset": 0},
+                                    },
+                                    "states": [],
+                                }
+                            },
+                        }
+                        (td5_p / "osc.results.js").write_text(
+                            f"window.COOLSOLVE_DATA = {json.dumps(osc_data)};\n", encoding="utf-8"
+                        )
+                        (td5_p / "osc.html").write_text(
+                            '<!doctype html><html><head><meta name="coolsolve-dashboard" content="1"></head><body>'
+                            '<cs-dashboard results="osc.results.js"></cs-dashboard>'
+                            '<svg width="200" height="200" viewBox="0 0 200 200">'
+                            '<rect id="ball" x="80" y="80" width="20" height="20" data-cs-translate="0, -L*100" data-cs-rotate="L*90" data-cs-origin="90 90"/>'
+                            '<rect id="bar" x="10" y="100" width="20" height="100" data-cs-scale-y="L/H" data-cs-origin="0 200"/>'
+                            '</svg>'
+                            '<cs-plot ref="ph" cursor="h_x, P_x"></cs-plot>'
+                            '<cs-player realtime></cs-player>'
+                            '<script src="coolsolve-dashboard.js"></script></body></html>',
+                            encoding="utf-8",
+                        )
+                        await page.goto((td5_p / "osc.html").as_uri())
+                        await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
+                        res_osc = await page.eval("""(() => {
+                          let evCount = 0, domEvCount = 0;
+                          window.CoolSolve.player.onChange(() => { evCount++; });
+                          document.addEventListener('cs-player-change', () => { domEvCount++; });
+                          const c0 = parseFloat(document.querySelector('.cs-diagram-cursor').getAttribute('cx'));
+                          window.CoolSolve.player.seek(1.5);
+                          const c1 = parseFloat(document.querySelector('.cs-diagram-cursor').getAttribute('cx'));
+                          return {
+                            probs: document.querySelectorAll('.cs-problems li').length,
+                            ballTr: document.getElementById('ball').getAttribute('transform'),
+                            barTr: document.getElementById('bar').getAttribute('transform'),
+                            c0, c1, evCount, domEvCount,
+                          };
+                        })()""")
+                        check(
+                            "Phase 5: translate+rotate composed, scale-y, player events, diagram cursor moves",
+                            res_osc["probs"] == 0
+                            and "translate(0 -70)" in res_osc["ballTr"]
+                            and "rotate(63 90 90)" in res_osc["ballTr"]
+                            and "scale(1 0.7)" in res_osc["barTr"]
+                            and res_osc["c1"] > res_osc["c0"] + 50
+                            and res_osc["evCount"] >= 1
+                            and res_osc["domEvCount"] >= 1,
+                            str(res_osc),
+                        )
+
+                        # 3b. Parametric player moving cycle over a CoolPlot diagram (§8.4)
+                        param_data = {
+                            "schema": "coolsolve-dashboard-data/1",
+                            "model": {"name": "param_cycle", "title": "Parametric cycle"},
+                            "status": {"state": "solved", "message": "ok"},
+                            "variables": {
+                                "T_ev": {"value": 0, "units": "°C", "input": True},
+                                "h[1]": {"value": 400000, "units": "J/kg", "input": False},
+                                "P[1]": {"value": 300000, "units": "Pa", "input": False},
+                                "h[2]": {"value": 440000, "units": "J/kg", "input": False},
+                                "P[2]": {"value": 1200000, "units": "Pa", "input": False},
+                            },
+                            "parametric": {
+                                "sweep": ["T_ev"],
+                                "runs": [
+                                    {"T_ev": 0, "h[1]": 390000, "P[1]": 290000, "h[2]": 435000, "P[2]": 1200000},
+                                    {"T_ev": 10, "h[1]": 410000, "P[1]": 410000, "h[2]": 450000, "P[2]": 1200000},
+                                ],
+                            },
+                            "plots": {
+                                "ph": {
+                                    "kind": "diagram",
+                                    "title": "p-h",
+                                    "svg": '<svg viewBox="0 0 400 300" data-x-limits="200 500" data-y-limits="1 20" data-x-log="0" data-y-log="1"><rect class="cp-background" x="50" y="20" width="300" height="240"/><g data-item="cycle/Cycle/states"><circle cx="100" cy="100" r="3"/></g></svg>',
+                                    "axes": {
+                                        "x": {"key": "h", "units": "kJ/kg", "scale": 1e-3, "offset": 0},
+                                        "y": {"key": "p", "units": "bar", "scale": 1e-5, "offset": 0},
+                                    },
+                                    "states": [
+                                        {"cycle": "Cycle", "number": 1, "vars": {"h": "h[1]", "p": "P[1]"}},
+                                        {"cycle": "Cycle", "number": 2, "vars": {"h": "h[2]", "p": "P[2]"}},
+                                    ],
+                                }
+                            },
+                        }
+                        (td5_p / "param.results.js").write_text(
+                            f"window.COOLSOLVE_DATA = {json.dumps(param_data)};\n", encoding="utf-8"
+                        )
+                        (td5_p / "param.html").write_text(
+                            '<!doctype html><html><head><meta name="coolsolve-dashboard" content="1"></head><body>'
+                            '<cs-dashboard results="param.results.js"></cs-dashboard>'
+                            '<cs-value name="h[1]" unit="kJ/kg" decimals="1"></cs-value>'
+                            '<cs-plot ref="ph"></cs-plot>'
+                            '<cs-player source="parametric" duration="4"></cs-player>'
+                            '<script src="coolsolve-dashboard.js"></script></body></html>',
+                            encoding="utf-8",
+                        )
+                        await page.goto((td5_p / "param.html").as_uri())
+                        await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
+                        res_param = await page.eval("""(() => {
+                          const hidden = document.querySelector('[data-item^="cycle/"]').style.display === 'none';
+                          const p0 = document.querySelector('.cs-diagram-param-path')?.getAttribute('d') || '';
+                          window.CoolSolve.player.seek(5);
+                          const hMid = window.CoolSolve.value('h[1]');
+                          const p1 = document.querySelector('.cs-diagram-param-path')?.getAttribute('d') || '';
+                          return {
+                            probs: document.querySelectorAll('.cs-problems li').length,
+                            hidden, hMid, moved: p0 !== p1 && p1.startsWith('M'),
+                          };
+                        })()""")
+                        check(
+                            "Phase 5: parametric player hides server cycle, interpolates mid-run, moves overlay path",
+                            res_param["probs"] == 0
+                            and res_param["hidden"]
+                            and abs(res_param["hMid"] - 400000) < 1e-6
+                            and res_param["moved"],
+                            str(res_param),
+                        )
+
+                # 4. Verify built runtime works directly on Phase 0 prototypes heat_pump.html & engine.html
                 proto_dir = repo_root / "docs" / "plans" / "dashboards"
                 if built_rt.is_file() and (proto_dir / "heat_pump.html").is_file():
                     with tempfile.TemporaryDirectory(prefix="coolsolve_proto_rt_") as td:
@@ -405,6 +559,35 @@ def main() -> int:
             r_dyn.returncode == 0 and dyn_out.is_file() and dyn_out.stat().st_size > 1_000_000,
             r_dyn.stdout + r_dyn.stderr,
         )
+
+        # 5b. Phase 5: 18,000-row integral table (CSL-0009 scale) decimated to 5,000 rows via --from-sol
+        big_dir = tmp_p / "big_tank"
+        big_dir.mkdir()
+        (big_dir / "tank.eescode").write_text("T = 20 + INTEGRAL(dTdt, t, 0, 18000)\ndTdt = 0.001\n$IntegralTable t:1 T\n", encoding="utf-8")
+        rows = ["t,T"] + [f"{i},{20.0 + 0.001 * i:.4f}" for i in range(18000)]
+        (big_dir / "tank.sol").write_text("T = 38.0 \"°C\"\n\n# IntegralTable\n" + "\n".join(rows) + "\n", encoding="utf-8")
+        (big_dir / "dash.html").write_text(
+            '<!doctype html><html><head><meta name="coolsolve-dashboard" content="1"></head><body>'
+            '<cs-value name="T"></cs-value><cs-player></cs-player><script src="coolsolve-dashboard.js"></script></body></html>',
+            encoding="utf-8",
+        )
+        big_out = tmp_p / "tank_standalone.html"
+        r_big = subprocess.run(
+            [str(binary), "--dashboard-export", str(big_dir / "dash.html"), str(big_dir / "tank.eescode"),
+             "--from-sol", "--dashboard-max-rows", "5000", "-o", str(big_out)],
+            capture_output=True, text=True,
+        )
+        big_ok = False
+        if r_big.returncode == 0 and big_out.is_file():
+            txt = big_out.read_text(encoding="utf-8")
+            marker = '<script type="application/json" id="coolsolve-data">\n'
+            idx = txt.find(marker)
+            if idx >= 0:
+                end = txt.find("\n</script>", idx)
+                dj = json.loads(txt[idx + len(marker):end])
+                tcol = dj["integral"]["columns"]["t"]
+                big_ok = len(tcol) == 5000 and tcol[0] == 0.0 and tcol[-1] == 17999.0
+        check("Phase 5: 18,000-row integral table decimates cleanly to 5,000 rows keeping endpoints", big_ok, r_big.stderr)
 
         # 6. Headless Chromium verification
         try:

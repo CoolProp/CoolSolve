@@ -222,22 +222,32 @@ function renderDiagramInto(el: HTMLElement, ref: string, p: DiagramPlotData, env
     const serverCycleItems = svg.querySelectorAll('[data-item^="cycle/"]');
     if (paramRun && p.states && p.states.length > 0) {
       serverCycleItems.forEach((n) => ((n as SVGElement).style.display = 'none'));
-      const pts: [number, number][] = [];
-      let markup = '';
+      // Group states by cycle and sort by state number so multi-cycle overlays stay clean
+      const byCycle = new Map<string, NonNullable<DiagramPlotData['states']>>();
       for (const s of p.states) {
-        const xVar = s.vars[frame.xKey];
-        const yVar = s.vars[frame.yKey];
-        if (!xVar || !yVar) continue;
-        const xv = env.value(xVar);
-        const yv = env.value(yVar);
-        const at = frame.at(xv, yv);
-        if (!at) continue;
-        pts.push(at);
-        markup += `<circle cx="${at[0].toFixed(2)}" cy="${at[1].toFixed(2)}" r="4.5" class="cs-diagram-param-pt"/>`;
+        const ck = String(s.cycle ?? 0);
+        const arr = byCycle.get(ck) ?? [];
+        arr.push(s);
+        byCycle.set(ck, arr);
       }
-      if (pts.length >= 2) {
-        const d = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt[0].toFixed(2)} ${pt[1].toFixed(2)}`).join(' ') + ' Z';
-        markup = `<path d="${d}" class="cs-diagram-param-path"/>` + markup;
+      let markup = '';
+      for (const states of byCycle.values()) {
+        states.sort((a, b) => a.number - b.number);
+        const pts: [number, number][] = [];
+        for (const s of states) {
+          const xVar = s.vars[frame.xKey];
+          const yVar = s.vars[frame.yKey];
+          if (!xVar || !yVar) continue;
+          const at = frame.at(env.value(xVar), env.value(yVar));
+          if (!at) continue;
+          pts.push(at);
+          markup += `<circle cx="${at[0].toFixed(2)}" cy="${at[1].toFixed(2)}" r="4.5" class="cs-diagram-param-pt"/>`;
+        }
+        if (pts.length >= 2) {
+          const d =
+            pts.map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt[0].toFixed(2)} ${pt[1].toFixed(2)}`).join(' ') + ' Z';
+          markup = `<path d="${d}" class="cs-diagram-param-path"/>` + markup;
+        }
       }
       paramGroup.innerHTML = markup;
     } else {

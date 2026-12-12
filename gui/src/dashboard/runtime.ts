@@ -91,24 +91,39 @@ function initRuntime(): void {
     return false;
   }
 
+  /** Linearly interpolated run at `playerState.t` across sorted 1-D parametric runs. */
   function getParametricRun(): Record<string, number> | null {
     if (playerState.source !== 'parametric' || !data?.parametric?.runs?.length || !Number.isFinite(playerState.t)) {
       return null;
     }
     const sweepVar = data.parametric.sweep[0];
     if (!sweepVar) return null;
-    let best = data.parametric.runs[0];
-    let bestDist = Infinity;
-    for (const run of data.parametric.runs) {
-      const v = run[sweepVar];
-      if (!Number.isFinite(v)) continue;
-      const dist = Math.abs(v - playerState.t);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = run;
-      }
+    const sorted = [...data.parametric.runs]
+      .filter((r) => Number.isFinite(r[sweepVar]))
+      .sort((a, b) => a[sweepVar] - b[sweepVar]);
+    if (sorted.length === 0) return null;
+    const t = playerState.t;
+    if (t <= sorted[0][sweepVar]) return sorted[0];
+    if (t >= sorted[sorted.length - 1][sweepVar]) return sorted[sorted.length - 1];
+    let lo = 0;
+    let hi = sorted.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid][sweepVar] <= t) lo = mid;
+      else hi = mid;
     }
-    return best;
+    const r0 = sorted[lo];
+    const r1 = sorted[hi];
+    const span = r1[sweepVar] - r0[sweepVar];
+    const w = span !== 0 ? (t - r0[sweepVar]) / span : 0;
+    const out: Record<string, number> = {};
+    for (const k of Object.keys(r0)) {
+      const v0 = r0[k];
+      const v1 = r1[k];
+      if (Number.isFinite(v0) && Number.isFinite(v1)) out[k] = v0 + w * (v1 - v0);
+      else if (Number.isFinite(v0)) out[k] = v0;
+    }
+    return out;
   }
 
   function value(name: string): number {

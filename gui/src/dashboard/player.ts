@@ -18,6 +18,8 @@ export interface PlayerState {
   duration: number;
   realtime: boolean;
   lastVarName: string | null;
+  listeners: Set<(ev: { t: number; playing: boolean; source: 'integral' | 'parametric' }) => void>;
+  elements: Set<HTMLElement>;
 }
 
 export function createPlayerState(): PlayerState {
@@ -32,7 +34,23 @@ export function createPlayerState(): PlayerState {
     duration: 10,
     realtime: false,
     lastVarName: null,
+    listeners: new Set(),
+    elements: new Set(),
   };
+}
+
+export function notifyPlayerChange(state: PlayerState): void {
+  const detail = { t: state.t, playing: state.playing, source: state.source };
+  for (const fn of state.listeners) {
+    try {
+      fn(detail);
+    } catch {
+      // Listener errors must not stop playback
+    }
+  }
+  for (const el of state.elements) {
+    el.dispatchEvent(new CustomEvent('cs-player-change', { detail, bubbles: true }));
+  }
 }
 
 /** Linearly interpolate an integral column at `t` against monotonic abscissa `x`. */
@@ -60,6 +78,7 @@ export function setupPlayer(
   env: RuntimeEnv,
   controller: { play: () => void; pause: () => void; seek: (t: number) => void },
 ): void {
+  state.elements.add(el);
   const srcAttr = el.getAttribute('source') === 'parametric' ? 'parametric' : 'integral';
   state.source = srcAttr;
   state.duration = +(el.getAttribute('duration') ?? 10) || 10;
@@ -72,7 +91,10 @@ export function setupPlayer(
     if (state.source === 'parametric') {
       const sweepVar = d.parametric?.sweep?.[0];
       if (!sweepVar || !d.parametric?.runs?.length) return null;
-      const vals = d.parametric.runs.map((r) => r[sweepVar]).filter(Number.isFinite);
+      const vals = d.parametric.runs
+        .map((r) => r[sweepVar])
+        .filter(Number.isFinite)
+        .sort((a, b) => a - b);
       return vals.length > 0 ? { varName: sweepVar, values: vals } : null;
     }
     if (!d.integral) return null;
@@ -246,6 +268,7 @@ function setupPlayerControls(
       }
       lastTs = now;
       env.render();
+      notifyPlayerChange(state);
     } else {
       lastTs = null;
     }
@@ -262,15 +285,24 @@ export function makePlayerController(state: PlayerState, onSeek: () => void): Pl
       if (state.t >= state.t1) state.t = state.t0;
       state.playing = true;
       onSeek();
+      notifyPlayerChange(state);
     },
     pause() {
       state.playing = false;
       onSeek();
+      notifyPlayerChange(state);
     },
     seek(t: number) {
       if (!Number.isFinite(state.t0) || !Number.isFinite(state.t1)) return;
       state.t = Math.min(state.t1, Math.max(state.t0, t));
       onSeek();
+      notifyPlayerChange(state);
+    },
+    onChange(fn) {
+      state.listeners.add(fn);
+      return () => {
+        state.listeners.delete(fn);
+      };
     },
     get t() {
       return state.t;

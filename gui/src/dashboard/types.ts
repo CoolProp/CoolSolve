@@ -110,6 +110,7 @@ export interface PlayerController {
   play: () => void;
   pause: () => void;
   seek: (t: number) => void;
+  onChange: (fn: (ev: { t: number; playing: boolean; source: 'integral' | 'parametric' }) => void) => () => void;
   readonly t: number;
   readonly t0: number;
   readonly t1: number;
