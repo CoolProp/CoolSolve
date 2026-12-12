@@ -1456,35 +1456,10 @@ int startServer(const ServerOptions& options) {
                     // Non-fatal: inference failure shouldn't block parse results
                 }
                 
-                // Detect imposed variables: equations of the form `var = number`
-                // These are candidates for parametric sensitivity analysis.
-                std::set<std::string, CaseInsensitiveLess> imposedVars;
-                std::map<std::string, double, CaseInsensitiveLess> imposedValues;
-                for (const auto& eq : ir.getEquations()) {
-                    if (!eq.lhs || !eq.rhs) continue;
-                    // Check: LHS is a plain variable, RHS is a number (or -number)
-                    if (eq.lhs->is<Variable>()) {
-                        const auto& var = eq.lhs->as<Variable>();
-                        if (var.indices.empty()) {  // scalar only
-                            double val = 0.0;
-                            bool isImposed = false;
-                            if (eq.rhs->is<NumberLiteral>()) {
-                                val = eq.rhs->as<NumberLiteral>().value;
-                                isImposed = true;
-                            } else if (eq.rhs->is<UnaryOp>()) {
-                                const auto& uop = eq.rhs->as<UnaryOp>();
-                                if (uop.op == "-" && uop.operand && uop.operand->is<NumberLiteral>()) {
-                                    val = -uop.operand->as<NumberLiteral>().value;
-                                    isImposed = true;
-                                }
-                            }
-                            if (isImposed) {
-                                imposedVars.insert(var.name);
-                                imposedValues[var.name] = val;
-                            }
-                        }
-                    }
-                }
+                // Detect directly defined constant inputs using shared findModelInputs() (§7.1):
+                // numeric scalars & constant-index array elements are sweepable (`isImposed`),
+                // string constants are exposed as string inputs for dashboards.
+                const auto modelInputs = findModelInputs(ir, source);
                 
                 // Extract model fluids from inference
                 std::set<std::string> fluidSet;
@@ -1523,9 +1498,15 @@ int startServer(const ServerOptions& options) {
                             varObj["unitSource"] = "";
                         }
                         // Is this variable directly imposed (var = constant)?
-                        varObj["isImposed"] = imposedVars.count(name) > 0;
-                        if (imposedVars.count(name) > 0) {
-                            varObj["imposedValue"] = imposedValues[name];
+                        const ModelInput* inp = findModelInputByName(modelInputs, name);
+                        varObj["isImposed"] = (inp != nullptr && !inp->isString);
+                        if (inp && !inp->isString) {
+                            varObj["imposedValue"] = inp->numericValue;
+                        }
+                        if (inp && inp->isString) {
+                            varObj["isStringInput"] = true;
+                            varObj["imposedStringValue"] = inp->stringValue;
+                            if (!inp->options.empty()) varObj["stringOptions"] = inp->options;
                         }
                         variables.push_back(varObj);
                         if (!info.inferredFluid.empty()) {
@@ -2411,45 +2392,11 @@ int startServer(const ServerOptions& options) {
                 
                 auto baseInitials = parseInitialsStr(initials);
                 
-                // Helper: replace imposed value in eescode
-                // Uses case-insensitive regex matching for variable name.
-                // We use regex_search + manual string surgery instead of
-                // regex_replace to avoid backreference ambiguity (e.g. "$31"
-                // would be interpreted as group 31 instead of group 3 + "1").
-                auto replaceImposedValue = [](const std::string& source, 
-                                              const std::string& varName, 
+                // Shared input substitution from src/model_inputs.cpp (supports scalars & constant-index arrays)
+                auto replaceImposedValue = [](const std::string& source,
+                                              const std::string& varName,
                                               double newValue) -> std::string {
-                    std::string escapedName;
-                    for (char c : varName) {
-                        // every character that is special in a regex, `|` and `\` included: both are
-                        // characters of EES names (K|star, dU\dtau)
-                        if (std::strchr("[](){}.+*?|^$\\", c) != nullptr && c != '\0') {
-                            escapedName += '\\';
-                        }
-                        escapedName += c;
-                    }
-                    std::string pattern = "(^|\\n)(\\s*)" + escapedName + 
-                                          "(\\s*=\\s*)-?[0-9]+\\.?[0-9]*([eE][+-]?[0-9]+)?";
-                    std::regex re(pattern, std::regex_constants::icase);
-                    
-                    std::ostringstream valOss;
-                    valOss << std::setprecision(15) << newValue;
-                    std::string valStr = valOss.str();
-                    
-                    // Manual match-and-replace to avoid $N ambiguity
-                    std::string result;
-                    auto it = source.cbegin();
-                    std::smatch m;
-                    while (std::regex_search(it, source.cend(), m, re)) {
-                        // Append text before match
-                        result.append(it, it + m.position(0));
-                        // Rebuild the matched region with the new value
-                        result += m[1].str() + m[2].str() + varName + m[3].str() + valStr;
-                        it += m.position(0) + m[0].length();
-                    }
-                    // Append remainder
-                    result.append(it, source.cend());
-                    return result;
+                    return rewriteImposedNumericValue(source, varName, newValue);
                 };
                 
                 // ============================================================
@@ -3521,6 +3468,87 @@ int startServer(const ServerOptions& options) {
     };
     svr.Get("/api/v1/dashboard-data", handleDashboardData);
     svr.Post("/api/v1/dashboard-data", handleDashboardData);
+
+    // POST /api/v1/inputs — rewrite directly defined model inputs (§7.3, §9.5)
+    svr.Post("/api/v1/inputs", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        try {
+            const json body = json::parse(req.body);
+            if (!body.is_object() || !body.contains("values") || !body["values"].is_object()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Expected JSON object with \"values\" map"}}.dump(), "application/json");
+                return;
+            }
+            const bool hasClientCode = body.contains("eescode") && body["eescode"].is_string();
+            const std::string code = hasClientCode ? body["eescode"].get<std::string>() : session.eescodeContent;
+            const bool applyToSession = body.value("applyToSession", !hasClientCode);
+
+            if (code.empty()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Model code is empty"}}.dump(), "application/json");
+                return;
+            }
+
+            EESParser parser;
+            parser.setIncludeResolver(includeResolverFor(session));
+            auto pr = parser.parse(code);
+            if (!pr.success) {
+                std::string msg = pr.errors.empty() ? "Parse error" : pr.errors[0].message;
+                res.status = 400;
+                res.set_content(json{{"error", "Cannot rewrite inputs: " + msg}}.dump(), "application/json");
+                return;
+            }
+
+            IR ir = IR::fromAST(pr.program);
+            std::vector<InputUpdate> updates;
+            for (const auto& [k, v] : body["values"].items()) {
+                InputUpdate upd;
+                upd.name = k;
+                if (v.is_string()) {
+                    upd.isString = true;
+                    upd.stringValue = v.get<std::string>();
+                } else if (v.is_number()) {
+                    upd.isString = false;
+                    upd.numericValue = v.get<double>();
+                } else {
+                    res.status = 400;
+                    res.set_content(json{{"error", "Input \"" + k + "\" value must be a number or string"}}.dump(),
+                                    "application/json");
+                    return;
+                }
+                updates.push_back(std::move(upd));
+            }
+
+            auto rw = rewriteModelInputs(code, ir, updates);
+            if (!rw.ok()) {
+                res.status = 400;
+                res.set_content(json{{"error", rw.errors.front()}, {"errors", rw.errors}}.dump(), "application/json");
+                return;
+            }
+
+            if (applyToSession) {
+                session.eescodeContent = rw.eescode;
+            }
+
+            json changed = json::array();
+            for (const auto& ch : rw.changed) {
+                changed.push_back({
+                    {"name", ch.name},
+                    {"line", ch.line},
+                    {"old", ch.oldValue},
+                    {"new", ch.newValue},
+                });
+            }
+            res.set_content(json{
+                {"success", true},
+                {"eescode", rw.eescode},
+                {"changed", std::move(changed)},
+            }.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", e.what()}}.dump(), "application/json");
+        }
+    });
 
     // Sandboxed dashboard document & static assets: /d/{session}/... (§9.2, §9.5)
     svr.Get(R"(/d/([0-9a-f]{32})/coolsolve-dashboard\.js)", [&](const httplib::Request& req, httplib::Response& res) {

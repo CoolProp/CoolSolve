@@ -1216,7 +1216,10 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
         nlohmann::json rec;
         if (isString) {
             auto sit = strMap.find(canonName);
-            std::string sval = (sit != strMap.end()) ? sit->second : (inp ? inp->stringValue : "");
+            // For directly defined string inputs, the current code constant is the source of truth
+            std::string sval = (inp && inp->isString)
+                ? inp->stringValue
+                : ((sit != strMap.end()) ? sit->second : "");
             rec["value"] = sval;
             rec["units"] = "";
             rec["type"] = "string";
@@ -1226,11 +1229,13 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
         } else {
             auto nit = numMap.find(canonName);
             if (nit != numMap.end() && std::isfinite(nit->second)) {
-                rec["value"] = nit->second;
                 diagramSolution[canonName] = nit->second;
-            } else if (inp && std::isfinite(inp->numericValue)) {
+            }
+            if (inp && std::isfinite(inp->numericValue)) {
                 rec["value"] = inp->numericValue;
-                diagramSolution[canonName] = inp->numericValue;
+                if (!diagramSolution.count(canonName)) diagramSolution[canonName] = inp->numericValue;
+            } else if (nit != numMap.end() && std::isfinite(nit->second)) {
+                rec["value"] = nit->second;
             } else {
                 rec["value"] = nullptr;
             }

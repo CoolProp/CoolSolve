@@ -1,11 +1,14 @@
 # Dashboards plan
 
-**Status:** in progress — **Phases 0, 1, and 2 done** (Phase 1: contract `docs/dashboards.md`,
+**Status:** in progress — **Phases 0, 1, 2, and 3 done** (Phase 1: contract `docs/dashboards.md`,
 TS runtime `gui/src/dashboard/` + shared `gui/src/plots/figures.ts`, `src/model_inputs.cpp`,
 `src/dashboard.cpp`, CLI `--dashboard-check` / `--dashboard-export` / `--from-sol`; Phase 2:
 GUI host, session routes & CSP-sandboxed `/d/{sid}/...`, ZIP bundle & disk auto-discovery,
 toolbar *Dashboards* menu, bottom tabs, shared `sessionActions.ts`, `BroadcastChannel` pop-up
-windows & closed-editor fallback, presentation mode). Amended 2026-11-21 (R15): actions on any
+windows & closed-editor fallback, presentation mode; Phase 3: shared `findModelInputs` /
+`rewriteImposedNumericValue` in `/api/v1/parse` and parametric studies, `POST /api/v1/inputs`,
+undoable Monaco per-line edits, `data-cs-set` presets, string radio/select widgets, `autosolve`,
+and *Reset inputs*). Amended 2026-11-21 (R15): actions on any
 element and preset buttons, actions from pop-up windows, dashboards that open in a pop-up window;
 then, after the merge into `main`, diagrams built on the CoolPlot Diagrams tab (`diagrams.json`,
 server-drawn SVG) instead of Plotly.
@@ -919,7 +922,7 @@ Sizes are rough.
 | **0 — Plan and prototype** *(done)* | This plan; prototype runtime and two examples (§18) | — |
 | **1 — Contract, runtime, standalone export** *(done)* | `gui/src/dashboard/` (TypeScript runtime built via `vite.dashboard.config.ts` to `dist/dashboard/coolsolve-dashboard.js` + `plotly.js`), `gui/src/plots/figures.ts`, `src/model_inputs.cpp` (early implementation so Phase 1 data builder & checker share the real input rule), `src/dashboard.cpp` (`.sol` parser, HTML inspector, data builder, static checker, deterministic standalone exporter), `--dashboard-check`, `--dashboard-export` (`--from-sol`, `--dashboard-max-rows`), `docs/dashboards.md` (embedded in every build via `cmake/embed_dashboard_doc.cmake`), `examples/dashboards/`, `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py` | Verified: Catch2 `[dashboard]` (140 assertions) + Chromium standalone test (17 checks incl. prototypes `heat_pump.html` & `engine.html`) |
 | **2 — GUI host and bundle** *(done)* | Session state (`dashboards`, `dashboardAssets`, `savedPlots`, `sessionId`), REST routes (`/api/v1/dashboards/*`, `/api/v1/dashboard-data`, `/d/{sid}/*` with path-scoped CSP `http(s)://<host>/d/<sid>/` + `sandbox allow-scripts` + `connect-src 'none'`), ZIP bundle round-trip + disk folder auto-discovery, `DashboardMenu`, `DashboardTab`, `DashboardHost`, `DashboardWindow`, `sessionActions.ts`, `sessionChannel.ts`, presentation mode, `tests/test_dashboard_api.py`, `tests/test_gui_dashboards.py` | Verified: API (29/29), Chromium GUI + OOPIF security + pop-up + closed-editor fallback (13/13), bundle (65/65), security (64/64), shortcuts (29/29) |
-| **3 — Inputs** | `src/model_inputs.cpp` (detection with array elements and strings, rewrite), parametric study on the shared detection, `/api/v1/inputs`, undoable editor edits, `autosolve`, *Reset inputs*, string widgets, `data-cs-set` presets | `CSL-0345`: the radio button switches the refrigerant, the editor shows it, Ctrl+Z undoes it; a preset button of `CSL-0025` sets two inputs and solves once |
+| **3 — Inputs** *(done)* | Shared `src/model_inputs.cpp` wired into `/api/v1/parse` & parametric sweep, `POST /api/v1/inputs`, undoable per-line Monaco edits (`applyUndoableEditorEdit`), `autosolve` (400 ms debounce), *Reset inputs*, string radio/select widgets, `data-cs-set` presets, closed-editor server-side input rewrite fallback, multi-tab `owner-gone` ownership reclaim | Verified: `test_parametric_api.py` (64/64), `test_dashboard_api.py` (33/33), Chromium `test_gui_dashboards.py` (18/18: preset + single undo, string radio + autosolve + undo, reset inputs) |
 | **4 — Diagrams and saved plots** | *Save* on the Diagrams tab (several definitions in `diagrams.json`, the selector of the tab: *Multiple diagrams* of gui.md §14.4) and on the Parametric and Integral plots (`plots.json`); bottom tabs (`DiagramView`, `gui/src/plots/figures.ts`); scenes in the data at the size and theme a dashboard asks (§9.10), ids prefixed, state tooltips; diagrams in the standalone export and in `--dashboard-export`; `cs-plot ref` | The p-h diagram of `CSL-0025` is a bottom tab and is in its dashboard, live and in the standalone file |
 | **5 — Animation** | Player complete (`realtime`, events, `CoolSolve.player`), `data-cs-translate` / `data-cs-scale-y`, cursors on all plot kinds (on diagrams through the `axes` mapping), parametric player (with the run's cycle drawn over a diagram, §8.4) | `CSL-0339`, `CSL-0024` (variant) and `CSL-0009` animate smoothly |
 | **6 — LLM workflow** | Prompt builder, `--dashboard-prompt`, *Add dashboard* dialog (three routes), templates, fix-up prompt, evaluation (§10.5) | A user without HTML knowledge makes the dashboard of a test model through an assistant in a few minutes |

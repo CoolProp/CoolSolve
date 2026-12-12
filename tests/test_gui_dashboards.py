@@ -264,6 +264,105 @@ async def run_browser_tests(base: str):
                 state_pill = await main.eval("document.querySelector('cs-status .cs-pill')?.textContent", dash_ctx2)
                 check("SVG data-cs-action='solve' triggers solve", state_pill == "solved", f"pill={state_pill}")
 
+                # 4b. Phase 3: Preset button (data-cs-set="T_ev = -5; T_cond = 55" + solve)
+                # sets TWO inputs as ONE undoable Monaco edit and solves once!
+                cop_before = float(await main.eval("document.querySelector('cs-value[name=\"COP\"] .cs-num').textContent", dash_ctx2))
+                await main.eval("document.querySelector('button[data-cs-set]').click()", dash_ctx2)
+                await main.wait_for(
+                    f"Math.abs(parseFloat(document.querySelector('cs-value[name=\"COP\"] .cs-num')?.textContent) - {cop_before}) > 0.2",
+                    timeout=10.0,
+                    session_id=dash_ctx2,
+                )
+                cop_after = float(await main.eval("document.querySelector('cs-value[name=\"COP\"] .cs-num').textContent", dash_ctx2))
+                ed_after = await main.eval("window.monaco.editor.getModels()[0].getValue()")
+                check(
+                    "Preset button rewrites T_ev & T_cond preserving [°C]/comments and solves with new COP",
+                    "T_ev = -5 [°C]" in ed_after and "T_cond = 55 [°C]" in ed_after and cop_after < cop_before,
+                    f"cop {cop_before} -> {cop_after}",
+                )
+
+                # One Monaco undo reverts BOTH inputs of the preset at once (§7.3)
+                await main.eval("window.monaco.editor.getModels()[0].undo(); true")
+                await asyncio.sleep(0.1)
+                ed_undone = await main.eval("window.monaco.editor.getModels()[0].getValue()")
+                check(
+                    "Single Monaco undo reverts both preset inputs (T_ev = 5 and T_cond = 50)",
+                    "T_ev = 5 [°C]" in ed_undone and "T_cond = 50 [°C]" in ed_undone,
+                    ed_undone[:160],
+                )
+
+                # Re-apply preset via editor redo or re-solve so server matches default before popup test
+                await main.eval("document.querySelector('cs-button[action=\"solve\"] button').click()", dash_ctx2)
+                await asyncio.sleep(0.6)
+
+                # 4c. Phase 3: String radio widget & autosolve test (CSL-0345 pattern)
+                # Load a radio-widget dashboard in a separate session via API? Test on current model with string input!
+                # Add a second dashboard testing radio + autosolve on a tiny throttle model in a new tab target:
+                t_str = await main.send("Target.createTarget", {"url": base + "/"})
+                str_tid = t_str["targetId"]
+                await asyncio.sleep(0.4)
+                str_ws_url = None
+                with urllib.request.urlopen(f"http://127.0.0.1:{DEVTOOLS_PORT}/json/list", timeout=2) as r:
+                    for t in json.loads(r.read().decode()):
+                        if t.get("id") == str_tid:
+                            str_ws_url = t["webSocketDebuggerUrl"]
+                            break
+                async with websockets.connect(str_ws_url, max_size=32 * 1024 * 1024) as sws:
+                    sp = CDPClient(sws)
+                    await sp.send("Page.enable")
+                    await sp.send("Runtime.enable")
+                    await sp.send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True})
+                    await sp.wait_for("!!document.querySelector('.toolbar')")
+                    # Give this tab its own session & load throttle model + radio autosolve dashboard
+                    await sp.eval("""(async () => {
+                      const sid = '11223344556677889900aabbccddeeff';
+                      sessionStorage.setItem('coolsolve_tab_session', sid);
+                      const hdr = {'X-CoolSolve-Session': sid, 'Content-Type': 'application/json'};
+                      const code = "R$ = 'R134a'\\n$IF R$ = 'R1234yf'\\n  k = 2\\n$ELSE\\n  k = 1\\n$ENDIF\\nT[1] = 50\\nP[1] = 1000e3\\nh[1] = enthalpy(R$, T=T[1], P=P[1])\\n";
+                      await fetch('/api/v1/files/eescode', {method:'PUT', headers:hdr, body:JSON.stringify({content:code})});
+                      const dhtml = '<!doctype html><html><head><meta name="coolsolve-dashboard" content="1"><title>Throttle</title></head><body>'
+                        + '<cs-dashboard autosolve="true"></cs-dashboard>'
+                        + '<cs-input name="R$" widget="radio" options="R134a,R1234yf"></cs-input>'
+                        + '<cs-input name="T[1]" min="20" max="80" step="1"></cs-input>'
+                        + '<cs-value name="k" decimals="0"></cs-value>'
+                        + '<cs-button action="reset-inputs"></cs-button>'
+                        + '<script src="coolsolve-dashboard.js"></script></body></html>';
+                      await fetch('/api/v1/dashboards/throttle', {method:'PUT', headers:{'X-CoolSolve-Session':sid,'Content-Type':'text/html'}, body:dhtml});
+                      location.reload();
+                    })()""")
+                    await asyncio.sleep(0.5)
+                    await sp.wait_for("!!document.querySelector('.dashboard-tab-btn')")
+                    await sp.eval("document.querySelector('.dashboard-tab-btn').click()")
+                    s_ctx = await sp.find_dashboard_session()
+                    # Click R1234yf radio -> editor updates AND autosolve runs -> k becomes 2!
+                    await sp.eval("document.querySelector('input[type=\"radio\"][value=\"R1234yf\"]').click()", s_ctx)
+                    await sp.wait_for(
+                        "document.querySelector('cs-value[name=\"k\"] .cs-num')?.textContent === '2'",
+                        timeout=10.0,
+                        session_id=s_ctx,
+                    )
+                    ed_str = await sp.eval("window.monaco.editor.getModels()[0].getValue()")
+                    check(
+                        "String radio widget switches R$ to 'R1234yf' in editor and autosolve solves k=2",
+                        "R$ = 'R1234yf'" in ed_str,
+                        ed_str[:100],
+                    )
+                    # Ctrl+Z / undo in Monaco reverts R$ back to 'R134a'
+                    await sp.eval("window.monaco.editor.getModels()[0].undo(); true")
+                    await asyncio.sleep(0.1)
+                    ed_str_undo = await sp.eval("window.monaco.editor.getModels()[0].getValue()")
+                    check("Monaco undo reverts string radio change back to R134a", "R$ = 'R134a'" in ed_str_undo)
+
+                    # Change T[1] via number input, then click reset-inputs button
+                    await sp.eval("document.querySelector('input[type=\"radio\"][value=\"R1234yf\"]').click()", s_ctx)
+                    await asyncio.sleep(0.2)
+                    await sp.eval("document.querySelector('cs-button[action=\"reset-inputs\"] button').click()", s_ctx)
+                    await sp.wait_for("window.monaco.editor.getModels()[0].getValue().includes(\"R$ = 'R134a'\")", timeout=5.0)
+                    check("Reset inputs button restores opening input values in editor", True)
+
+                    await sp.close()
+                await main.send("Target.closeTarget", {"targetId": str_tid})
+
                 # 5. Open popped-out dashboard window (`/?dashboard=main`) in second browser target
                 new_t = await main.send("Target.createTarget", {"url": base + "/?dashboard=main"})
                 popup_target_id = new_t["targetId"]

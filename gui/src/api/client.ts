@@ -32,6 +32,7 @@ import type {
   DashboardCheckReport,
   DashboardPutResponse,
   DashboardPlotRequest,
+  InputRewriteResponse,
 } from './types';
 import { sessionHeaders, withSession } from './session';
 
@@ -418,4 +419,18 @@ export const api = {
     if (!res.ok) throw await responseError(res);
     return res.blob();
   },
+
+  rewriteInputs: (
+    values: Record<string, number | string>,
+    eescode?: string,
+    applyToSession?: boolean,
+  ) =>
+    request<InputRewriteResponse>('/inputs', {
+      method: 'POST',
+      body: JSON.stringify({
+        values,
+        ...(eescode !== undefined ? { eescode } : {}),
+        ...(applyToSession !== undefined ? { applyToSession } : {}),
+      }),
+    }),
 };

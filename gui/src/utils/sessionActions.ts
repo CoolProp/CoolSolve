@@ -9,6 +9,7 @@ import { useModelStore } from '../stores/modelStore';
 import { useUIStore } from '../stores/uiStore';
 import type { SSEEvent, SolveResponse } from '../api/types';
 import { toErrMsg } from './errors';
+import { applyUndoableEditorEdit } from '../components/editorUtils';
 import {
   broadcastSessionMessage,
   WINDOW_ID,
@@ -250,6 +251,44 @@ export async function updateGuesses(requestedBy?: string): Promise<void> {
     );
   } catch (err: unknown) {
     st.addConsoleLine(`>>> ERROR: ${toErrMsg(err)}`);
+  }
+}
+
+/**
+ * Rewrite one or more directly defined inputs in the editor as a single undoable
+ * edit (`Ctrl+Z` reverts all inputs of a slider move or preset button at once).
+ */
+export async function applyEditorInputChanges(
+  values: Record<string, number | string>,
+  dashboardName: string,
+): Promise<boolean> {
+  const st = useModelStore.getState();
+  if (!st.eescode.trim() || Object.keys(values).length === 0) return false;
+  try {
+    const res = await api.rewriteInputs(values, st.eescode, true);
+    const lines = res.changed.map((c) => c.line);
+    const appliedInMonaco = applyUndoableEditorEdit(res.eescode, lines);
+    if (!appliedInMonaco) {
+      st.setEescode(res.eescode);
+    } else if (useModelStore.getState().eescode !== res.eescode) {
+      // Ensure store reflects the rewritten code immediately before any chained `solve`
+      useModelStore.getState().setEescode(res.eescode);
+    }
+    if (res.changed.length > 0) {
+      const summary = res.changed.map((c) => `${c.name} = ${c.new}`).join(', ');
+      useModelStore.getState().addConsoleLine(
+        `>>> Inputs updated by dashboard ${dashboardName}: ${summary}`,
+      );
+      if (st.sessionId) {
+        broadcastSessionMessage(st.sessionId, { type: 'code-changed', from: WINDOW_ID });
+      }
+    }
+    return true;
+  } catch (err: unknown) {
+    useModelStore.getState().addConsoleLine(
+      `>>> ERROR updating input from dashboard ${dashboardName}: ${toErrMsg(err)}`,
+    );
+    return false;
   }
 }
 

@@ -241,6 +241,64 @@ def run_tests(base: str, repo_root: Path):
     st, _, raw = req(base, "GET", "/api/v1/dashboards", sid=sid2)
     check("Dashboard removed after DELETE", len(json.loads(raw)["dashboards"]) == 0)
 
+    # Phase 3: /api/v1/parse shared input detection + /api/v1/inputs rewrite
+    throttle_code = (
+        "R$ = 'R134a' \"refrigerant\"\n"
+        "$IF R$ = 'R1234yf'\n"
+        "  P[2] = 300E3\n"
+        "$ELSE\n"
+        "  P[2] = 400E3\n"
+        "$ENDIF\n"
+        "T[1] = 50 [°C] \"inlet temp\"\n"
+        "P[1] = 1000E3 [Pa]\n"
+        "h[1] = enthalpy(R$, T=T[1], P=P[1])\n"
+        "h[2] = h[1]\n"
+        "T[2] = temperature(R$, P=P[2], h=h[2])\n"
+    )
+    sid3 = secrets.token_hex(16)
+    st, _, raw = req(base, "POST", "/api/v1/parse", json.dumps({"source": throttle_code}), sid=sid3)
+    pj = json.loads(raw)
+    vars_by_name = {v["name"]: v for v in pj.get("variables", [])}
+    check(
+        "POST /api/v1/parse detects array element T[1] as isImposed and R$ as string input with options",
+        st == 200
+        and vars_by_name.get("T[1]", {}).get("isImposed") is True
+        and vars_by_name.get("R$", {}).get("isStringInput") is True
+        and set(vars_by_name.get("R$", {}).get("stringOptions", [])) == {"R134a", "R1234yf"},
+        str({k: vars_by_name.get(k) for k in ("T[1]", "R$")}),
+    )
+
+    st, _, raw = req(
+        base, "POST", "/api/v1/inputs",
+        json.dumps({"eescode": throttle_code, "values": {"T[1]": 42.5, "R$": "R1234yf"}}),
+        sid=sid3,
+    )
+    rw = json.loads(raw)
+    check(
+        "POST /api/v1/inputs rewrites array element & string preserving comments/units",
+        st == 200
+        and rw.get("success") is True
+        and len(rw.get("changed", [])) == 2
+        and "T[1] = 42.5 [°C] \"inlet temp\"" in rw["eescode"]
+        and "R$ = 'R1234yf' \"refrigerant\"" in rw["eescode"],
+        str(rw),
+    )
+
+    # Negative: non-input or wrong type rejected with 400
+    st, _, _ = req(
+        base, "POST", "/api/v1/inputs",
+        json.dumps({"eescode": throttle_code, "values": {"h[1]": 999}}),
+        sid=sid3,
+    )
+    check("POST /api/v1/inputs rejects non-input h[1] with 400", st == 400, f"status={st}")
+
+    st, _, _ = req(
+        base, "POST", "/api/v1/inputs",
+        json.dumps({"eescode": throttle_code, "values": {"R$": 123}}),
+        sid=sid3,
+    )
+    check("POST /api/v1/inputs rejects number for string input R$ with 400", st == 400, f"status={st}")
+
 
 def test_disk_open(binary: Path, repo_root: Path):
     model = repo_root / "examples" / "dashboards" / "simple_cycle.eescode"

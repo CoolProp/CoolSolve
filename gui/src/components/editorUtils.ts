@@ -112,3 +112,58 @@ export function toggleQuoteComment(editor: Monaco.editor.IStandaloneCodeEditor |
     }]);
   }
 }
+
+/**
+ * Apply rewritten `.eescode` text to the Monaco editor as a single undoable
+ * edit (`Ctrl+Z` reverts all lines changed by a slider move or multi-input
+ * preset at once, without losing cursor/scroll position).
+ *
+ * Returns true if applied through Monaco (which fires `onChange`), false if no
+ * editor model is currently mounted.
+ */
+export function applyUndoableEditorEdit(newCode: string, changedLines?: number[]): boolean {
+  const editor = editorInstance;
+  const model = editor?.getModel();
+  if (!editor || !model) return false;
+
+  const oldCode = model.getValue();
+  if (oldCode === newCode) return true;
+
+  const oldLines = oldCode.split(/\r?\n/);
+  const newLines = newCode.split(/\r?\n/);
+
+  const edits: Monaco.editor.IIdentifiedSingleEditOperation[] = [];
+  if (oldLines.length === newLines.length && changedLines && changedLines.length > 0) {
+    const uniqueLines = Array.from(new Set(changedLines)).sort((a, b) => a - b);
+    for (const lineNum of uniqueLines) {
+      if (lineNum < 1 || lineNum > model.getLineCount()) continue;
+      const curText = model.getLineContent(lineNum);
+      const nextText = newLines[lineNum - 1];
+      if (curText !== nextText) {
+        edits.push({
+          range: {
+            startLineNumber: lineNum,
+            startColumn: 1,
+            endLineNumber: lineNum,
+            endColumn: curText.length + 1,
+          },
+          text: nextText,
+          forceMoveMarkers: true,
+        });
+      }
+    }
+  }
+
+  if (edits.length === 0) {
+    edits.push({
+      range: model.getFullModelRange(),
+      text: newCode,
+      forceMoveMarkers: true,
+    });
+  }
+
+  editor.pushUndoStop();
+  editor.executeEdits('coolsolve-dashboard', edits);
+  editor.pushUndoStop();
+  return true;
+}

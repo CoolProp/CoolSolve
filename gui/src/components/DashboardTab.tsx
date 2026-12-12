@@ -14,7 +14,7 @@ import { useModelStore } from '../stores/modelStore';
 import { useUIStore } from '../stores/uiStore';
 import { downloadBlob } from '../utils/download';
 import { toErrMsg } from '../utils/errors';
-import { buildHostStatus, executeEditorDashboardAction } from '../utils/sessionActions';
+import { applyEditorInputChanges, buildHostStatus, executeEditorDashboardAction } from '../utils/sessionActions';
 import {
   closeDashboardPopup,
   focusDashboardPopup,
@@ -78,6 +78,13 @@ export default function DashboardTab({ name }: DashboardTabProps) {
   const handleAction = useCallback(
     async (action: string) => {
       await executeEditorDashboardAction(action, name);
+    },
+    [name],
+  );
+
+  const handleSetInput = useCallback(
+    async (values: Record<string, number | string>) => {
+      await applyEditorInputChanges(values, name);
     },
     [name],
   );
@@ -232,6 +239,7 @@ export default function DashboardTab({ name }: DashboardTabProps) {
             theme={theme}
             status={status}
             onAction={handleAction}
+            onSetInput={handleSetInput}
           />
         </div>
       )}

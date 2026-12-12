@@ -22,7 +22,7 @@ import { adoptTabSession, enableTabSession, getTabSessionId } from './api/sessio
 import { openLibraryModel } from './utils/library';
 import { showSessionModel } from './utils/sessionModel';
 import { openIncludeInThisWindow } from './utils/includes';
-import { buildHostStatus, executeEditorDashboardAction } from './utils/sessionActions';
+import { applyEditorInputChanges, buildHostStatus, executeEditorDashboardAction } from './utils/sessionActions';
 import {
   broadcastSessionMessage,
   getSessionChannel,
@@ -168,6 +168,10 @@ function MainApp() {
           // Another editor window focused later claimed ownership
           isOwnerRef.current = false;
           break;
+        case 'owner-gone':
+          // Previous owner closed/reloaded: reclaim ownership for this open editor window
+          claimOwnership();
+          break;
         case 'who-owns':
           if (isOwnerRef.current) {
             broadcastSessionMessage(sessionId, { type: 'owner', from: WINDOW_ID });
@@ -179,6 +183,13 @@ function MainApp() {
           broadcastSessionMessage(sessionId, { type: 'ack', id: m.id, from: WINDOW_ID });
           channelQueueRef.current = channelQueueRef.current
             .then(() => executeEditorDashboardAction(m.action, m.dashboard))
+            .catch(() => {});
+          break;
+        case 'set-input':
+          if (!isOwnerRef.current) break;
+          broadcastSessionMessage(sessionId, { type: 'ack', id: m.id, from: WINDOW_ID });
+          channelQueueRef.current = channelQueueRef.current
+            .then(() => applyEditorInputChanges(m.values, m.dashboard).then(() => {}))
             .catch(() => {});
           break;
         case 'popup-opened':

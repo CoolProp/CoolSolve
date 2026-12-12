@@ -254,7 +254,13 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
         values,
       });
       if (acked) return;
-      // Server-side input rewrite fallback will be wired in Phase 3 (`/api/v1/inputs`)
+      // Fallback without editor window: rewrite the session's code directly on the server (§7.3, §9.4)
+      setEditorOpen(false);
+      try {
+        await api.rewriteInputs(values, undefined, true);
+      } catch {
+        // Ignore invalid input errors in fallback
+      }
     },
     [forwardToOwner, name],
   );

@@ -265,6 +265,12 @@ function initRuntime(): void {
         console.info('[CoolSolve] inputs change only when the dashboard is opened from the CoolSolve GUI');
         return;
       }
+      // Update local variable cache & input widgets immediately (e.g. preset buttons)
+      for (const [k, v] of Object.entries(values)) {
+        const rec = lookup.get(k.toLowerCase());
+        if (rec) rec.value = v;
+      }
+      for (const fn of dataListeners) fn();
       post({ type: 'set-input', values });
       scheduleAutosolve();
     },

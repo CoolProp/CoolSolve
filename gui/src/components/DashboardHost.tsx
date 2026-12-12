@@ -34,6 +34,7 @@ export default function DashboardHost({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
   const plotsRef = useRef<DashboardPlotRequest[]>([]);
+  const initialInputsRef = useRef<Record<string, number | string> | null>(null);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const statusRef = useRef(status);
   const themeRef = useRef(theme);
@@ -55,6 +56,16 @@ export default function DashboardHost({
     if (!readyRef.current || !sessionId) return;
     try {
       const data = await api.getDashboardData(plotsRef.current, themeRef.current);
+      // Record the opening input values once per dashboard load for `reset-inputs` (§7.3)
+      if (initialInputsRef.current === null && data && typeof data === 'object' && data.variables && typeof data.variables === 'object') {
+        const snap: Record<string, number | string> = {};
+        for (const [k, rec] of Object.entries(data.variables as Record<string, Record<string, unknown>>)) {
+          if (rec && rec.input === true && (typeof rec.value === 'number' || typeof rec.value === 'string')) {
+            snap[k] = rec.value;
+          }
+        }
+        initialInputsRef.current = snap;
+      }
       postToIframe({ type: 'data', data, theme: themeRef.current });
       postToIframe({ type: 'status', status: statusRef.current });
     } catch {
@@ -66,6 +77,7 @@ export default function DashboardHost({
   useEffect(() => {
     readyRef.current = false;
     plotsRef.current = [];
+    initialInputsRef.current = null;
   }, [sessionId, name, revision]);
 
   // Listen to messages from THIS iframe only (`event.source === iframe.contentWindow`)
@@ -93,7 +105,17 @@ export default function DashboardHost({
       if (msg.type === 'action' && typeof msg.action === 'string') {
         const act = msg.action;
         queueRef.current = queueRef.current
-          .then(() => onActionRef.current(act))
+          .then(async () => {
+            if (act === 'reset-inputs') {
+              const init = initialInputsRef.current;
+              if (init && Object.keys(init).length > 0 && onSetInputRef.current) {
+                await onSetInputRef.current(init);
+                await pushData();
+              }
+              return;
+            }
+            await onActionRef.current(act);
+          })
           .catch(() => {});
         return;
       }

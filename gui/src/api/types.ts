@@ -753,3 +753,18 @@ export interface DashboardPlotRequest {
   width: number;
   height: number;
 }
+
+/** One rewritten line returned by POST /api/v1/inputs. */
+export interface InputRewriteChange {
+  name: string;
+  line: number;
+  old: string;
+  new: string;
+}
+
+/** Response of POST /api/v1/inputs. */
+export interface InputRewriteResponse {
+  success: boolean;
+  eescode: string;
+  changed: InputRewriteChange[];
+}
