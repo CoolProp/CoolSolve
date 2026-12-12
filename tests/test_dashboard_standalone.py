@@ -476,6 +476,22 @@ def main() -> int:
         )
         check("CLI --dashboard-check passes (exit 0) on valid dashboard", r_ok.returncode == 0, r_ok.stdout + r_ok.stderr)
 
+        # 1b. Phase 6: --dashboard-prompt prints LLM contract + model variables + CLI commands
+        r_pr = subprocess.run(
+            [str(binary), "--dashboard-prompt", str(w_model), "--request", "Show COP and p-h", "--no-code"],
+            capture_output=True, text=True,
+        )
+        check(
+            "CLI --dashboard-prompt outputs contract, variables, diagram ref, and respects --no-code",
+            r_pr.returncode == 0
+            and "Show COP and p-h" in r_pr.stdout
+            and "<cs-stage>" in r_pr.stdout
+            and "`COP`" in r_pr.stdout
+            and 'ref="ph"' in r_pr.stdout
+            and "```ees" not in r_pr.stdout,
+            r_pr.stderr,
+        )
+
         # 2. --dashboard-check fails (exit 1) with JSON on broken dashboard
         bad_dash = work_steady / "bad.html"
         bad_dash.write_text(

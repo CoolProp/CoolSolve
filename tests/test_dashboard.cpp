@@ -517,3 +517,49 @@ TEST_CASE("Standalone exporter: determinism, Plotly gating, asset inlining, and 
     CHECK(outPlot.find("/*PLOTLY_MARKER*/") != std::string::npos);
     CHECK(outPlot.find("data:image/svg+xml;base64,") != std::string::npos);
 }
+
+TEST_CASE("Dashboard LLM prompt builder includes contract, variables, diagrams, and CLI commands", "[dashboard]") {
+    const std::string code =
+        "T_ev = 8 [°C] \"evaporation temp\"\n"
+        "T_cond = 60 [°C]\n"
+        "COP = T_cond / (T_cond - T_ev)\n"
+        "P[1] = 5e5\n"
+        "P[2] = 15e5\n";
+    ParseResult pr;
+    IR ir = parseToIR(code, &pr);
+
+    std::map<std::string, double, CaseInsensitiveLess> solved = {
+        {"T_ev", 8.0}, {"T_cond", 60.0}, {"COP", 1.1538}, {"P[1]", 5e5}, {"P[2]", 15e5},
+    };
+    DashboardPromptInput pin;
+    pin.modelName = "hp_demo";
+    pin.modelFilePath = "hp_demo.eescode";
+    pin.request = "Show COP in big and a slider for T_ev";
+    pin.includeCode = true;
+    pin.includeValues = true;
+    pin.includeCliCommands = true;
+    pin.ir = &ir;
+    pin.program = &pr.program;
+    pin.sourceCode = code;
+    pin.numericVarsCI = &solved;
+    pin.diagramDefinitions = nlohmann::json::parse(R"({
+        "format": "coolsolve-diagrams",
+        "version": 1,
+        "diagrams": [{"name": "ph", "fluid": "R134a", "spec": {"diagram": "ph"}}]
+    })");
+
+    const std::string prompt = buildDashboardPrompt(pin);
+    CHECK(prompt.find("Show COP in big and a slider for T_ev") != std::string::npos);
+    CHECK(prompt.find("<cs-stage>") != std::string::npos);  // embedded contract from docs/dashboards.md
+    CHECK(prompt.find("`T_ev`") != std::string::npos);
+    CHECK(prompt.find("evaporation temp") != std::string::npos);
+    CHECK(prompt.find("`P[1..2]`") != std::string::npos);
+    CHECK(prompt.find("ref=\"ph\"") != std::string::npos);
+    CHECK(prompt.find("```ees") != std::string::npos);
+    CHECK(prompt.find("coolsolve --dashboard-check") != std::string::npos);
+
+    // --no-code omits the model source block
+    pin.includeCode = false;
+    const std::string noCode = buildDashboardPrompt(pin);
+    CHECK(noCode.find("```ees") == std::string::npos);
+}

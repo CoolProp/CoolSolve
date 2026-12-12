@@ -19,6 +19,9 @@ that opens offline in any browser.
 ## Command line
 
 ```bash
+# Generate an LLM authoring prompt for a model (reads .sol if present; no solve)
+coolsolve --dashboard-prompt model.eescode [--request "…"] [--no-code] > prompt.md
+
 # Check a dashboard against a model (parse only; exit code 1 if errors)
 coolsolve --dashboard-check dashboards/main.html model.eescode [--format json]
 

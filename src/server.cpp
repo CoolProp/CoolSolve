@@ -3253,6 +3253,100 @@ int startServer(const ServerOptions& options) {
         res.set_content(report.toJson().dump(), "application/json");
     });
 
+    svr.Post("/api/v1/dashboards/prompt", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        try {
+            json body = req.body.empty() ? json::object() : json::parse(req.body);
+            std::unique_ptr<IR> irPtr;
+            std::unique_ptr<ParseResult> parsePtr;
+            parseSessionForDashboard(session, irPtr, parsePtr);
+
+            DashboardPromptInput pin;
+            pin.modelName = session.modelName.empty() ? "model" : session.modelName;
+            pin.modelTitle = pin.modelName;
+            pin.request = body.value("request", "");
+            pin.dashboardName = body.value("dashboardName", "main");
+            pin.includeCode = body.value("includeCode", true);
+            pin.includeValues = body.value("includeValues", true);
+            pin.includeCliCommands = false;
+            pin.ir = irPtr.get();
+            pin.program = parsePtr ? &parsePtr->program : nullptr;
+            pin.sourceCode = session.eescodeContent;
+
+            SolveResult resultCopy;
+            bool hasRes = false;
+            {
+                std::lock_guard<std::mutex> lock(session.resultMutex);
+                hasRes = session.hasResult;
+                if (hasRes) resultCopy = session.lastResult;
+            }
+            std::optional<SolFileData> solParsed;
+            if (hasRes) {
+                pin.numericVarsCI = &resultCopy.variables;
+                pin.stringVarsCI = &resultCopy.stringVariables;
+            } else if (!session.solContent.empty()) {
+                solParsed = parseSolText(session.solContent);
+                pin.numericVarsCI = &solParsed->variables;
+                pin.stringVarsCI = &solParsed->stringVariables;
+                pin.extraUnits = &solParsed->units;
+            }
+
+            std::optional<IntegralTable> integralHolder;
+            {
+                std::string csv;
+                {
+                    std::lock_guard<std::mutex> lock(session.integralMutex);
+                    csv = session.lastIntegralCSV;
+                }
+                if (!csv.empty()) {
+                    auto p = parseSolText("# IntegralTable\n" + csv);
+                    if (p.integralTable && p.integralTable->numRows() > 0) integralHolder = std::move(p.integralTable);
+                } else if (solParsed && solParsed->integralTable && solParsed->integralTable->numRows() > 0) {
+                    integralHolder = solParsed->integralTable;
+                }
+                if (integralHolder) pin.integralTable = &(*integralHolder);
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(session.diagramMutex);
+                if (!session.diagramDefinitions.empty()) {
+                    try { pin.diagramDefinitions = json::parse(session.diagramDefinitions); } catch (...) {}
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                if (!session.savedPlots.empty()) {
+                    try { pin.savedPlots = json::parse(session.savedPlots); } catch (...) {}
+                }
+            }
+            {
+                std::string paramText;
+                {
+                    std::lock_guard<std::mutex> lock(session.parametricMutex);
+                    paramText = session.lastParametricResult;
+                }
+                if (!paramText.empty()) {
+                    try {
+                        auto pj = json::parse(paramText);
+                        if (pj.is_object() && pj.contains("sweepVariables") && pj.contains("results")) {
+                            json sweep = json::array();
+                            for (const auto& sv : pj["sweepVariables"]) {
+                                if (sv.is_object() && sv.contains("name")) sweep.push_back(sv["name"]);
+                            }
+                            pin.parametricStudy = {{"sweep", std::move(sweep)}, {"runs", pj["results"]}};
+                        }
+                    } catch (...) {}
+                }
+            }
+
+            std::string prompt = buildDashboardPrompt(pin);
+            res.set_content(json{{"prompt", std::move(prompt)}}.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", e.what()}}.dump(), "application/json");
+        }
+    });
+
     svr.Put(R"(/api/v1/dashboards/assets/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
         auto& session = *getSession(req, res);
         const std::string file = req.matches[1].str();

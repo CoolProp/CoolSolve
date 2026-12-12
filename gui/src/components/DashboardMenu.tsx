@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   ChevronDown,
+  Plus,
   Upload,
   Download,
   FileCode,
@@ -24,6 +25,7 @@ import type { DashboardInfo } from '../api/types';
 import { downloadBlob } from '../utils/download';
 import { toErrMsg } from '../utils/errors';
 import { closeDashboardPopup, openDashboardPopup } from '../utils/sessionChannel';
+import AddDashboardModal from './AddDashboardModal';
 
 /** Sanitize a filename stem into a valid dashboard identifier `[A-Za-z0-9_-]+`. */
 function sanitizeDashboardName(filename: string): string {
@@ -46,6 +48,7 @@ export default function DashboardMenu() {
   const setDashboardPoppedOut = useUIStore((s) => s.setDashboardPoppedOut);
 
   const [open, setOpen] = useState(false);
+  const [addModalOpen, setAddModalOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -233,6 +236,18 @@ export default function DashboardMenu() {
             </>
           )}
 
+          <button
+            type="button"
+            className="dashboard-dropdown-item"
+            onClick={() => {
+              setOpen(false);
+              setAddModalOpen(true);
+            }}
+            role="menuitem"
+          >
+            <Plus size={14} /> Add dashboard…
+          </button>
+
           <button type="button" className="dashboard-dropdown-item" onClick={handleImportClick} role="menuitem">
             <Upload size={14} /> Import HTML…
           </button>
@@ -257,6 +272,8 @@ export default function DashboardMenu() {
           )}
         </div>
       )}
+
+      {addModalOpen && <AddDashboardModal onClose={() => setAddModalOpen(false)} />}
     </div>
   );
 }

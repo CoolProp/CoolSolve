@@ -410,6 +410,17 @@ export const api = {
       body: JSON.stringify({ html }),
     }),
 
+  getDashboardPrompt: (opts: {
+    request?: string;
+    dashboardName?: string;
+    includeCode?: boolean;
+    includeValues?: boolean;
+  }) =>
+    request<{ prompt: string }>('/dashboards/prompt', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+
   getDashboardData: (plots: DashboardPlotRequest[] = [], theme: 'light' | 'dark' = 'light') =>
     request<Record<string, unknown>>('/dashboard-data', {
       method: 'POST',

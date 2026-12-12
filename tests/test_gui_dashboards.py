@@ -312,6 +312,23 @@ async def run_browser_tests(base: str):
                 await main.eval("document.querySelector('cs-button[action=\"solve\"] button').click()", dash_ctx2)
                 await asyncio.sleep(0.6)
 
+                # 4b2. Phase 6: Add dashboard modal (AI prompt + template route)
+                await main.eval("document.querySelector('.dashboard-menu-wrap > button').click()")
+                await main.wait_for("!!document.querySelector('.dashboard-dropdown')")
+                await main.eval("[...document.querySelectorAll('.dashboard-dropdown-item')].find(b => b.textContent.includes('Add dashboard')).click()")
+                await main.wait_for("!!document.querySelector('.dash-modal')")
+                await main.wait_for("document.querySelector('.dash-code-box')?.value?.includes('<cs-stage>')", timeout=8.0)
+                check("Add dashboard dialog generates AI prompt with contract and model vars", True)
+                # Switch to 'From a template' route and add a dashboard directly
+                await main.eval("[...document.querySelectorAll('.dash-modal-tab')].find(b => b.textContent.includes('template')).click()")
+                await main.wait_for("!!document.querySelector('.dash-template-grid')")
+                await main.eval("[...document.querySelectorAll('.dash-modal-footer button')].find(b => b.textContent.includes('Add to model')).click()")
+                await main.wait_for("!document.querySelector('.dash-modal') && document.querySelectorAll('.dashboard-tab-btn').length === 2", timeout=10.0)
+                check("Adding dashboard from template creates & opens 2nd dashboard tab", True)
+                # Re-select the first dashboard ('main') before popup test
+                await main.eval("document.querySelector('.dashboard-tab-btn').click()")
+                await asyncio.sleep(0.3)
+
                 # 4c. Phase 3: String radio widget & autosolve test (CSL-0345 pattern)
                 # Load a radio-widget dashboard in a separate session via API? Test on current model with string input!
                 # Add a second dashboard testing radio + autosolve on a tiny throttle model in a new tab target:

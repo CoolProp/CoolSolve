@@ -2039,4 +2039,270 @@ std::string exportStandaloneDashboard(const std::string& html,
     return result;
 }
 
+// ============================================================================
+// LLM prompt builder (§10.2)
+// ============================================================================
+
+std::string buildDashboardPrompt(const DashboardPromptInput& input) {
+    std::ostringstream os;
+
+    const std::string dashName = isValidDashboardName(input.dashboardName) ? input.dashboardName : "main";
+    const std::string modelLabel = input.modelName.empty() ? "model" : input.modelName;
+    const std::string titleLabel = input.modelTitle.empty() ? modelLabel : input.modelTitle;
+    const bool isDynamic = (input.ir && hasIntegral(*input.ir)) ||
+                           (input.integralTable && input.integralTable->numRows() > 0);
+
+    os << "You are writing a CoolSolve dashboard: one self-contained HTML file (`dashboards/"
+       << dashName << ".html`) that displays the results of the engineering model below.\n\n";
+    if (!input.request.empty()) {
+        os << "**Request:** " << trimAscii(input.request) << "\n\n";
+    } else {
+        os << "**Request:** Build a clear, engineering-focused interactive dashboard with key KPIs, "
+           << "a schematic placed on a `<cs-stage>`, controls for the most important model inputs, "
+           << "a Solve button";
+        if (isDynamic) os << ", an animation player (`<cs-player>`) and trajectory plots with cursors";
+        os << ".\n\n";
+    }
+
+    // 1. Canonical contract from docs/dashboards.md
+    os << "## Dashboard authoring contract (v1)\n\n";
+    os << dashboardPromptContract() << "\n\n";
+
+    // 2. Rules
+    os << "## Rules\n\n"
+       << "- Answer with the complete HTML file only, inside a single ```html fenced code block.\n"
+       << "- Use inline `<svg>` for schematics and drawings (no external images unless explicitly provided).\n"
+       << "- Do not use any network URLs (no CDN scripts, no web fonts — blocked by the GUI CSP).\n"
+       << "- Use ONLY variable names listed in the model table below (names are case-insensitive).\n"
+       << "- Only bind `<cs-input>` and `data-cs-set` to variables marked `yes` in the `input` column.\n"
+       << "- Put any schematic and its overlaid labels inside one `<cs-stage width=\"...\" height=\"...\">` "
+          "using design coordinates so labels stay aligned at every viewport size.\n"
+       << "- Keep the layout responsive down to 375 px wide, and add brief HTML comments on parts a user may want to tweak.\n\n";
+
+    // 3. Model summary
+    os << "## Model: `" << modelLabel << "`";
+    if (titleLabel != modelLabel) os << " — " << titleLabel;
+    os << " (" << (isDynamic ? "dynamic / INTEGRAL" : "steady") << ")\n\n";
+
+    // Collect variable metadata
+    std::vector<ModelInput> inputs;
+    std::map<std::string, std::string, CaseInsensitiveLess> descriptions;
+    std::map<std::string, std::string, CaseInsensitiveLess> eqLines;
+    if (input.ir) {
+        inputs = findModelInputs(*input.ir, input.sourceCode);
+        std::vector<std::string> srcLines;
+        if (!input.sourceCode.empty()) {
+            std::istringstream ss(input.sourceCode);
+            std::string l;
+            while (std::getline(ss, l)) srcLines.push_back(l);
+        }
+        for (const auto& eq : input.ir->getEquations()) {
+            if (!eq.lhs || !eq.lhs->is<Variable>()) continue;
+            std::string vname = eq.lhs->as<Variable>().flattenedName();
+            if (!eq.inlineComment.empty() && !descriptions.count(vname)) {
+                descriptions[vname] = trimAscii(eq.inlineComment);
+            }
+            if (eq.sourceLine >= 1 && static_cast<size_t>(eq.sourceLine) <= srcLines.size() && !eqLines.count(vname)) {
+                eqLines[vname] = srcLines[static_cast<size_t>(eq.sourceLine - 1)];
+            }
+        }
+    }
+
+    // Build ordered list of variables (inputs first, then outputs)
+    std::set<std::string, CaseInsensitiveLess> allNames;
+    if (input.ir) {
+        for (const auto& [name, _] : input.ir->getVariables()) {
+            if (!Constants::isConstant(name)) allNames.insert(name);
+        }
+    }
+    if (input.numericVarsCI) {
+        for (const auto& [name, _] : *input.numericVarsCI) {
+            if (!Constants::isConstant(name)) allNames.insert(name);
+        }
+    }
+    if (input.stringVarsCI) {
+        for (const auto& [name, _] : *input.stringVarsCI) allNames.insert(name);
+    }
+
+    // Track arrays summary (e.g., h[1..4])
+    std::map<std::string, std::vector<int>, CaseInsensitiveLess> arrayIndices;
+    for (const auto& nm : allNames) {
+        auto lb = nm.find('[');
+        auto rb = nm.find(']');
+        if (lb != std::string::npos && rb != std::string::npos && rb > lb + 1) {
+            try {
+                size_t parsed = 0;
+                std::string idxStr = nm.substr(lb + 1, rb - lb - 1);
+                int idx = std::stoi(idxStr, &parsed);
+                if (parsed == idxStr.size()) arrayIndices[nm.substr(0, lb)].push_back(idx);
+            } catch (...) {}
+        }
+    }
+
+    auto formatVal = [](double v) {
+        if (!std::isfinite(v)) return std::string("—");
+        std::ostringstream s;
+        s << std::setprecision(5) << v;
+        return s.str();
+    };
+
+    if (!allNames.empty()) {
+        os << "### Variables (" << allNames.size() << " total, " << inputs.size() << " direct input(s))\n\n";
+        if (input.includeValues) {
+            os << "| name | units | value | input | description |\n"
+               << "|---|---|---|---|---|\n";
+        } else {
+            os << "| name | units | input | description |\n"
+               << "|---|---|---|---|\n";
+        }
+
+        // Inputs first so LLMs see every editable variable right at the top
+        std::vector<std::string> ordered;
+        for (const auto& inp : inputs) ordered.push_back(inp.name);
+        for (const auto& nm : allNames) {
+            if (!findModelInputByName(inputs, nm)) ordered.push_back(nm);
+        }
+
+        for (const auto& nm : ordered) {
+            const ModelInput* inp = findModelInputByName(inputs, nm);
+            const VariableInfo* vinfo = input.ir ? input.ir->getVariable(nm) : nullptr;
+            std::string unit;
+            if (input.extraUnits) {
+                auto uit = input.extraUnits->find(nm);
+                if (uit != input.extraUnits->end()) unit = cleanUnitString(uit->second);
+            }
+            if (unit.empty() && vinfo) {
+                auto lit = eqLines.find(nm);
+                auto dit = descriptions.find(nm);
+                unit = resolveVariableUnit(*vinfo, lit != eqLines.end() ? lit->second : (dit != descriptions.end() ? dit->second : ""));
+            }
+            if (unit.empty() && inp) unit = inp->units;
+
+            std::string valStr = "—";
+            if (input.stringVarsCI && input.stringVarsCI->count(nm)) {
+                valStr = "'" + input.stringVarsCI->at(nm) + "'";
+            } else if (inp && inp->isString) {
+                valStr = "'" + inp->stringValue + "'";
+            } else if (input.numericVarsCI && input.numericVarsCI->count(nm)) {
+                valStr = formatVal(input.numericVarsCI->at(nm));
+            } else if (inp) {
+                valStr = formatVal(inp->numericValue);
+            }
+
+            std::string desc = inp ? inp->description : (descriptions.count(nm) ? descriptions.at(nm) : "");
+            if (inp && inp->isString && !inp->options.empty()) {
+                if (!desc.empty()) desc += "; ";
+                desc += "options: " + joinList(inp->options);
+            }
+            std::string inpCell = inp ? (inp->isString ? "yes (string)" : "yes") : "";
+
+            os << "| `" << markdownTableCell(nm) << "` | " << markdownTableCell(unit) << " | ";
+            if (input.includeValues) os << markdownTableCell(valStr) << " | ";
+            os << inpCell << " | " << markdownTableCell(desc) << " |\n";
+        }
+        os << "\n";
+    }
+
+    if (!arrayIndices.empty()) {
+        os << "**Arrays:** ";
+        bool first = true;
+        for (auto& [base, idxs] : arrayIndices) {
+            std::sort(idxs.begin(), idxs.end());
+            idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
+            if (!first) os << ", ";
+            first = false;
+            if (idxs.size() >= 2 && idxs.back() - idxs.front() + 1 == static_cast<int>(idxs.size())) {
+                os << "`" << base << "[" << idxs.front() << ".." << idxs.back() << "]`";
+            } else {
+                os << "`" << base << "[...]` (" << idxs.size() << " elements)";
+            }
+        }
+        os << "\n\n";
+    }
+
+    // Integral table summary
+    if (isDynamic) {
+        os << "### Integral table\n\n";
+        if (input.integralTable && input.integralTable->numRows() > 0) {
+            const auto& iv = input.integralTable->integrationVar();
+            const auto& xcol = input.integralTable->column(iv);
+            os << "- Integration variable: `" << iv << "`";
+            if (!xcol.empty()) {
+                os << " from `" << formatVal(xcol.front()) << "` to `" << formatVal(xcol.back())
+                   << "` (" << input.integralTable->numRows() << " rows)";
+            }
+            os << "\n- Columns: " << joinList(input.integralTable->columns()) << "\n\n";
+        } else if (auto spec = findIntegralTableSpec(input.program)) {
+            os << "- Integration variable: `" << spec->integrationVar << "`\n"
+               << "- `$IntegralTable` columns: " << joinList(spec->columns) << "\n\n";
+        } else {
+            os << "- Model uses `INTEGRAL(...)` without a `$IntegralTable` directive (only integration variable and state variables are tabulated by default).\n\n";
+        }
+    }
+
+    // Diagrams & saved plots summary
+    bool hasDiagrams = input.diagramDefinitions.is_object() &&
+                       input.diagramDefinitions.contains("diagrams") &&
+                       input.diagramDefinitions["diagrams"].is_array() &&
+                       !input.diagramDefinitions["diagrams"].empty();
+    const nlohmann::json* spArr = nullptr;
+    if (input.savedPlots.is_array() && !input.savedPlots.empty()) spArr = &input.savedPlots;
+    else if (input.savedPlots.is_object() && input.savedPlots.contains("plots") &&
+             input.savedPlots["plots"].is_array() && !input.savedPlots["plots"].empty()) {
+        spArr = &input.savedPlots["plots"];
+    }
+
+    if (hasDiagrams || spArr) {
+        os << "### Available plots (`<cs-plot ref=\"...\">`)\n\n";
+        if (hasDiagrams) {
+            for (const auto& d : input.diagramDefinitions["diagrams"]) {
+                if (!d.is_object()) continue;
+                std::string name = d.value("name", "");
+                std::string fluid = d.value("fluid", "");
+                std::string kind = d.contains("spec") && d["spec"].is_object() ? d["spec"].value("diagram", "") : "";
+                os << "- Diagram `ref=\"" << name << "\"`: fluid `" << fluid << "`, chart `" << kind << "`\n";
+            }
+        }
+        if (spArr) {
+            for (const auto& p : *spArr) {
+                if (!p.is_object()) continue;
+                os << "- Saved " << p.value("kind", "plot") << " plot `ref=\"" << p.value("id", "")
+                   << "\"`: " << p.value("title", "") << "\n";
+            }
+        }
+        os << "\n";
+    }
+
+    if (input.parametricStudy.is_object() && input.parametricStudy.contains("sweep") &&
+        input.parametricStudy.contains("runs") && input.parametricStudy["runs"].is_array() &&
+        !input.parametricStudy["runs"].empty()) {
+        std::vector<std::string> sweeps;
+        for (const auto& s : input.parametricStudy["sweep"]) {
+            if (s.is_string()) sweeps.push_back(s.get<std::string>());
+        }
+        os << "### Parametric study\n\n"
+           << "- Swept variable(s): " << joinList(sweeps) << " ("
+           << input.parametricStudy["runs"].size() << " converged runs)\n\n";
+    }
+
+    if (input.includeCode && !input.sourceCode.empty()) {
+        os << "### Model source (`" << modelLabel << ".eescode`)\n\n"
+           << "```ees\n" << input.sourceCode;
+        if (input.sourceCode.back() != '\n') os << "\n";
+        os << "```\n\n";
+    }
+
+    if (input.includeCliCommands) {
+        std::string modelArg = input.modelFilePath.empty() ? (modelLabel + ".eescode") : input.modelFilePath;
+        os << "## Verify and export with the CoolSolve CLI\n\n"
+           << "```bash\n"
+           << "coolsolve --dashboard-check dashboards/" << dashName << ".html " << modelArg << "\n"
+           << "coolsolve --dashboard-export dashboards/" << dashName << ".html " << modelArg
+           << " -o " << dashName << "_standalone.html\n"
+           << "```\n";
+    }
+
+    return os.str();
+}
+
 }  // namespace coolsolve

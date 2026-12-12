@@ -234,4 +234,44 @@ std::string exportStandaloneDashboard(const std::string& html,
                                       const nlohmann::json& dashboardData,
                                       const StandaloneExportOptions& opts = {});
 
+// ============================================================================
+// LLM prompt builder (§10.2)
+// ============================================================================
+
+/// Inputs for `buildDashboardPrompt()`.
+struct DashboardPromptInput {
+    std::string modelName;
+    std::string modelTitle;
+    std::string modelFilePath;          ///< Used in CLI check/export commands when `includeCliCommands` is true.
+    std::string request;                ///< User's description of what the dashboard should show.
+    std::string dashboardName = "main";
+    bool includeCode = true;
+    bool includeValues = true;
+    bool includeCliCommands = false;
+
+    const IR* ir = nullptr;
+    const Program* program = nullptr;
+    std::string sourceCode;
+
+    const std::map<std::string, double, CaseInsensitiveLess>* numericVarsCI = nullptr;
+    const std::map<std::string, std::string, CaseInsensitiveLess>* stringVarsCI = nullptr;
+    const std::map<std::string, std::string, CaseInsensitiveLess>* extraUnits = nullptr;
+    const IntegralTable* integralTable = nullptr;
+
+    nlohmann::json diagramDefinitions;
+    nlohmann::json savedPlots;
+    nlohmann::json parametricStudy;
+};
+
+/**
+ * @brief Build the Markdown prompt for an LLM assistant (or coding agent) to
+ *        author a CoolSolve dashboard for a model.
+ *
+ * Uses the canonical contract from `docs/dashboards.md` (`dashboardPromptContract()`),
+ * lists every valid variable, unit, solved/sol value, input flag, diagram, saved
+ * plot, and integral column, and optionally appends the model code and CLI
+ * validation commands.
+ */
+std::string buildDashboardPrompt(const DashboardPromptInput& input);
+
 }  // namespace coolsolve

@@ -139,6 +139,20 @@ def run_tests(base: str, repo_root: Path):
     chk_j = json.loads(raw)
     check("POST /api/v1/dashboards/check reports errors", st == 200 and chk_j["errors"] >= 1, str(chk_j))
 
+    # Phase 6: POST /api/v1/dashboards/prompt
+    st, _, raw = req(
+        base, "POST", "/api/v1/dashboards/prompt",
+        json.dumps({"request": "Show COP and ph", "dashboardName": "cycle", "includeCode": True, "includeValues": True}),
+        sid=sid,
+    )
+    pr_j = json.loads(raw)
+    pr_txt = pr_j.get("prompt", "")
+    check(
+        "POST /api/v1/dashboards/prompt returns contract, variables, diagram ref, and code",
+        st == 200 and "Show COP and ph" in pr_txt and "<cs-stage>" in pr_txt and "`COP`" in pr_txt and 'ref="ph"' in pr_txt and "```ees" in pr_txt,
+        f"status={st}, len={len(pr_txt)}",
+    )
+
     # Solve the model so dashboard-data has real solved values & diagram SVG
     st, _, _ = req(base, "POST", "/api/v1/solve", json.dumps({"debug": False}), sid=sid)
     check("POST /api/v1/solve starts", st == 200, f"status={st}")
