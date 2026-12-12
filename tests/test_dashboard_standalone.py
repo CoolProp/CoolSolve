@@ -37,7 +37,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-DEVTOOLS_PORT = 18631
+DEVTOOLS_PORT = 18639
 passed = 0
 failed = 0
 errors: list[str] = []
@@ -129,7 +129,8 @@ class Page:
             "Emulation.setDeviceMetricsOverride",
             {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False},
         )
-        await asyncio.sleep(0.1)
+        await self.eval("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        await asyncio.sleep(0.15)
 
     async def close(self):
         self.reader.cancel()

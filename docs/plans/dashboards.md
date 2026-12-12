@@ -1,22 +1,10 @@
 # Dashboards plan
 
-**Status:** in progress — **Phases 0–6 done** (Phase 1: contract `docs/dashboards.md`,
-TS runtime `gui/src/dashboard/` + shared `gui/src/plots/figures.ts`, `src/model_inputs.cpp`,
-`src/dashboard.cpp`, CLI `--dashboard-check` / `--dashboard-export` / `--from-sol`; Phase 2:
-GUI host, session routes & CSP-sandboxed `/d/{sid}/...`, ZIP bundle & disk auto-discovery,
-toolbar *Dashboards* menu, bottom tabs, shared `sessionActions.ts`, `BroadcastChannel` pop-up
-windows & closed-editor fallback, presentation mode; Phase 3: shared `findModelInputs` /
-`rewriteImposedNumericValue` in `/api/v1/parse` and parametric studies, `POST /api/v1/inputs`,
-undoable Monaco per-line edits, `data-cs-set` presets, string radio/select widgets, `autosolve`,
-and *Reset inputs*; Phase 4: *Save* on Diagrams, Parametric & Integral tabs, multiple diagram
-definitions selector, `/api/v1/plots` & `plots.json` round-trip, `SavedPlotTab` bottom tabs
-sharing `DiagramView` & `plots/figures.ts`; Phase 5: complete animation player with `realtime`,
-`CoolSolve.player.onChange` & `cs-player-change` events, composed `data-cs-translate` /
-`data-cs-rotate` / `data-cs-scale-y`, diagram cursors via `axes`, parametric player with live
-interpolated cycle overlay, and 18k-row decimation; Phase 6: C++ prompt builder, CLI
-`--dashboard-prompt`, `POST /api/v1/dashboards/prompt`, 4 model-aware templates, 3-route
-*Add dashboard* modal with live checker & fix-up prompt). Amended 2026-11-21 (R15): actions on any
-element and preset buttons, actions from pop-up windows, dashboards that open in a pop-up window;
+**Status:** implemented — **Phases 0–7 done in CoolSolve** (external `CoolSolve_Library` repo
+follow-ups: mirror `cmake/embed_library.cmake` allow-list in `CoolSolve_Library/tools/build_index.py`
+`EMBED_FILES`, add dashboards for the test models `CSL-0025`, `CSL-0345`, `CSL-0339`, `CSL-0024`,
+`CSL-0009`, and run the multi-LLM prompt evaluation of §10.5). Amended 2026-11-21 (R15): actions on
+any element and preset buttons, actions from pop-up windows, dashboards that open in a pop-up window;
 then, after the merge into `main`, diagrams built on the CoolPlot Diagrams tab (`diagrams.json`,
 server-drawn SVG) instead of Plotly.
 **Scope:** GUI, server, CLI, ZIP bundle, model library. No change to the language or the solver.
@@ -933,7 +921,7 @@ Sizes are rough.
 | **4 — Diagrams and saved plots** *(done)* | *Save* (pin) button & multiple-definitions selector on Diagrams tab, *Save plot* on Parametric & Integral tabs (both refactored onto `gui/src/plots/figures.ts`), `GET/PUT/DELETE /api/v1/plots` (`plots.json` round-trip), `SavedPlotTab` bottom tabs (`DiagramView` + Plotly with Copy name, Edit in Diagrams tab, Rename, Duplicate, Delete), scenes in `dashboard-data` & standalone exports | Verified: `test_dashboard_api.py` (39/39), `test_gui_dashboards.py` (21/21), `test_diagram_api.py` (142/142), `test_gui_diagrams.py` (85/85) |
 | **5 — Animation** *(done)* | Player complete (`realtime`, `CoolSolve.player.onChange` & `cs-player-change` DOM events, `play`/`pause`/`seek`), composed `data-cs-translate` / `data-cs-rotate` / `data-cs-scale-y`, cursors on all plot kinds (Plotly `restyle`/`relayout` and CoolPlot diagrams via `axes`), parametric player with smooth linear run interpolation & live cycle overlay over CoolPlot diagrams, 18k-row export decimation | Verified: `test_dashboard_standalone.py` (20/20 checks in Chromium incl. oscillator translate+rotate+scale-y, diagram cursor, parametric cycle overlay, 18k-row decimation, prototype `engine.html`) |
 | **6 — LLM workflow** *(done)* | `buildDashboardPrompt()` in `src/dashboard.cpp` (using canonical `docs/dashboards.md` contract markers), CLI `--dashboard-prompt` (`--request`, `--no-code`), `POST /api/v1/dashboards/prompt`, 4 model-aware templates (`gui/src/dashboard/templates.ts`), 3-route *Add dashboard* dialog (`AddDashboardModal.tsx` with AI prompt, live checker + fix-up prompt, templates, and import) *(multi-LLM external evaluation §10.5 left to follow-up tuning)* | Verified: Catch2 `[dashboard]` (150 assertions), CLI `test_dashboard_standalone.py` (21/21), API `test_dashboard_api.py` (40/40), Chromium `test_gui_dashboards.py` (23/23) |
-| **7 — Library** | Allow-list on both sides, loader, `model.json`, *View dashboard* from the `.sol`, dashboards of the test models (library workflow) | The test models have their dashboards on the public library pages |
+| **7 — Library** *(CoolSolve side done)* | `cmake/embed_library.cmake` allow-list (`diagrams.json`, `plots.json`, `dashboards/*.html`, `dashboards/assets/*`), `LibraryStore` loader & `listDashboards()` / `loadModelByFolder()` / menu metadata, `loadLibraryModelInto()` restoring diagrams/plots/dashboards, `renderLibraryDashboardSnapshot()`, cached CSP-sandboxed `GET /library/<model>/dashboards/<name>.html` from embedded `.sol` (no solve), *View dashboard* link in `docs/docs.html` `libraryBanner()`, documentation pass (§17) *(library-repo `EMBED_FILES` & per-model dashboards belong to `CoolSolve_Library`)* | Verified: Catch2 `[library]` + `[dashboard]` unit tests + `test_library_api.py --auto` |
 | **8 — Ideas** | A selection from §14 | — |
 
 Phase 6 needs only Phase 1 for the CLI loop and Phase 2 for the dialog: it can run in parallel with

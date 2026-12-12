@@ -571,6 +571,10 @@ concern lives.
 | Diagrams: lines, domain, plan, compose record (CoolPlot glue) | `src/diagram/`, `include/coolsolve/diagram/`; ideal gases: `diagram/ideal_gas`; humid air: `diagram/humid_air`; badge: `diagram/references`; SVG/PDF files of a chart and `coolsolve --diagram`: `writeDiagramFile()` in `diagram/engine` |
 | Diagram routes (`/api/v1/diagram/*`), `diagrams.json` in the bundle | `src/server.cpp`                      |
 | GUI Diagrams tab                         | `gui/src/components/diagram/`, `gui/src/utils/diagrams.ts` |
+| Dashboards & model inputs (C++ core)     | `include/coolsolve/dashboard.h`, `src/dashboard.cpp`, `include/coolsolve/model_inputs.h`, `src/model_inputs.cpp`, `cmake/embed_dashboard_doc.cmake` |
+| Dashboards & saved plots (server routes, bundle, library snapshots) | `src/server.cpp` (`/api/v1/dashboards/*`, `/api/v1/dashboard-data`, `/api/v1/inputs`, `/api/v1/plots/*`, `/d/{sid}/*`, `/library/.../dashboards/*.html`), `cmake/embed_library.cmake`, `src/library_store.cpp` |
+| GUI Dashboards & saved plot tabs         | `gui/src/dashboard/` (runtime + templates), `gui/src/plots/figures.ts`, `gui/src/components/Dashboard{Host,Tab,Window,Menu}.tsx`, `AddDashboardModal.tsx`, `SavedPlotTab.tsx`, `gui/src/utils/session{Actions,Channel}.ts` |
+| Dashboard tests                          | `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py`, `tests/test_dashboard_api.py`, `tests/test_gui_dashboards.py`, `examples/dashboards/` |
 | Diagram tests and CoolPlot fixtures      | `tests/test_diagram.cpp`, `tests/test_diagram_outputs.cpp` (badge, files, report, CLI), `tests/test_diagram_api.py`, `tests/test_gui_diagrams.py`, `tests/fixtures/coolplot/`, `tools/coolplot_fixtures.py`; the grouping of states on the library models: `tests/test_diagram_states_library.cpp` (hidden tag `[diagram-states-library]`) |
 | Comprehensive example tests              | `tests/test_examples.cpp` (`EXPECTED_SOLUTIONS`)     |
 | Solver robustness tests                  | `tests/test_solver_robustness.cpp`                   |

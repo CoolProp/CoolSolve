@@ -5,6 +5,7 @@
  */
 
 #include <catch2/catch_test_macros.hpp>
+#include "coolsolve/dashboard.h"
 #include "coolsolve/library_store.h"
 
 using coolsolve::LibraryFileSource;
@@ -201,4 +202,63 @@ TEST_CASE("Library menu counts the functions of each model (what $INCLUDE import
     REQUIRE(store.findModel("csl-0011") != nullptr);
     CHECK(store.findModel("nothing") == nullptr);
     CHECK(store.closestNames("func").front() == "funcs");
+}
+
+TEST_CASE("LibraryStore loads dashboards, assets, diagrams.json, plots.json and renders standalone snapshot", "[library][dashboard]") {
+    const std::string html = R"(<!doctype html>
+<html>
+<head><meta name="coolsolve-dashboard" content="1"><title>ORC Dashboard</title></head>
+<body>
+  <cs-dashboard theme="light"></cs-dashboard>
+  <img src="assets/schematic.svg">
+  <cs-value name="COP" decimals="2"></cs-value>
+  <cs-input name="T_ev"></cs-input>
+  <script src="coolsolve-dashboard.js"></script>
+</body>
+</html>)";
+
+    const std::string sol =
+        "T_ev = 8.0 \"°C\"\n"
+        "COP = 4.47 \"-\"\n"
+        "\n# IntegralTable\n"
+        "t,y\n0,1\n1,2\n";
+
+    LibraryStore store(LibraryFileSource::fromMap({
+        {"library.json", R"({"models": [
+            {"id": "CSL-0025", "name": "hp_r22", "title": "Heat pump", "category": "cycles",
+             "status": "verified", "path": "models/cycles/hp_r22", "main_file": "hp_r22.eescode"}
+        ]})"},
+        {"models/cycles/hp_r22/hp_r22.eescode", "T_ev = 8 [°C]\nCOP = T_ev / 2\n"},
+        {"models/cycles/hp_r22/hp_r22.sol", sol},
+        {"models/cycles/hp_r22/diagrams.json", R"({"format":"coolsolve-diagrams","version":1,"diagrams":[]})"},
+        {"models/cycles/hp_r22/plots.json", R"json({"format":"coolsolve-plots","version":1,"plots":[{"id":"p1","title":"y(t)","kind":"integral","x":"t","y":["y"]}]})json"},
+        {"models/cycles/hp_r22/dashboards/main.html", html},
+        {"models/cycles/hp_r22/dashboards/assets/schematic.svg", "<svg></svg>"},
+    }));
+
+    // Menu lists discovered dashboards for verified models
+    auto menu = store.menu();
+    auto entry = menu["categories"][0]["models"][0];
+    REQUIRE(entry.contains("dashboards"));
+    CHECK(entry["dashboards"] == nlohmann::json::array({"main"}));
+    CHECK(store.listDashboards("models/cycles/hp_r22") == std::vector<std::string>{"main"});
+
+    // loadModelByFolder populates diagramsJson, plotsJson, dashboards, and assets
+    LibraryModel model;
+    std::string err;
+    REQUIRE(store.loadModelByFolder("models/cycles/hp_r22", model, err));
+    CHECK(model.id == "CSL-0025");
+    CHECK_FALSE(model.diagramsJson.empty());
+    CHECK_FALSE(model.plotsJson.empty());
+    REQUIRE(model.dashboards.count("main") == 1);
+    REQUIRE(model.dashboardAssets.count("schematic.svg") == 1);
+
+    // Standalone snapshot built from embedded .sol without solving
+    coolsolve::StandaloneExportOptions expOpts;
+    expOpts.runtimeJsOverride = "/*RT*/";
+    const std::string snap = coolsolve::renderLibraryDashboardSnapshot(model, "main", expOpts);
+    CHECK(snap.find("id=\"coolsolve-data\"") != std::string::npos);
+    CHECK(snap.find("4.47") != std::string::npos);
+    CHECK(snap.find("data:image/svg+xml;base64,") != std::string::npos);
+    CHECK(snap.find("/*RT*/") != std::string::npos);
 }

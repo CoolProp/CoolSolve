@@ -810,7 +810,9 @@ The entries of a bundle:
 | `<tablename>.csv` | One entry per lookup table in the session |
 | `<name>-integral.csv` | Integral trajectory (when an `INTEGRAL` model was solved) |
 | `parametric_studies.json` | Parametric study results (§4.8) |
-| `diagrams.json` | Diagram definitions of the Diagrams tab (§6.8): fluid, CoolPlot spec, cycles as variable names |
+| `diagrams.json` | Diagram definitions of the Diagrams tab (§6.8): fluid, CoolPlot spec, cycles as variable names (supports multiple saved diagrams) |
+| `plots.json` | Saved parametric and integral plot specifications (rendered as bottom tabs and via `<cs-plot ref="...">`) |
+| `dashboards/*.html`, `dashboards/assets/*` | Model HTML dashboards and local image assets; export also generates `dashboards/coolsolve-dashboard.js` and `dashboards/results.js` for offline `file://` viewing (ignored on upload) |
 | `<other>.eescode`, `<other>-<table>.csv` | Every file the model includes (`$INCLUDE`, nested includes too; library models as their `.eescode` file) with its lookup tables, and the other `.eescode` files of an uploaded project |
 | `debug_output/*` | Debug output files (if present) |
 
@@ -1288,7 +1290,8 @@ downloads, the report's vector figures, *Export chart spec*, `coolsolve --diagra
 | Item | Description |
 |------|-------------|
 | Badge control | Choose the references (none, short, full) and the versions line in the tab |
-| Multiple diagrams | Several definitions per model (the document holds a list; the tab edits the first) |
+
+*(Multiple diagrams are now implemented via the **Save** pin button and definition selector on the Diagrams tab, displaying each saved diagram as a bottom tab via `SavedPlotTab` / `DiagramView`.)*
 
 ### 14.5 AG Grid Variable Table
 

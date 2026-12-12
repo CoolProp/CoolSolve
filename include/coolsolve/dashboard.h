@@ -274,4 +274,17 @@ struct DashboardPromptInput {
  */
 std::string buildDashboardPrompt(const DashboardPromptInput& input);
 
+struct LibraryModel;
+
+/**
+ * @brief Build a standalone HTML dashboard snapshot for a library model from its
+ *        embedded `.sol` baseline (values, units, `# IntegralTable`), `diagrams.json`,
+ *        `plots.json`, and `dashboards/assets/*` — without solving the model (§9.11).
+ *
+ * @throws std::runtime_error if the dashboard is missing or runtime assets are unavailable.
+ */
+std::string renderLibraryDashboardSnapshot(const LibraryModel& model,
+                                           const std::string& dashboardName,
+                                           const StandaloneExportOptions& exportOpts = {});
+
 }  // namespace coolsolve

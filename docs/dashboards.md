@@ -16,6 +16,16 @@ that opens offline in any browser.
 
 ---
 
+## Using dashboards in the GUI
+
+- **Toolbar *Dashboards* menu**: opens any dashboard of the model, launches the three-route **Add dashboard…** dialog (*With an AI assistant*, *From a template*, or *Import HTML file*), and provides *Export standalone file*, *Download source*, *Check*, and *Delete* for the active dashboard.
+- **Bottom tabs & pop-up windows**: dashboards open in bottom-panel tabs alongside saved CoolPlot diagrams (`diagrams.json`, pinned with **Save** on the *Diagrams* tab) and saved parametric/integral plots (`plots.json`, pinned with **Save plot**). Each dashboard tab offers **Pop out** (synchronised with the main window over `BroadcastChannel`, with automatic server-side fallback if the main window is closed), **Always in window** (`<cs-dashboard open="window">`), **Present** (fullscreen), **Reload**, and **Export**.
+- **Security**: hosted dashboards always run in an `<iframe sandbox="allow-scripts">` with strict CSP (`connect-src 'none'`, path-scoped `/d/<session>/` runtime/assets) and communicate only via `postMessage`.
+- **Undoable input edits**: changing a `<cs-input>` or clicking a `data-cs-set` preset rewrites the defining constant line(s) in the code editor as a single undoable edit (`Ctrl+Z` reverts all lines changed by a move or preset).
+- **ZIP bundle & model folders**: ZIP bundles carry `diagrams.json`, `plots.json`, `dashboards/*.html`, `dashboards/assets/*`, plus generated `dashboards/coolsolve-dashboard.js` and `dashboards/results.js` so unzipped folders open directly via `file://`. Model-library dashboards are also served as cached standalone snapshots from their `.sol` baseline at `/library/<model-path>/dashboards/<name>.html`.
+
+---
+
 ## Command line
 
 ```bash

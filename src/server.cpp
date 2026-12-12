@@ -850,6 +850,22 @@ static void loadLibraryModelInto(Session& session, const LibraryModel& model) {
     session.confContent = model.conf;
     session.lookupTableCSVs = model.tables;
     session.openFilePath.clear();  // the model lives in the binary, not on disk
+    {
+        std::lock_guard<std::mutex> lock(session.diagramMutex);
+        session.diagramDefinitions.clear();
+        if (!model.diagramsJson.empty()) {
+            try {
+                diagram::checkDefinitions(json::parse(model.diagramsJson));
+                session.diagramDefinitions = model.diagramsJson;
+            } catch (...) {}
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(session.dashboardMutex);
+        session.savedPlots = model.plotsJson;
+        session.dashboards = model.dashboards;
+        session.dashboardAssets = model.dashboardAssets;
+    }
 }
 
 // ============================================================================
@@ -3995,6 +4011,55 @@ int startServer(const ServerOptions& options) {
 
     svr.Get("/library", [](const httplib::Request&, httplib::Response& res) {
         res.set_redirect("/library/");
+    });
+
+    // Cached standalone snapshots of library dashboards, built on the fly from the embedded
+    // `.sol` (values + `# IntegralTable`) and `diagrams.json` without solving (§4.4, §9.11).
+    auto libDashCacheMutex = std::make_shared<std::mutex>();
+    auto libDashCache = std::make_shared<std::map<std::string, std::string>>();
+    svr.Get(R"(/library/(models/.*)/dashboards/([A-Za-z0-9_-]+)\.html)",
+            [&library, libDashCacheMutex, libDashCache](const httplib::Request& req, httplib::Response& res) {
+        const std::string folder = req.matches[1].str();
+        const std::string dashName = req.matches[2].str();
+        if (folder.find("..") != std::string::npos || !isValidDashboardName(dashName)) {
+            res.status = 400;
+            res.set_content("Invalid dashboard path", "text/plain");
+            return;
+        }
+        const std::string cacheKey = folder + "/" + dashName;
+        std::string standaloneHtml;
+        {
+            std::lock_guard<std::mutex> lock(*libDashCacheMutex);
+            auto it = libDashCache->find(cacheKey);
+            if (it != libDashCache->end()) standaloneHtml = it->second;
+        }
+        if (standaloneHtml.empty()) {
+            LibraryModel model;
+            std::string error;
+            if (!library.loadModelByFolder(folder, model, error) || !model.dashboards.count(dashName)) {
+                res.status = 404;
+                res.set_content("Dashboard not found in the model library", "text/plain");
+                return;
+            }
+            try {
+                standaloneHtml = renderLibraryDashboardSnapshot(model, dashName);
+                std::lock_guard<std::mutex> lock(*libDashCacheMutex);
+                if (libDashCache->size() >= 64) libDashCache->clear();
+                (*libDashCache)[cacheKey] = standaloneHtml;
+            } catch (const std::exception& e) {
+                res.status = 500;
+                res.set_content(std::string("Dashboard snapshot failed: ") + e.what(), "text/plain");
+                return;
+            }
+        }
+        // Strictly sandboxed standalone snapshot (§9.2, D8): no network, no cookies, no parent access
+        res.set_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; "
+            "sandbox allow-scripts");
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_content(standaloneHtml, "text/html; charset=utf-8");
     });
 
     svr.Get("/library/(.*)", [&](const httplib::Request& req, httplib::Response& res) {

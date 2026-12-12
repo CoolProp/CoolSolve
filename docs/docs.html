@@ -347,13 +347,22 @@ async function libraryBanner(page) {
     open.target = '_blank';
     open.rel = 'noopener';
     open.textContent = 'Open in CoolSolve';
+    let dashLink = null;
+    if (Array.isArray(meta.dashboards) && meta.dashboards.length > 0) {
+      dashLink = document.createElement('a');
+      dashLink.href = '/library/' + m[1] + '/dashboards/' + encodeURIComponent(meta.dashboards[0]) + '.html';
+      dashLink.target = '_blank';
+      dashLink.rel = 'noopener';
+      dashLink.textContent = 'View dashboard';
+    }
     const info = document.createElement('a');
     info.href = '/library/#' + encodeURIComponent(meta.id);
     info.textContent = 'Model page';
     const lib = document.createElement('a');
     lib.href = '/library/';
     lib.textContent = 'Library';
-    bar.append(label, spacer, open, info, lib);
+    if (dashLink) bar.append(label, spacer, dashLink, open, info, lib);
+    else bar.append(label, spacer, open, info, lib);
     return bar;
   } catch (e) {
     return null;

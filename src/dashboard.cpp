@@ -5,7 +5,9 @@
 #include "coolsolve/diagram/engine.h"
 #include "coolsolve/ees_string.h"
 #include "coolsolve/integral/integral_problem.h"
+#include "coolsolve/library_store.h"
 #include "coolsolve/structural_analysis.h"
+#include "coolsolve/variable_inference.h"
 #include "coolsolve/version.h"
 
 #ifdef COOLSOLVE_EMBEDDED_ASSETS
@@ -2303,6 +2305,88 @@ std::string buildDashboardPrompt(const DashboardPromptInput& input) {
     }
 
     return os.str();
+}
+
+std::string renderLibraryDashboardSnapshot(const LibraryModel& model,
+                                           const std::string& dashboardName,
+                                           const StandaloneExportOptions& exportOpts) {
+    auto it = model.dashboards.find(dashboardName);
+    if (it == model.dashboards.end()) {
+        throw std::runtime_error("Library model " + model.id + " has no dashboard '" + dashboardName + "'");
+    }
+    const std::string& html = it->second;
+    const auto insp = inspectDashboardHtml(html);
+
+    std::unique_ptr<IR> irPtr;
+    if (!model.eescode.empty()) {
+        EESParser parser;
+        auto pr = parser.parse(model.eescode);
+        if (pr.success) {
+            try {
+                irPtr = std::make_unique<IR>(IR::fromAST(pr.program));
+                try { inferVariables(*irPtr); } catch (...) {}
+            } catch (...) {}
+        }
+    }
+
+    // Parse CoolProp backend from coolsolve.conf if set
+    std::string backend = "HEOS";
+    if (!model.conf.empty()) {
+        std::istringstream cs(model.conf);
+        std::string line;
+        while (std::getline(cs, line)) {
+            auto eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            if (trimAscii(line.substr(0, eq)) == "coolpropBackend") {
+                std::string v = trimAscii(line.substr(eq + 1));
+                if (!v.empty()) backend = v;
+            }
+        }
+    }
+
+    DashboardDataInput dataIn;
+    dataIn.modelName = model.name;
+    dataIn.modelTitle = model.title.empty() ? model.name : model.title;
+    dataIn.libraryId = model.id;
+    dataIn.ir = irPtr.get();
+    dataIn.sourceCode = model.eescode;
+    dataIn.maxIntegralRows = 5000;
+    dataIn.requestedPlots = insp.plotRefs;
+    dataIn.coolpropBackend = backend;
+    dataIn.theme = insp.meta.theme;
+    dataIn.embedBothThemes = (insp.meta.theme == "auto");
+
+    std::optional<SolFileData> solParsed;
+    if (!model.sol.empty()) {
+        solParsed = parseSolText(model.sol);
+        dataIn.numericVarsCI = &solParsed->variables;
+        dataIn.stringVarsCI = &solParsed->stringVariables;
+        dataIn.extraUnits = &solParsed->units;
+        if (solParsed->integralTable && solParsed->integralTable->numRows() > 0) {
+            dataIn.integralTable = &(*solParsed->integralTable);
+        }
+        dataIn.statusState = "solved";
+        dataIn.statusMessage = "Library baseline (.sol)";
+    } else {
+        dataIn.statusState = "unsolved";
+        dataIn.statusMessage = "No .sol baseline in library";
+    }
+
+    if (!model.diagramsJson.empty()) {
+        try { dataIn.diagramDefinitions = nlohmann::json::parse(model.diagramsJson); } catch (...) {}
+    }
+    if (!model.plotsJson.empty()) {
+        try { dataIn.savedPlots = nlohmann::json::parse(model.plotsJson); } catch (...) {}
+    }
+
+    std::vector<std::string> warnings;
+    nlohmann::json data = buildDashboardData(dataIn, &warnings);
+
+    StandaloneExportOptions opts = exportOpts;
+    for (const auto& [fname, bytes] : model.dashboardAssets) {
+        opts.assets.emplace(fname, bytes);
+    }
+    return exportStandaloneDashboard(html, data, opts);
 }
 
 }  // namespace coolsolve
