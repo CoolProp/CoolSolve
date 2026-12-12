@@ -1,0 +1,39 @@
+"Isochoric heating of an R134a vessel across the saturation dome (dynamic INTEGRAL model).
+Shows a moving thermodynamic state traversing the two-phase dome into the superheated
+vapour region on both the p-h and T-s CoolPlot diagrams simultaneously.
+
+Adjustable inputs:
+  - Q_dot_in : electrical heater power [W]
+  - T_init   : initial saturation temperature [°C]
+  - x_init   : initial vapour quality [-]
+  - V_tank   : vessel internal volume [m^3]
+"
+
+"--- Adjustable operating inputs ---"
+Q_dot_in = 3000 [W]     "heater power [W]"
+T_init = 5 [°C]         "initial saturation temperature [°C]"
+x_init = 0.30 [-]       "initial vapour quality [-]"
+V_tank = 0.03 [m^3]     "rigid tank volume [m^3]"
+
+"--- Initial two-phase state inside the rigid tank ---"
+rho_init = density(R134a, T=T_init, x=x_init)
+u_init = intenergy(R134a, T=T_init, x=x_init)
+m_tank = rho_init * V_tank  "refrigerant charge mass [kg]"
+
+"--- Constant-density heating (du/dtime = Q_dot_in / m_tank) ---"
+dudt = Q_dot_in / m_tank
+u = u_init + INTEGRAL(dudt, time, 0, 120, 2)
+rho = rho_init
+
+"--- Instantaneous thermodynamic state (from density and internal energy) ---"
+T = temperature(R134a, D=rho, u=u)
+P = pressure(R134a, D=rho, u=u)
+h = enthalpy(R134a, D=rho, u=u)
+s = entropy(R134a, D=rho, u=u)
+x = quality(R134a, D=rho, u=u)
+"Liquid volume fraction inside the tank (0 once superheated, where CoolProp quality = -1)"
+rho_l = density(R134a, T=T_init, x=0)
+liq_frac = IF(x, IF(1 - x, (1 - x) * rho / rho_l, 0), 0)
+E_added = Q_dot_in * time  "cumulative thermal energy added [J]"
+
+$IntegralTable time:2 T P h s u x liq_frac E_added

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="coolsolve-dashboard" content="1">
+<title>Animated Thermodynamic Diagrams — R134a Vessel Heating</title>
+<style>
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--cs-bg); color: var(--cs-fg); }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5em 1em; padding: 14px 18px 4px; }
+  h1 { font-size: 1.25em; margin: 0; }
+  h2 { font-size: .95em; margin: 0 0 8px; }
+  main { display: grid; grid-template-columns: repeat(2, minmax(290px, 1fr)); gap: 14px; padding: 10px 18px; }
+  .top-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(260px, 1fr) minmax(260px, 1fr); gap: 14px; }
+  .bottom-row { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(240px, 1fr) minmax(260px, 1.1fr) minmax(240px, 1fr); gap: 14px; }
+  .card { background: var(--cs-card); border: 1px solid var(--cs-line); border-radius: 10px; padding: 12px; }
+  .inputs { display: grid; gap: 8px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .preset { font: inherit; font-size: 12px; padding: .3em .65em; border-radius: 6px; border: 1px solid var(--cs-line);
+            background: var(--cs-card); color: var(--cs-fg); }
+  .preset:not(:disabled):hover { border-color: var(--cs-accent); }
+  .phase-pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 12px;
+                background: color-mix(in srgb, var(--cs-accent) 16%, transparent); color: var(--cs-accent); }
+  .kpi { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .kpi cs-value { display: flex; flex-direction: column; gap: 0; }
+  .kpi .cs-num { font-size: 1.2em; font-weight: 600; }
+  footer { position: sticky; bottom: 0; margin: 0 18px 14px; }
+  @media (max-width: 960px) { .top-row, .bottom-row { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<cs-dashboard autosolve="false" theme="auto"></cs-dashboard>
+
+<header>
+  <h1>Animated thermodynamic diagrams (R134a isochoric heating across the dome)</h1>
+  <span id="phase-badge" class="phase-pill">Two-phase</span>
+  <cs-status></cs-status>
+</header>
+
+<main>
+  <!-- Live animated CoolPlot p-h and T-s diagrams with moving state cursor -->
+  <div class="top-row">
+    <section class="card">
+      <h2>R134a p–h diagram (animated state point)</h2>
+      <cs-plot ref="ph" cursor="h, P" width="600" height="400"></cs-plot>
+    </section>
+    <section class="card">
+      <h2>R134a T–s diagram (animated state point)</h2>
+      <cs-plot ref="ts" cursor="s, T" width="600" height="400"></cs-plot>
+    </section>
+  </div>
+
+  <div class="bottom-row">
+    <!-- Animated vessel schematic -->
+    <section class="card">
+      <h2>Pressurised vessel</h2>
+      <cs-stage width="360" height="300">
+        <svg width="360" height="300" viewBox="0 0 360 300" aria-label="Heated R134a vessel">
+          <defs>
+            <clipPath id="tank-clip"><rect x="75" y="45" width="140" height="205" rx="22"/></clipPath>
+          </defs>
+          <!-- vapour space coloured by instantaneous temperature T [°C] -->
+          <rect x="75" y="45" width="140" height="205" rx="22"
+                data-cs-fill="T" data-cs-colormap="0:#93c5fd,35:#c4b5fd,75:#fdba74,130:#ef4444"/>
+          <!-- boiling liquid layer shrinking to zero as quality reaches 1 -->
+          <rect x="75" y="130" width="140" height="120" fill="#2563eb" fill-opacity="0.72" clip-path="url(#tank-clip)"
+                data-cs-scale-y="clamp(liq_frac / 0.04, 0, 1)" data-cs-origin="0 250"/>
+          <!-- vessel wall -->
+          <rect x="75" y="45" width="140" height="205" rx="22" fill="none" stroke="var(--cs-muted)" stroke-width="4"/>
+          <!-- electrical heating coil at bottom -->
+          <path d="M98 228 q10 -14 20 0 t20 0 t20 0 t20 0 t20 0" fill="none" stroke="#f97316" stroke-width="4" stroke-linecap="round"
+                data-cs-show="Q_dot_in > 0"/>
+          <!-- pressure gauge dial with rotating needle -->
+          <line x1="215" y1="90" x2="252" y2="90" stroke="var(--cs-muted)" stroke-width="3"/>
+          <circle cx="290" cy="90" r="38" fill="var(--cs-card)" stroke="var(--cs-muted)" stroke-width="3"/>
+          <text x="290" y="114" text-anchor="middle" fill="var(--cs-muted)" font-size="10">bar</text>
+          <line x1="290" y1="90" x2="290" y2="58" stroke="var(--cs-cycle)" stroke-width="3" stroke-linecap="round"
+                data-cs-rotate="-120 + clamp(P / 1e5, 0, 25) * 9.6" data-cs-origin="290 90"/>
+          <circle cx="290" cy="90" r="4" fill="var(--cs-cycle)"/>
+        </svg>
+        <cs-value x="290" y="148" anchor="center" name="P" unit="bar" decimals="2" label="P"></cs-value>
+        <cs-value x="290" y="176" anchor="center" name="T" decimals="1" label="T"></cs-value>
+        <cs-value x="290" y="204" anchor="center" name="h" unit="kJ/kg" decimals="1" label="h"></cs-value>
+        <cs-value x="290" y="232" anchor="center" name="E_added" unit="kJ" decimals="0" label="Q"></cs-value>
+      </cs-stage>
+    </section>
+
+    <!-- Synchronised time-history curves -->
+    <section class="card">
+      <cs-plot title="Temperature T(t)" x="time" y="T" cursor height="250"></cs-plot>
+    </section>
+
+    <!-- Operating controls & Calculate button -->
+    <section class="card">
+      <h2>Heating parameters</h2>
+      <div class="inputs">
+        <cs-input name="Q_dot_in" label="Heater power" unit="kW" min="0.5" max="5.0" step="0.25"></cs-input>
+        <cs-input name="T_init" label="Initial T" min="-10" max="25" step="1"></cs-input>
+        <cs-input name="x_init" label="Initial quality" min="0.1" max="0.8" step="0.05"></cs-input>
+        <cs-input name="V_tank" label="Tank volume" unit="L" min="15" max="80" step="5"></cs-input>
+      </div>
+      <div class="buttons">
+        <cs-button action="solve">Calculate</cs-button>
+        <cs-button action="reset-inputs">Reset</cs-button>
+      </div>
+      <div class="buttons">
+        <button type="button" class="preset" data-cs-set="Q_dot_in = 1500; x_init = 0.25" data-cs-action="solve">Stay two-phase</button>
+        <button type="button" class="preset" data-cs-set="Q_dot_in = 3000; x_init = 0.30" data-cs-action="solve">Cross the dome</button>
+      </div>
+      <div class="kpi">
+        <cs-value name="m_tank" decimals="2" label="Charge mass"></cs-value>
+        <cs-value name="P" unit="bar" decimals="2" label="Pressure" warn-above="20"></cs-value>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer class="card"><cs-player duration="8" autoplay></cs-player></footer>
+
+<script src="coolsolve-dashboard.js"></script>
+<script>
+  CoolSolve.onFrame((ctx) => {
+    const x = ctx.get('x');
+    const badge = document.getElementById('phase-badge');
+    if (!badge) return;
+    if (x >= 0 && x <= 1) {
+      badge.textContent = `Two-phase (x = ${(x * 100).toFixed(0)} %)`;
+    } else {
+      badge.textContent = 'Superheated vapour';
+    }
+  });
+</script>
+</body>
+</html>

@@ -29,6 +29,12 @@ that opens offline in any browser.
 ## Command line
 
 ```bash
+# Open an example dashboard live in the GUI (auto-discovers diagrams.json and dashboards/)
+coolsolve --gui examples/dashboards/simple_cycle.eescode
+coolsolve --gui examples/dashboards/orc_r245fa/orc_r245fa.eescode
+coolsolve --gui examples/dashboards/tank_charging/tank_charging.eescode
+coolsolve --gui examples/dashboards/ice_engine/ice_engine.eescode
+
 # Generate an LLM authoring prompt for a model (reads .sol if present; no solve)
 coolsolve --dashboard-prompt model.eescode [--request "…"] [--no-code] > prompt.md
 
@@ -39,6 +45,15 @@ coolsolve --dashboard-check dashboards/main.html model.eescode [--format json]
 coolsolve --dashboard-export dashboards/main.html model.eescode -o main_standalone.html
 coolsolve --dashboard-export dashboards/main.html model.eescode --from-sol -o main_standalone.html
 ```
+
+### Example dashboards (`examples/dashboards/`)
+
+| Folder / Model | Dashboard file | Features demonstrated |
+|---|---|---|
+| `examples/dashboards/simple_cycle.eescode` | `examples/dashboards/dashboards/main.html` | R134a heat pump schematic, state cards, temperature-coloured pipes, inputs + Solve/presets, CoolPlot p-h diagram |
+| `examples/dashboards/orc_r245fa/orc_r245fa.eescode` | `examples/dashboards/orc_r245fa/dashboards/orc_schematic.html` | R245fa Organic Rankine Cycle P&ID schematic (6 states, recuperator toggle, moving flows), 6 operating sliders + Calculate + presets, live CoolPlot T-s and p-h diagrams |
+| `examples/dashboards/tank_charging/tank_charging.eescode` | `examples/dashboards/tank_charging/dashboards/animated_diagrams.html` | Animated CoolPlot p-h and T-s diagrams with live cursor crossing the R134a saturation dome, animated boiling tank & pressure dial, T(t) chart, adjustable heater/charge inputs + Calculate |
+| `examples/dashboards/ice_engine/ice_engine.eescode` | `examples/dashboards/ice_engine/dashboards/engine_piston.html` | 4-stroke ICE with animated piston, connecting rod, crankshaft, valves, spark & Wiebe flame front, live p–V / p(θ) / T(θ) cursors, adjustable compression ratio / RPM / boost / timing + Calculate |
 
 Options for `--dashboard-export`:
 

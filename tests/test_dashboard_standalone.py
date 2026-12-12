@@ -139,6 +139,9 @@ class Page:
 async def run_browser_checks(
     steady_html: Path,
     dyn_html: Path,
+    ice_html: Path,
+    tank_html: Path,
+    orc_html: Path,
     repo_root: Path,
 ):
     import websockets
@@ -252,7 +255,66 @@ async def run_browser_checks(
                     f"y0={y0}, y_mid={y_mid}, label={t_text}",
                 )
 
-                # 3. Phase 5: Animation bindings (data-cs-translate, data-cs-scale-y, realtime, events),
+                # 3. Verify all 3 showcase example dashboards in Chromium (ice_engine, tank_charging, orc_r245fa)
+                await page.goto(ice_html.as_uri())
+                await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
+                await page.wait_for("!!document.querySelector('.js-plotly-plot')")
+                await page.eval("window.CoolSolve.player.pause(); window.CoolSolve.player.seek(0);")
+                await asyncio.sleep(0.08)
+                ice_res = await page.eval("""(() => {
+                  const probs = document.querySelectorAll('.cs-problems li').length;
+                  const pistonTr = document.getElementById('piston')?.getAttribute('transform') || '';
+                  const phase = document.getElementById('phase')?.textContent || '';
+                  const wEng = parseFloat(document.querySelector('cs-value[name="W_dot_eng"] .cs-num')?.textContent || '0');
+                  return { probs, pistonTr, phase, wEng };
+                })()""")
+                check(
+                    "example ice_engine: 0 problems, piston animates, Combustion at TDC, W_dot_eng rendered",
+                    ice_res["probs"] == 0
+                    and ice_res["pistonTr"].startswith("translate(")
+                    and ice_res["phase"] == "Combustion"
+                    and ice_res["wEng"] > 50.0,
+                    str(ice_res),
+                )
+
+                await page.goto(tank_html.as_uri())
+                await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
+                await page.wait_for("document.querySelectorAll('.cs-diagram-cursor').length === 2")
+                tank_res = await page.eval("""(() => {
+                  window.CoolSolve.player.pause();
+                  window.CoolSolve.player.seek(0);
+                  const c0 = parseFloat(document.querySelectorAll('.cs-diagram-cursor')[0].getAttribute('cx'));
+                  const b0 = document.getElementById('phase-badge')?.textContent || '';
+                  window.CoolSolve.player.seek(110);
+                  const c1 = parseFloat(document.querySelectorAll('.cs-diagram-cursor')[0].getAttribute('cx'));
+                  const b1 = document.getElementById('phase-badge')?.textContent || '';
+                  return { probs: document.querySelectorAll('.cs-problems li').length, c0, c1, b0, b1 };
+                })()""")
+                check(
+                    "example tank_charging: 0 problems, animated p-h & T-s cursors cross dome (Two-phase -> Superheated)",
+                    tank_res["probs"] == 0
+                    and tank_res["c1"] > tank_res["c0"] + 50
+                    and "Two-phase" in tank_res["b0"]
+                    and "Superheated" in tank_res["b1"],
+                    str(tank_res),
+                )
+
+                await page.goto(orc_html.as_uri())
+                await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
+                orc_res = await page.eval("""(() => {
+                  const probs = document.querySelectorAll('.cs-problems li').length;
+                  const eta = parseFloat(document.querySelector('cs-value[name="eta_th"] .cs-num')?.textContent || '0');
+                  const diags = document.querySelectorAll('cs-plot svg.cs-diagram').length;
+                  const states = document.querySelectorAll('.cs-diagram-state').length;
+                  return { probs, eta, diags, states };
+                })()""")
+                check(
+                    "example orc_r245fa: 0 problems, eta_th ~14.8%, both T-s & p-h CoolPlot diagrams with 6 states each",
+                    orc_res["probs"] == 0 and 12.0 < orc_res["eta"] < 18.0 and orc_res["diags"] == 2 and orc_res["states"] == 12,
+                    str(orc_res),
+                )
+
+                # 4. Phase 5: Animation bindings (data-cs-translate, data-cs-scale-y, realtime, events),
                 # diagram cursor, parametric player over CoolPlot diagram, and 18k-row decimation
                 built_rt = repo_root / "gui" / "dist" / "dashboard" / "coolsolve-dashboard.js"
                 if built_rt.is_file():
@@ -606,10 +668,28 @@ def main() -> int:
                 big_ok = len(tcol) == 5000 and tcol[0] == 0.0 and tcol[-1] == 17999.0
         check("Phase 5: 18,000-row integral table decimates cleanly to 5,000 rows keeping endpoints", big_ok, r_big.stderr)
 
+        # 5c. Export the three showcase example dashboards (ice_engine, tank_charging, orc_r245fa)
+        def export_example(subdir: str, model_file: str, dash_file: str, label: str) -> Path:
+            src_dir = ex_dir / subdir
+            dst_dir = tmp_p / subdir
+            shutil.copytree(src_dir, dst_dir)
+            m = dst_dir / model_file
+            d = dst_dir / "dashboards" / dash_file
+            r_chk = subprocess.run([str(binary), "--dashboard-check", str(d), str(m)], capture_output=True, text=True)
+            check(f"example {label}: --dashboard-check passes (0 issues)", r_chk.returncode == 0 and "OK" in r_chk.stdout, r_chk.stdout + r_chk.stderr)
+            out_file = tmp_p / f"{subdir}_standalone.html"
+            r_ex = subprocess.run([str(binary), "--no-sol", "--dashboard-export", str(d), str(m), "-o", str(out_file)], capture_output=True, text=True)
+            check(f"example {label}: --dashboard-export succeeds", r_ex.returncode == 0 and out_file.is_file(), r_ex.stdout + r_ex.stderr)
+            return out_file
+
+        ice_out = export_example("ice_engine", "ice_engine.eescode", "engine_piston.html", "ice_engine")
+        tank_out = export_example("tank_charging", "tank_charging.eescode", "animated_diagrams.html", "tank_charging")
+        orc_out = export_example("orc_r245fa", "orc_r245fa.eescode", "orc_schematic.html", "orc_r245fa")
+
         # 6. Headless Chromium verification
         try:
             import websockets  # noqa: F401
-            asyncio.run(run_browser_checks(steady_out, dyn_out, repo_root))
+            asyncio.run(run_browser_checks(steady_out, dyn_out, ice_out, tank_out, orc_out, repo_root))
         except ImportError:
             print("  SKIP  browser checks (websockets not installed)")
 

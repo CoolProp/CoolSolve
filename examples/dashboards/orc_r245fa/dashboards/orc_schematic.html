@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="coolsolve-dashboard" content="1">
+<title>R245fa Organic Rankine Cycle — Schematic &amp; Diagrams</title>
+<style>
+  body { margin: 0; font: 14px/1.4 system-ui, sans-serif; background: var(--cs-bg); color: var(--cs-fg); }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5em 1em; padding: 14px 18px 4px; }
+  h1 { font-size: 1.25em; margin: 0; }
+  h2 { font-size: .95em; margin: 0 0 8px; }
+  main { display: grid; grid-template-columns: minmax(320px, 2.2fr) minmax(260px, 1fr); gap: 14px; padding: 10px 18px 18px; }
+  .card { background: var(--cs-card); border: 1px solid var(--cs-line); border-radius: 10px; padding: 12px; }
+  .side { display: grid; gap: 12px; align-content: start; }
+  .diagrams { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(280px, 1fr)); gap: 14px; }
+  .inputs { display: grid; gap: 8px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .preset { font: inherit; font-size: 12px; padding: .3em .65em; border-radius: 6px; border: 1px solid var(--cs-line);
+            background: var(--cs-card); color: var(--cs-fg); }
+  .preset:not(:disabled):hover { border-color: var(--cs-accent); }
+  .kpi { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+  .kpi cs-value { display: flex; flex-direction: column; gap: 0; }
+  .kpi .cs-num { font-size: 1.25em; font-weight: 600; }
+  .state { font-size: 13px; line-height: 1.3; background: color-mix(in srgb, var(--cs-card) 90%, transparent);
+           border: 1px solid var(--cs-line); border-radius: 6px; padding: 3px 7px; display: grid; }
+  .state b { color: var(--cs-cycle); }
+  .big { font-size: 28px; font-weight: 700; }
+  .big .cs-label { font-size: 14px; font-weight: 500; }
+  .pipe { fill: none; stroke-width: 8; stroke-linejoin: round; stroke-linecap: round; }
+  .flow { fill: none; stroke: #fff; stroke-width: 2.2; opacity: .85; }
+  .box { fill: var(--cs-card); stroke: var(--cs-muted); stroke-width: 2; }
+  .recup { fill: color-mix(in srgb, var(--cs-accent) 10%, var(--cs-card)); stroke: var(--cs-accent); stroke-width: 2; stroke-dasharray: 5 3; }
+  .name { fill: var(--cs-muted); font: 600 13px system-ui, sans-serif; }
+  .hint { fill: var(--cs-accent); font: italic 11px system-ui, sans-serif; }
+  :root:not(.cs-hosted) .gui-only { display: none; }
+  @media (max-width: 920px) { main, .diagrams { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<cs-dashboard autosolve="false" theme="auto"></cs-dashboard>
+
+<header>
+  <h1>R245fa Organic Rankine Cycle (recuperated)</h1>
+  <cs-status></cs-status>
+</header>
+
+<main>
+  <!-- Plant schematic on design-coordinate stage -->
+  <section class="card">
+    <cs-stage width="1020" height="540">
+      <svg width="1020" height="540" viewBox="0 0 1020 540" aria-label="Organic Rankine Cycle schematic">
+        <!-- High-pressure liquid & vapour pipes coloured by temperature -->
+        <path class="pipe" d="M380 450 L180 450 L180 390" data-cs-stroke="T[1]" data-cs-colormap="20:#2563eb,65:#a855f7,110:#f97316,150:#dc2626"/>
+        <path class="pipe" d="M180 326 L180 265 L400 265" data-cs-stroke="T[2]" data-cs-colormap="20:#2563eb,65:#a855f7,110:#f97316,150:#dc2626"/>
+        <path class="pipe" d="M400 265 L400 85 L430 85" data-cs-stroke="T[3]" data-cs-colormap="20:#2563eb,65:#a855f7,110:#f97316,150:#dc2626"/>
+        <path class="pipe" d="M670 85 L840 85 L840 165" data-cs-stroke="T[4]" data-cs-colormap="20:#2563eb,65:#a855f7,110:#f97316,150:#dc2626"/>
+        <path class="pipe" d="M840 245 L840 295 L620 295" data-cs-stroke="T[5]" data-cs-colormap="20:#2563eb,65:#a855f7,110:#f97316,150:#dc2626"/>
+        <path class="pipe" d="M620 295 L620 450 L620 450" data-cs-stroke="T[6]" data-cs-colormap="20:#2563eb,65:#a855f7,110:#f97316,150:#dc2626"/>
+        <path class="pipe" d="M620 295 L620 450 L580 450" data-cs-stroke="T[6]" data-cs-colormap="20:#2563eb,65:#a855f7,110:#f97316,150:#dc2626"/>
+        <!-- Animated working-fluid flow -->
+        <path class="flow" d="M380 450 L180 450 L180 390 M180 326 L180 265 L400 265 L400 85 L430 85 M670 85 L840 85 L840 165 M840 245 L840 295 L620 295 L620 450 L580 450"
+              data-cs-flow="m_dot" data-cs-flow-ref="0.5"/>
+
+        <!-- Evaporator -->
+        <rect class="box" x="430" y="55" width="240" height="60" rx="8"/>
+        <path d="M450 85 q15 -20 30 0 t30 0 t30 0 t30 0 t30 0 t30 0" fill="none" stroke="#ef4444" stroke-width="2"/>
+        <text class="name" x="550" y="42" text-anchor="middle">Evaporator</text>
+
+        <!-- Recuperator (highlighted when epsilon_rec > 0) -->
+        <rect class="recup" x="400" y="235" width="220" height="90" rx="10" data-cs-show="epsilon_rec > 0.001"/>
+        <path d="M430 280 L590 280" stroke="var(--cs-accent)" stroke-width="2" stroke-dasharray="4 4" data-cs-show="epsilon_rec > 0.001"/>
+        <text class="name" x="510" y="274" text-anchor="middle" data-cs-show="epsilon_rec > 0.001">Recuperator</text>
+
+        <!-- Condenser -->
+        <rect class="box" x="380" y="420" width="200" height="60" rx="8"/>
+        <path d="M400 450 q14 -18 28 0 t28 0 t28 0 t28 0 t28 0" fill="none" stroke="#3b82f6" stroke-width="2"/>
+        <text class="name" x="480" y="502" text-anchor="middle">Condenser</text>
+
+        <!-- Expander / Turbine (clickable to calculate in GUI) -->
+        <g data-cs-action="solve">
+          <path class="box" d="M800 165 L880 150 L880 260 L800 245 Z"/>
+          <line x1="880" y1="205" x2="920" y2="205" stroke="var(--cs-muted)" stroke-width="3"/>
+          <circle class="box" cx="944" cy="205" r="24"/>
+          <text class="name" x="944" y="210" text-anchor="middle">G</text>
+        </g>
+        <text class="name" x="840" y="138" text-anchor="middle">Expander</text>
+        <text class="hint gui-only" x="944" y="246" text-anchor="middle">click to calculate</text>
+
+        <!-- Feed pump -->
+        <circle class="box" cx="180" cy="358" r="32"/>
+        <path d="M166 372 L180 338 L194 372 Z" fill="none" stroke="var(--cs-muted)" stroke-width="2"/>
+        <text class="name" x="134" y="362" text-anchor="end">Pump</text>
+      </svg>
+
+      <!-- State point cards placed in exact design coordinates -->
+      <div class="state" x="260" y="458" anchor="top"><b>1 · Pump in</b>
+        <cs-value name="T[1]" decimals="1" label="T"></cs-value>
+        <cs-value name="P[1]" unit="bar" decimals="2" label="P"></cs-value></div>
+      <div class="state" x="160" y="255" anchor="right"><b>2 · Pump out</b>
+        <cs-value name="T[2]" decimals="1" label="T"></cs-value>
+        <cs-value name="P[2]" unit="bar" decimals="2" label="P"></cs-value></div>
+      <div class="state" x="385" y="135" anchor="right"><b>3 · Evap in</b>
+        <cs-value name="T[3]" decimals="1" label="T"></cs-value>
+        <cs-value name="h[3]" unit="kJ/kg" decimals="1" label="h"></cs-value></div>
+      <div class="state" x="760" y="95" anchor="top"><b>4 · Exp in</b>
+        <cs-value name="T[4]" decimals="1" label="T"></cs-value>
+        <cs-value name="P[4]" unit="bar" decimals="2" label="P"></cs-value></div>
+      <div class="state" x="855" y="305" anchor="left"><b>5 · Exp out</b>
+        <cs-value name="T[5]" decimals="1" label="T"></cs-value>
+        <cs-value name="h[5]" unit="kJ/kg" decimals="1" label="h"></cs-value></div>
+      <div class="state" x="640" y="405" anchor="left"><b>6 · Cond in</b>
+        <cs-value name="T[6]" decimals="1" label="T"></cs-value>
+        <cs-value name="h[6]" unit="kJ/kg" decimals="1" label="h"></cs-value></div>
+
+      <!-- Central KPIs -->
+      <cs-value class="big" x="550" y="170" anchor="center" name="W_dot_net" unit="kW" decimals="2" label="Net power"></cs-value>
+      <cs-value class="big" x="510" y="365" anchor="center" name="eta_th" unit="%" decimals="1" label="Efficiency η"></cs-value>
+    </cs-stage>
+  </section>
+
+  <!-- Adjustable operating variables & Calculate controls -->
+  <aside class="side">
+    <section class="card">
+      <h2>Operating parameters</h2>
+      <div class="inputs">
+        <cs-input name="T_ev" label="Evaporation T" min="80" max="145" step="2"></cs-input>
+        <cs-input name="T_cd" label="Condensation T" min="15" max="50" step="1"></cs-input>
+        <cs-input name="DELTAT_sh" label="Superheating" min="2" max="30" step="1"></cs-input>
+        <cs-input name="eta_exp" label="Expander η_s" min="0.55" max="0.90" step="0.01"></cs-input>
+        <cs-input name="epsilon_rec" label="Recuperator ε" min="0" max="0.90" step="0.05"></cs-input>
+        <cs-input name="m_dot" label="Mass flow" min="0.1" max="2.0" step="0.05"></cs-input>
+      </div>
+      <div class="buttons">
+        <cs-button action="solve">Calculate</cs-button>
+        <cs-button action="update-guesses"></cs-button>
+        <cs-button action="reset-inputs">Reset</cs-button>
+      </div>
+      <h2 style="margin-top: 14px;">Operating scenarios</h2>
+      <div class="buttons">
+        <button type="button" class="preset" data-cs-set="T_ev = 120; T_cd = 30; epsilon_rec = 0" data-cs-action="solve">Basic ORC</button>
+        <button type="button" class="preset" data-cs-set="T_ev = 120; T_cd = 30; epsilon_rec = 0.75" data-cs-action="solve">Recuperated</button>
+        <button type="button" class="preset" data-cs-set="T_ev = 140; T_cd = 25; epsilon_rec = 0.80" data-cs-action="solve">High-T waste heat</button>
+      </div>
+    </section>
+
+    <section class="card kpi">
+      <cs-value name="W_dot_net" unit="kW" decimals="2" label="Net power"></cs-value>
+      <cs-value name="eta_th" unit="%" decimals="2" label="Thermal eff."></cs-value>
+      <cs-value name="Q_dot_ev" unit="kW" decimals="1" label="Heat input"></cs-value>
+      <cs-value name="Q_dot_rec" unit="kW" decimals="1" label="Recuperated heat"></cs-value>
+      <cs-value name="W_dot_pp" unit="kW" decimals="2" label="Pump power"></cs-value>
+      <cs-value name="r_p" decimals="2" label="Pressure ratio"></cs-value>
+    </section>
+  </aside>
+
+  <!-- Live CoolPlot T-s and p-h diagrams -->
+  <div class="diagrams">
+    <section class="card">
+      <h2>R245fa T–s diagram</h2>
+      <cs-plot ref="ts" width="600" height="400"></cs-plot>
+    </section>
+    <section class="card">
+      <h2>R245fa p–h diagram</h2>
+      <cs-plot ref="ph" width="600" height="400"></cs-plot>
+    </section>
+  </div>
+</main>
+
+<script src="coolsolve-dashboard.js"></script>
+</body>
+</html>
