@@ -435,6 +435,11 @@ empty column.
 In order. Each item is independent, except item 4, which waits on item 2 before
 BDF can be the default.
 
+Before them: the correctness items of the march (non-finite and invented values,
+a failed output row published, the minimum adaptive step, the count of the
+actual work) are in [solver roadmap §12](solver_roadmap.md#12-dynamic-solver-items),
+with the false-success tests they share with the algebraic solver.
+
 **1. Interpolant for the rows of RK45 and of the fixed-step methods** (2–3 days).
 A row between two steps is the linear interpolation of the step rows, except with
 BDF (§2.1). RK45 steps are long: `dhw_tank_dynamic` is 0.14 K off on the tank
