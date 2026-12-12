@@ -33,6 +33,8 @@ import type {
   DashboardPutResponse,
   DashboardPlotRequest,
   InputRewriteResponse,
+  SavedPlotSpec,
+  SavedPlotsDocument,
 } from './types';
 import { sessionHeaders, withSession } from './session';
 
@@ -432,5 +434,25 @@ export const api = {
         ...(eescode !== undefined ? { eescode } : {}),
         ...(applyToSession !== undefined ? { applyToSession } : {}),
       }),
+    }),
+
+  // Saved plots (`plots.json`, docs/plans/dashboards.md §4.1)
+  getSavedPlots: () => request<SavedPlotsDocument>('/plots'),
+
+  putSavedPlots: (doc: SavedPlotsDocument) =>
+    request<{ success: boolean }>('/plots', {
+      method: 'PUT',
+      body: JSON.stringify(doc),
+    }),
+
+  putSavedPlot: (id: string, spec: SavedPlotSpec) =>
+    request<{ success: boolean; id: string }>(`/plots/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(spec),
+    }),
+
+  deleteSavedPlot: (id: string) =>
+    request<{ success: boolean; id: string }>(`/plots/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
 };

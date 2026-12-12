@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { LayoutDashboard, ExternalLink } from 'lucide-react';
+import { LayoutDashboard, ExternalLink, LineChart } from 'lucide-react';
 import Toolbar from './components/Toolbar';
 import CodeEditor from './components/CodeEditor';
 import VariableTable from './components/VariableTable';
@@ -13,6 +13,7 @@ import LookupTableEditor from './components/LookupTableEditor';
 import IntegralTable from './components/IntegralTable';
 import DashboardTab from './components/DashboardTab';
 import DashboardWindow from './components/DashboardWindow';
+import SavedPlotTab from './components/SavedPlotTab';
 import UsageStats from './components/UsageStats';
 import SplitPane from './components/SplitPane';
 import { useModelStore } from './stores/modelStore';
@@ -82,6 +83,8 @@ function MainApp() {
 
   const sessionId = useModelStore((s) => s.sessionId);
   const dashboards = useModelStore((s) => s.dashboards);
+  const diagrams = useModelStore((s) => s.diagrams);
+  const savedPlots = useModelStore((s) => s.savedPlots);
   const equationCount = useModelStore((s) => s.equationCount);
   const variableCount = useModelStore((s) => s.variableCount);
   const isSquare = useModelStore((s) => s.isSquare);
@@ -240,6 +243,8 @@ function MainApp() {
   }
 
   const activeDashboardName = bottomTab.startsWith('dashboard:') ? bottomTab.slice('dashboard:'.length) : '';
+  const activeSavedDiagramName = bottomTab.startsWith('diagram:') ? bottomTab.slice('diagram:'.length) : '';
+  const activeSavedPlotId = bottomTab.startsWith('plot:') ? bottomTab.slice('plot:'.length) : '';
 
   const bottomPanelElement = (
     <div className={`bottom-panel${bottomPanelMaximized ? ' maximized' : ''}`}>
@@ -275,6 +280,36 @@ function MainApp() {
         >
           Integral
         </button>
+        {diagrams.diagrams.map((d, idx) => {
+          const tabId = `diagram:${d.name}`;
+          const isActive = bottomTab === tabId;
+          return (
+            <button
+              key={`diag-${d.name}-${idx}`}
+              className={`tab-btn saved-plot-tab-btn ${isActive ? 'active' : ''}`}
+              onClick={() => { if (isActive && bottomPanelOpen) toggleBottomPanel(); else setBottomTab(tabId); }}
+              title={`Saved diagram: ${d.name} (${d.fluid}, ${d.spec.diagram})`}
+            >
+              <LineChart size={12} />
+              <span>{d.name}</span>
+            </button>
+          );
+        })}
+        {savedPlots.map((p) => {
+          const tabId = `plot:${p.id}`;
+          const isActive = bottomTab === tabId;
+          return (
+            <button
+              key={`plot-${p.id}`}
+              className={`tab-btn saved-plot-tab-btn ${isActive ? 'active' : ''}`}
+              onClick={() => { if (isActive && bottomPanelOpen) toggleBottomPanel(); else setBottomTab(tabId); }}
+              title={`Saved ${p.kind} plot: ${p.title || p.id}`}
+            >
+              <LineChart size={12} />
+              <span>{p.id}</span>
+            </button>
+          );
+        })}
         {dashboards.map((d) => {
           const tabId = `dashboard:${d.name}`;
           const isActive = bottomTab === tabId;
@@ -308,6 +343,8 @@ function MainApp() {
           {bottomTab === 'sensitivity' && <ParametricStudy />}
           {bottomTab === 'lookuptables' && <LookupTableEditor />}
           {bottomTab === 'integral' && <IntegralTable />}
+          {activeSavedDiagramName && <SavedPlotTab kind="diagram" refName={activeSavedDiagramName} />}
+          {activeSavedPlotId && <SavedPlotTab kind="plot" refName={activeSavedPlotId} />}
           {activeDashboardName && <DashboardTab name={activeDashboardName} />}
         </>
       )}

@@ -299,6 +299,49 @@ def run_tests(base: str, repo_root: Path):
     )
     check("POST /api/v1/inputs rejects number for string input R$ with 400", st == 400, f"status={st}")
 
+    # Phase 4: Saved plots API (/api/v1/plots) + ZIP bundle round-trip + dashboard-data ref
+    plot_spec = {"id": "y_vs_t", "title": "y vs t", "kind": "integral", "x": "t", "y": ["y"]}
+    st, _, raw = req(base, "PUT", "/api/v1/plots/y_vs_t", json.dumps(plot_spec), sid=sid3)
+    check("PUT /api/v1/plots/y_vs_t succeeds", st == 200 and json.loads(raw).get("id") == "y_vs_t", f"status={st}")
+
+    st, _, raw = req(base, "GET", "/api/v1/plots", sid=sid3)
+    plots_j = json.loads(raw)
+    check(
+        "GET /api/v1/plots returns saved plot",
+        st == 200 and len(plots_j.get("plots", [])) == 1 and plots_j["plots"][0]["id"] == "y_vs_t",
+        str(plots_j),
+    )
+
+    # Saved plot appears in POST /api/v1/dashboard-data when requested by ref
+    st, _, raw = req(
+        base, "POST", "/api/v1/dashboard-data",
+        json.dumps({"plots": [{"ref": "y_vs_t", "width": 600, "height": 300}], "theme": "light"}),
+        sid=sid3,
+    )
+    dd_plot = json.loads(raw).get("plots", {}).get("y_vs_t", {})
+    check(
+        "POST /api/v1/dashboard-data resolves saved plot ref from plots.json",
+        st == 200 and dd_plot.get("kind") == "integral" and dd_plot.get("y") == ["y"],
+        str(dd_plot),
+    )
+
+    # Round-trip plots.json through ZIP bundle
+    st, _, _ = req(base, "PUT", "/api/v1/files/eescode", json.dumps({"content": throttle_code}), sid=sid3)
+    st, _, zip3 = req(base, "GET", "/api/v1/files/bundle", sid=sid3)
+    with zipfile.ZipFile(io.BytesIO(zip3)) as zf:
+        check("ZIP bundle contains plots.json", "plots.json" in zf.namelist())
+    sid4 = secrets.token_hex(16)
+    mp_b, mp_c = multipart_zip(zip3, "throttle.zip")
+    st, _, _ = req(base, "POST", "/api/v1/files/upload", mp_b, mp_c, sid=sid4)
+    st, _, raw = req(base, "GET", "/api/v1/plots", sid=sid4)
+    check(
+        "ZIP upload restores plots.json",
+        st == 200 and [p["id"] for p in json.loads(raw).get("plots", [])] == ["y_vs_t"],
+        raw.decode("utf-8", errors="replace"),
+    )
+    st, _, _ = req(base, "DELETE", "/api/v1/plots/y_vs_t", sid=sid4)
+    check("DELETE /api/v1/plots/y_vs_t succeeds", st == 200)
+
 
 def test_disk_open(binary: Path, repo_root: Path):
     model = repo_root / "examples" / "dashboards" / "simple_cycle.eescode"

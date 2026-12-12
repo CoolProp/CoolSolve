@@ -768,3 +768,25 @@ export interface InputRewriteResponse {
   eescode: string;
   changed: InputRewriteChange[];
 }
+
+/** One saved parametric or integral plot (`plots.json`, docs/plans/dashboards.md §4.1). */
+export interface SavedPlotSpec {
+  id: string;
+  title: string;
+  kind: 'integral' | 'parametric';
+  x?: string;
+  y?: string[];
+  z?: string;
+  plotType?: 'line' | 'contour' | 'heatmap';
+  xUnit?: string;
+  yUnit?: string;
+  logX?: boolean;
+  logY?: boolean;
+}
+
+/** Document stored as `plots.json` in the session and ZIP bundle. */
+export interface SavedPlotsDocument {
+  format: 'coolsolve-plots';
+  version: 1;
+  plots: SavedPlotSpec[];
+}

@@ -191,10 +191,27 @@ async def run_browser_tests(base: str):
                 await main.send("Page.navigate", {"url": base + "/"})
                 await main.wait_for("!!document.querySelector('.toolbar')")
 
-                # 1. Dashboard tab appears automatically from disk-opened example
+                # 1. Dashboard tab & saved diagram tab appear automatically from disk-opened example
                 await main.wait_for("!!document.querySelector('.dashboard-tab-btn')")
                 tab_text = await main.eval("document.querySelector('.dashboard-tab-btn').textContent.trim()")
                 check("GUI shows dashboard bottom tab from disk model", "heat pump" in tab_text.lower(), f"tab={tab_text}")
+
+                # Phase 4: saved diagram 'ph' from diagrams.json is a bottom tab rendering CoolPlot SVG
+                saved_diag_btn = await main.eval("document.querySelector('.saved-plot-tab-btn')?.textContent?.trim()")
+                check("Saved diagram 'ph' appears as a bottom tab", saved_diag_btn == "ph", f"tab={saved_diag_btn}")
+                await main.eval("document.querySelector('.saved-plot-tab-btn').click()")
+                await main.wait_for("!!document.querySelector('.saved-diagram-host .diagram-svg-host > svg')", timeout=15.0)
+                check("Saved diagram bottom tab renders CoolPlot SVG via DiagramView", True)
+
+                # Save a second diagram copy from the right-panel Diagrams tab -> appears as a 2nd bottom tab + selector!
+                await main.eval("[...document.querySelectorAll('.right-panel .tab-btn')].find(b => b.textContent === 'Diagrams').click()")
+                await main.wait_for("!!document.querySelector('.thermo-diagram .diagram-pin-btn')", timeout=15.0)
+                await main.eval("document.querySelector('.thermo-diagram .diagram-pin-btn').click()")
+                await main.wait_for("!!document.querySelector('.thermo-diagram .diagram-save-input')")
+                await main.eval("document.querySelector('.thermo-diagram .diagram-save-inline button').click()")
+                await main.wait_for("document.querySelectorAll('.saved-plot-tab-btn').length === 2", timeout=10.0)
+                has_selector = await main.eval("!!document.querySelector('#diagram-def-select')")
+                check("Saving diagram copy creates 2nd bottom tab and Diagrams tab selector", bool(has_selector))
 
                 # 2. Click the dashboard tab and wait for sandboxed hosted iframe to boot
                 await main.eval("document.querySelector('.dashboard-tab-btn').click()")

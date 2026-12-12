@@ -1651,7 +1651,8 @@ body {
   margin: 4px 0;
 }
 
-.dashboard-tab-btn {
+.dashboard-tab-btn,
+.saved-plot-tab-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1791,4 +1792,71 @@ body {
 .dashboard-popup-status.state-failed {
   color: var(--error-color);
   background: var(--error-bg);
+}
+
+/* Saved diagrams and saved plots (Phase 4) */
+.diagram-selector-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.diagram-selector-bar select {
+  font-size: 12px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+}
+
+.diagram-save-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.diagram-save-input {
+  width: 120px;
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--accent-color);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+}
+
+.diagram-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  font-size: 11px;
+  border: 1px solid var(--border-color);
+  border-radius: 3px;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.diagram-pin-btn:hover {
+  background: var(--bg-tertiary);
+}
+
+.saved-diagram-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.saved-plotly-host {
+  flex: 1;
+  min-height: 180px;
+  padding: 6px;
 }

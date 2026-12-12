@@ -77,3 +77,29 @@ export async function flushDiagramsPut(): Promise<void> {
   clearTimeout(timer);
   await putNow();
 }
+
+/** Write the current diagrams document immediately to the session (used after Save/Rename/Delete). */
+export async function syncDiagramsNow(): Promise<void> {
+  if (timer !== undefined) clearTimeout(timer);
+  await putNow();
+}
+
+/** Sanitize a free-form label into a clean ref name (`[A-Za-z0-9_-]+`, §9.6). */
+export function sanitizeRefName(raw: string, fallback = 'plot'): string {
+  const clean = raw.trim().replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+  return clean || fallback;
+}
+
+/**
+ * Return a ref name unique across both `diagrams.json` and `plots.json` (§9.6).
+ */
+export function suggestUniqueRefName(baseRaw: string, existingNames: string[]): string {
+  const base = sanitizeRefName(baseRaw);
+  const taken = new Set(existingNames.map((n) => n.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let k = 2; k < 1000; k++) {
+    const cand = `${base}_${k}`;
+    if (!taken.has(cand.toLowerCase())) return cand;
+  }
+  return `${base}_${Date.now().toString(36)}`;
+}

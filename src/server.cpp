@@ -3469,6 +3469,122 @@ int startServer(const ServerOptions& options) {
     svr.Get("/api/v1/dashboard-data", handleDashboardData);
     svr.Post("/api/v1/dashboard-data", handleDashboardData);
 
+    // Saved plots (`plots.json`, docs/plans/dashboards.md §4.1, §9.5)
+    auto readSavedPlotsDoc = [&](Session& session) -> json {
+        std::string txt;
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            txt = session.savedPlots;
+        }
+        if (!txt.empty()) {
+            try {
+                json parsed = json::parse(txt);
+                if (parsed.is_object() && parsed.contains("plots") && parsed["plots"].is_array()) {
+                    return parsed;
+                }
+                if (parsed.is_array()) {
+                    return {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", parsed}};
+                }
+            } catch (...) {}
+        }
+        return {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", json::array()}};
+    };
+
+    svr.Get("/api/v1/plots", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        res.set_content(readSavedPlotsDoc(session).dump(), "application/json");
+    });
+
+    svr.Put("/api/v1/plots", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        try {
+            json body = json::parse(req.body);
+            json doc;
+            if (body.is_array()) {
+                doc = {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", body}};
+            } else if (body.is_object() && body.contains("plots") && body["plots"].is_array()) {
+                doc = {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", body["plots"]}};
+            } else {
+                res.status = 400;
+                res.set_content(json{{"error", "Expected {\"plots\": [...]}"}}.dump(), "application/json");
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                session.savedPlots = doc.dump(2);
+            }
+            res.set_content(json{{"success", true}}.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", std::string("Invalid JSON: ") + e.what()}}.dump(), "application/json");
+        }
+    });
+
+    svr.Put(R"(/api/v1/plots/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string id = req.matches[1].str();
+        if (!isValidDashboardName(id)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid plot id (use letters, digits, '_' or '-')"}}.dump(), "application/json");
+            return;
+        }
+        try {
+            json spec = json::parse(req.body);
+            if (!spec.is_object()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Plot spec must be a JSON object"}}.dump(), "application/json");
+                return;
+            }
+            spec["id"] = id;
+            json doc = readSavedPlotsDoc(session);
+            auto& arr = doc["plots"];
+            bool updated = false;
+            for (auto& item : arr) {
+                if (item.is_object() && item.value("id", "") == id) {
+                    item = spec;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated) arr.push_back(spec);
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                session.savedPlots = doc.dump(2);
+            }
+            res.set_content(json{{"success", true}, {"id", id}}.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", std::string("Invalid JSON: ") + e.what()}}.dump(), "application/json");
+        }
+    });
+
+    svr.Delete(R"(/api/v1/plots/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string id = req.matches[1].str();
+        json doc = readSavedPlotsDoc(session);
+        auto& arr = doc["plots"];
+        json next = json::array();
+        bool found = false;
+        for (auto& item : arr) {
+            if (item.is_object() && item.value("id", "") == id) {
+                found = true;
+            } else {
+                next.push_back(std::move(item));
+            }
+        }
+        if (!found) {
+            res.status = 404;
+            res.set_content(json{{"error", "Saved plot not found: " + id}}.dump(), "application/json");
+            return;
+        }
+        doc["plots"] = std::move(next);
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            session.savedPlots = doc.dump(2);
+        }
+        res.set_content(json{{"success", true}, {"id", id}}.dump(), "application/json");
+    });
+
     // POST /api/v1/inputs — rewrite directly defined model inputs (§7.3, §9.5)
     svr.Post("/api/v1/inputs", [&](const httplib::Request& req, httplib::Response& res) {
         auto& session = *getSession(req, res);
