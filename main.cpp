@@ -15,9 +15,11 @@
 #endif
 #include <iostream>
 #include <fstream>
+#include <ctime>
 #include <string>
 #include <filesystem>
 #include <iomanip>
+#include <sys/stat.h>
 #include <nlohmann/json.hpp>
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -70,7 +72,7 @@ std::optional<std::string> readFileContent(const std::string& path) {
     return buffer.str();
 }
 
-int main(int argc, char* argv[]) {
+static int run(int argc, char* argv[]) {
 #ifdef _WIN32
     // Enable UTF-8 output so box-drawing characters render correctly in any terminal
     SetConsoleOutputCP(CP_UTF8);
@@ -93,6 +95,7 @@ int main(int argc, char* argv[]) {
     bool dashboardPromptNoCode = false;  // --no-code
     bool dashboardFromSol = false;    // --from-sol
     int dashboardMaxRows = 5000;      // --dashboard-max-rows <N>
+    bool dashboardMaxRowsSet = false;
 #ifdef COOLSOLVE_GUI
     bool guiMode = false;
     int guiPort = 8550;
@@ -146,6 +149,7 @@ int main(int argc, char* argv[]) {
                 std::cerr << "Error: --dashboard-max-rows requires a positive integer\n";
                 return 1;
             }
+            dashboardMaxRowsSet = true;
             try {
                 dashboardMaxRows = std::stoi(argv[++i]);
                 if (dashboardMaxRows < 0) throw std::invalid_argument("negative");
@@ -215,6 +219,20 @@ int main(int argc, char* argv[]) {
         }
     }
     
+    // An option of a dashboard command without that command would be silently ignored
+    const std::pair<bool, const char*> orphanOptions[] = {
+        {dashboardExportFile.empty() && dashboardFromSol, "--from-sol needs --dashboard-export"},
+        {dashboardExportFile.empty() && dashboardMaxRowsSet, "--dashboard-max-rows needs --dashboard-export"},
+        {!dashboardPrompt && !dashboardRequest.empty(), "--request needs --dashboard-prompt"},
+        {!dashboardPrompt && dashboardPromptNoCode, "--no-code needs --dashboard-prompt"},
+    };
+    for (const auto& [orphan, message] : orphanOptions) {
+        if (orphan) {
+            std::cerr << "Error: " << message << "\n";
+            return 1;
+        }
+    }
+
     if (inputFile.empty()) {
 #ifdef COOLSOLVE_GUI
         // No input file: default to GUI mode (e.g. launched from Start Menu with no args)
@@ -255,6 +273,12 @@ int main(int argc, char* argv[]) {
             std::cerr << "\033[33mwarning\033[0m: ignoring invalid " << label << " (" << p << "): " << e.what() << "\n";
             return nlohmann::json();
         }
+    };
+
+    // The folder of a dashboard file, where its assets/ are; "." for a bare file name
+    auto folderOf = [](const std::string& file) {
+        const std::string dir = fs::path(file).parent_path().string();
+        return dir.empty() ? std::string(".") : dir;
     };
 
     // --dashboard-prompt: print LLM prompt (reads .sol if present; does not solve)
@@ -341,14 +365,16 @@ int main(int argc, char* argv[]) {
         checkCtx.ir = &ir;
         checkCtx.program = &parseRes.program;
         checkCtx.sourceCode = srcOpt.value_or("");
-        checkCtx.dashboardDir = fs::path(dashboardCheckFile).parent_path().string();
+        checkCtx.dashboardDir = folderOf(dashboardCheckFile);
         fs::path diagPath = !diagramFile.empty() ? fs::path(diagramFile) : (modelDir / "diagrams.json");
         checkCtx.diagramDefinitions = loadOptionalJson(diagPath, "diagrams.json");
         checkCtx.savedPlots = loadOptionalJson(modelDir / "plots.json", "plots.json");
 
         auto report = coolsolve::checkDashboard(*htmlOpt, checkCtx);
-        std::string outText = (formatSpecified && format == "json") ? report.toJson().dump(2) + "\n"
-                                                                     : report.toMarkdown();
+        // A Latin-1 page puts bytes that are not UTF-8 in the messages: replace them, do not throw
+        std::string outText = (formatSpecified && format == "json")
+            ? report.toJson().dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n"
+            : report.toMarkdown();
         if (!outputFile.empty()) {
             std::ofstream out(outputFile);
             if (!out.is_open()) {
@@ -362,13 +388,77 @@ int main(int argc, char* argv[]) {
         return report.hasErrors() ? 1 : 0;
     }
 
-    // --dashboard-export with --from-sol: read values and IntegralTable from <model>.sol without solving
-    if (!dashboardExportFile.empty() && dashboardFromSol) {
+    // --dashboard-export: the page and the runtime are checked before the model is solved
+    std::string dashboardHtml;
+    if (!dashboardExportFile.empty()) {
         auto htmlOpt = readFileContent(dashboardExportFile);
         if (!htmlOpt) {
             std::cerr << "Error: cannot read dashboard file " << dashboardExportFile << "\n";
             return 1;
         }
+        if (!coolsolve::getDashboardRuntimeJs()) {
+            std::cerr << "Error: --dashboard-export needs a GUI build (the dashboard runtime is not embedded)\n";
+            return 1;
+        }
+        dashboardHtml = std::move(*htmlOpt);
+    }
+
+    // Writes the standalone page of a solution (live or --from-sol): `dataIn` holds the values, the
+    // status, the table and the CoolProp backend; the rest comes from the files beside the model
+    auto exportDashboard = [&](coolsolve::DashboardDataInput dataIn, const coolsolve::Program& program) -> int {
+        const fs::path inputPath(inputFile);
+        const fs::path modelDir = inputPath.parent_path();
+        const auto insp = coolsolve::inspectDashboardHtml(dashboardHtml);
+
+        dataIn.modelName = inputPath.stem().string();
+        dataIn.sourceCode = readFileContent(inputFile).value_or("");
+        dataIn.solvedValuesFirst = true;
+        dataIn.maxIntegralRows = dashboardMaxRows;
+        fs::path diagPath = !diagramFile.empty() ? fs::path(diagramFile) : (modelDir / "diagrams.json");
+        dataIn.diagramDefinitions = loadOptionalJson(diagPath, "diagrams.json");
+        dataIn.savedPlots = loadOptionalJson(modelDir / "plots.json", "plots.json");
+        dataIn.requestedPlots = insp.plotRefs;
+        dataIn.theme = insp.meta.theme;
+        dataIn.embedBothThemes = (insp.meta.theme == "auto");
+
+        // What the page will miss (unknown refs, unreadable assets, ...) is the checker's report
+        coolsolve::DashboardCheckContext checkCtx;
+        checkCtx.ir = dataIn.ir;
+        checkCtx.program = &program;
+        checkCtx.sourceCode = dataIn.sourceCode;
+        checkCtx.dashboardDir = folderOf(dashboardExportFile);
+        checkCtx.diagramDefinitions = dataIn.diagramDefinitions;
+        checkCtx.savedPlots = dataIn.savedPlots;
+        checkCtx.integralTable = dataIn.integralTable;
+        for (const auto& issue : coolsolve::checkDashboard(dashboardHtml, checkCtx).issues) {
+            if (issue.severity == coolsolve::CheckSeverity::Info) continue;
+            std::cerr << "\033[33mwarning\033[0m";
+            if (issue.line > 0) std::cerr << " (dashboard line " << issue.line << ")";
+            std::cerr << ": " << issue.message << "\n";
+        }
+
+        std::vector<std::string> warnings;
+        const nlohmann::json dashData = coolsolve::buildDashboardData(dataIn, &warnings);
+        for (const auto& w : warnings) std::cerr << "\033[33mwarning\033[0m: " << w << "\n";
+
+        coolsolve::StandaloneExportOptions expOpts;
+        expOpts.dashboardDir = checkCtx.dashboardDir;
+        const std::string standalone = coolsolve::exportStandaloneDashboard(dashboardHtml, dashData, expOpts);
+        const std::string dest = outputFile.empty()
+            ? (fs::path(dashboardExportFile).stem().string() + "_standalone.html")
+            : outputFile;
+        std::ofstream out(dest, std::ios::binary);
+        if (!out.is_open()) {
+            std::cerr << "Error: Could not open output file: " << dest << "\n";
+            return 1;
+        }
+        out << standalone;
+        std::cout << "Dashboard: " << fs::weakly_canonical(dest) << "\n";
+        return 0;
+    };
+
+    // --dashboard-export with --from-sol: read values and IntegralTable from <model>.sol without solving
+    if (!dashboardExportFile.empty() && dashboardFromSol) {
         fs::path inputPath(inputFile);
         fs::path modelDir = inputPath.parent_path();
         fs::path solPath = modelDir / (inputPath.stem().string() + ".sol");
@@ -377,7 +467,6 @@ int main(int argc, char* argv[]) {
             std::cerr << "Error: cannot read solution file " << solPath << " (needed for --from-sol)\n";
             return 1;
         }
-        auto srcOpt = readFileContent(inputFile);
         coolsolve::EESParser parser;
         auto parseRes = parser.parseFile(inputFile);
         std::unique_ptr<coolsolve::IR> irPtr;
@@ -394,52 +483,23 @@ int main(int argc, char* argv[]) {
         if (fs::exists(confPath)) coolsolve::loadSolverOptionsFromFile(confPath.string(), opts);
         coolsolve::applyCoolPropConfig(opts.coolpropConfig);
 
-        auto insp = coolsolve::inspectDashboardHtml(*htmlOpt);
         coolsolve::DashboardDataInput dataIn;
-        dataIn.modelName = inputPath.stem().string();
-        dataIn.modelTitle = insp.meta.title.empty() ? dataIn.modelName : insp.meta.title;
         dataIn.ir = irPtr.get();
-        dataIn.sourceCode = srcOpt.value_or("");
         dataIn.statusState = "solved";
         dataIn.statusMessage = "Loaded from " + solPath.filename().string();
+        // The time the .sol was written: the export stays the same from one run to the next
+        struct stat solStat {};
+        if (::stat(solPath.string().c_str(), &solStat) == 0) {
+            dataIn.solvedAt = coolsolve::formatUtcTimestamp(solStat.st_mtime);
+        }
         dataIn.numericVarsCI = &solOpt->variables;
         dataIn.stringVarsCI = &solOpt->stringVariables;
         dataIn.extraUnits = &solOpt->units;
         if (solOpt->integralTable && solOpt->integralTable->numRows() > 0) {
             dataIn.integralTable = &(*solOpt->integralTable);
         }
-        dataIn.maxIntegralRows = dashboardMaxRows;
-        fs::path diagPath = !diagramFile.empty() ? fs::path(diagramFile) : (modelDir / "diagrams.json");
-        dataIn.diagramDefinitions = loadOptionalJson(diagPath, "diagrams.json");
-        dataIn.savedPlots = loadOptionalJson(modelDir / "plots.json", "plots.json");
-        dataIn.requestedPlots = insp.plotRefs;
         dataIn.coolpropBackend = opts.coolpropConfig.backend;
-        dataIn.theme = insp.meta.theme;
-        dataIn.embedBothThemes = (insp.meta.theme == "auto");
-
-        std::vector<std::string> warnings;
-        nlohmann::json dashData = coolsolve::buildDashboardData(dataIn, &warnings);
-        for (const auto& w : warnings) std::cerr << "\033[33mwarning\033[0m: " << w << "\n";
-
-        try {
-            coolsolve::StandaloneExportOptions expOpts;
-            expOpts.dashboardDir = fs::path(dashboardExportFile).parent_path().string();
-            std::string standalone = coolsolve::exportStandaloneDashboard(*htmlOpt, dashData, expOpts);
-            std::string dest = outputFile.empty()
-                ? (fs::path(dashboardExportFile).stem().string() + "_standalone.html")
-                : outputFile;
-            std::ofstream out(dest, std::ios::binary);
-            if (!out.is_open()) {
-                std::cerr << "Error: Could not open output file: " << dest << "\n";
-                return 1;
-            }
-            out << standalone;
-            std::cout << "Dashboard: " << fs::weakly_canonical(dest) << "\n";
-            return 0;
-        } catch (const std::exception& e) {
-            std::cerr << "Error: " << e.what() << "\n";
-            return 1;
-        }
+        return exportDashboard(std::move(dataIn), parseRes.program);
     }
 
     // --diagram (standalone): the document and the chart file are checked before the model is solved
@@ -766,60 +826,18 @@ int main(int argc, char* argv[]) {
             std::cerr << "Error: dashboard not exported: the model did not solve\n";
             return 1;
         }
-        auto htmlOpt = readFileContent(dashboardExportFile);
-        if (!htmlOpt) {
-            std::cerr << "Error: cannot read dashboard file " << dashboardExportFile << "\n";
-            return 1;
-        }
-        fs::path inputPath(inputFile);
-        fs::path modelDir = inputPath.parent_path();
-        auto srcOpt = readFileContent(inputFile);
-        auto insp = coolsolve::inspectDashboardHtml(*htmlOpt);
-
         coolsolve::DashboardDataInput dataIn;
-        dataIn.modelName = inputPath.stem().string();
-        dataIn.modelTitle = insp.meta.title.empty() ? dataIn.modelName : insp.meta.title;
         dataIn.ir = &ir;
-        dataIn.sourceCode = srcOpt.value_or("");
         dataIn.statusState = "solved";
         dataIn.statusMessage = "Solved in " + std::to_string(static_cast<int>(std::round(runner.getTiming().total_time_ms))) + " ms";
+        dataIn.solvedAt = coolsolve::formatUtcTimestamp(std::time(nullptr));
         dataIn.numericVarsCI = &solveResult.variables;
         dataIn.stringVarsCI = &solveResult.stringVariables;
         if (runner.hasIntegralResult() && runner.getIntegralResult().table.numRows() > 0) {
             dataIn.integralTable = &runner.getIntegralResult().table;
         }
-        dataIn.maxIntegralRows = dashboardMaxRows;
-        fs::path diagPath = !diagramFile.empty() ? fs::path(diagramFile) : (modelDir / "diagrams.json");
-        dataIn.diagramDefinitions = loadOptionalJson(diagPath, "diagrams.json");
-        dataIn.savedPlots = loadOptionalJson(modelDir / "plots.json", "plots.json");
-        dataIn.requestedPlots = insp.plotRefs;
         dataIn.coolpropBackend = options.coolpropConfig.backend;
-        dataIn.theme = insp.meta.theme;
-        dataIn.embedBothThemes = (insp.meta.theme == "auto");
-
-        std::vector<std::string> warnings;
-        nlohmann::json dashData = coolsolve::buildDashboardData(dataIn, &warnings);
-        for (const auto& w : warnings) std::cerr << "\033[33mwarning\033[0m: " << w << "\n";
-
-        try {
-            coolsolve::StandaloneExportOptions expOpts;
-            expOpts.dashboardDir = fs::path(dashboardExportFile).parent_path().string();
-            std::string standalone = coolsolve::exportStandaloneDashboard(*htmlOpt, dashData, expOpts);
-            std::string dest = outputFile.empty()
-                ? (fs::path(dashboardExportFile).stem().string() + "_standalone.html")
-                : outputFile;
-            std::ofstream out(dest, std::ios::binary);
-            if (!out.is_open()) {
-                std::cerr << "Error: Could not open output file: " << dest << "\n";
-                return 1;
-            }
-            out << standalone;
-            std::cout << "Dashboard: " << fs::weakly_canonical(dest) << "\n";
-            return 0;
-        } catch (const std::exception& e) {
-            std::cerr << "Error: " << e.what() << "\n";
-            return 1;
-        }
+        return exportDashboard(std::move(dataIn), runner.getParseResult().program);
     }
 
     // --diagram: the chart of the solved model goes to -o instead of the analysis output
@@ -885,4 +903,16 @@ int main(int argc, char* argv[]) {
     printRunnerDiagnostics(runner);
 
     return solutionValid ? 0 : 1;
+}
+
+// A model or a file that a command cannot use is reported like a failed solve, not by an abort
+int main(int argc, char* argv[]) {
+    try {
+        return run(argc, argv);
+    } catch (const coolsolve::ModelError& e) {
+        std::cerr << "Parse failed:\n  Line " << e.line << ": " << e.what() << "\n";
+    } catch (const std::exception& e) {
+        std::cerr << "Error: " << e.what() << "\n";
+    }
+    return 1;
 }

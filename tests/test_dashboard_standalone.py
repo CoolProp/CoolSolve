@@ -608,6 +608,91 @@ def main() -> int:
             r_sol1.stderr + r_sol2.stderr,
         )
 
+        # 4b. A code edited after the solve: the snapshot keeps inputs and results together
+        def embedded_data(page: Path) -> dict:
+            text = page.read_text(encoding="utf-8")
+            return json.loads(text.split('id="coolsolve-data">', 1)[1].split("</script>", 1)[0])
+
+        def cli(*args) -> subprocess.CompletedProcess:
+            return subprocess.run([str(binary), *map(str, args)], capture_output=True, text=True, cwd=edit_dir)
+
+        edit_dir = tmp_p / "edit"
+        edit_dir.mkdir()
+        edit_model = edit_dir / "m.eescode"
+        edit_dash = edit_dir / "page.html"
+        edit_out = edit_dir / "out.html"
+        edit_model.write_text("x = 2\ny = 8 * x\n", encoding="utf-8")
+        edit_dash.write_text(
+            "<!doctype html><html><head><title>Page &amp; title</title></head><body>"
+            '<cs-value name="y"></cs-value><img src="assets/dot.svg"><cs-plot ref="nope"></cs-plot>'
+            "</body></html>",
+            encoding="utf-8",
+        )
+        (edit_dir / "assets").mkdir()
+        (edit_dir / "assets" / "dot.svg").write_text("<svg/>", encoding="utf-8")
+
+        # A bare dashboard file name: the assets are still found beside it
+        r = cli("--dashboard-export", "page.html", "m.eescode", "-o", edit_out)
+        live = embedded_data(edit_out) if edit_out.is_file() else {}
+        check(
+            "live export: model title is the file name, solvedAt is set, assets inlined, unknown ref reported",
+            r.returncode == 0
+            and live["model"]["title"] == "m"
+            and live["status"].get("solvedAt", "").endswith("Z")
+            and "data:image/svg+xml;base64," in edit_out.read_text(encoding="utf-8")
+            and 'unknown diagram or saved plot ref "nope"' in r.stderr,
+            r.stderr,
+        )
+
+        edit_model.write_text("x = 10\ny = 8 * x\n", encoding="utf-8")
+        r = cli("--dashboard-export", edit_dash, edit_model, "--from-sol", "-o", edit_out)
+        stale = embedded_data(edit_out) if r.returncode == 0 else {}
+        check(
+            "--from-sol after an edit shows the solved input, warns and dates the .sol",
+            r.returncode == 0
+            and stale["variables"]["x"]["value"] == 2
+            and stale["variables"]["y"]["value"] == 16
+            and stale["status"].get("solvedAt", "").endswith("Z")
+            and "differs from the solution for x" in r.stderr,
+            r.stderr,
+        )
+
+        # 4c. Mistakes are reported before the solve, without abort
+        (edit_dir / "m.sol").unlink()
+        r = cli("--dashboard-export", "missing.html", edit_model)
+        check(
+            "missing dashboard file is reported before the solve",
+            r.returncode == 1 and "cannot read dashboard file" in r.stderr and not (edit_dir / "m.sol").exists(),
+            r.stderr,
+        )
+        for option, needs in (
+            (["--from-sol"], "--dashboard-export"),
+            (["--dashboard-max-rows", "5"], "--dashboard-export"),
+            (["--request", "hi"], "--dashboard-prompt"),
+            (["--no-code"], "--dashboard-prompt"),
+        ):
+            r = cli(*option, edit_model)
+            check(f"{option[0]} alone is refused", r.returncode == 1 and needs in r.stderr, r.stderr)
+
+        bad_model = edit_dir / "bad.eescode"
+        bad_model.write_text("A$ = B$\nB$ = A$\n", encoding="utf-8")
+        for args in (["--dashboard-check", edit_dash], ["--dashboard-prompt"]):
+            r = cli(*args, bad_model)
+            check(
+                f"{args[0]} reports a model the IR refuses (exit 1, no abort)",
+                r.returncode == 1 and "Line " in r.stderr,
+                f"exit={r.returncode} {r.stderr}",
+            )
+
+        latin1 = edit_dir / "latin1.html"
+        latin1.write_bytes(b'<cs-value name="temp\xe9rature"></cs-value>')
+        r = cli("--dashboard-check", latin1, edit_model, "--format", "json")
+        check(
+            "--dashboard-check --format json takes a Latin-1 page",
+            r.returncode == 1 and '"ok": false' in r.stdout,
+            f"exit={r.returncode} {r.stderr}",
+        )
+
         # 5. Dynamic INTEGRAL model with Plotly chart + player
         dyn_dir = tmp_p / "dyn"
         dyn_dir.mkdir()
