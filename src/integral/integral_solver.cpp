@@ -803,6 +803,8 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     try {
         while (t < tf - tolT && attempts < maxAttempts) {
             ++attempts;
+            const double hMin = minStepAt(t);
+            const bool atMinimum = std::min(h, tf - t) <= hMin;   // before the rounding that landing on tf adds
             double hTry = h;
             if (t + hTry >= tf - tolT) hTry = tf - t;  // land exactly on tf
             if (t + hTry == t) {
@@ -818,10 +820,9 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             StepResult sr = ig->step(t, y, rhs, hTry, intOpt);
             if (!sr.accepted) {
                 ++result.rejectedSteps;
-                const double hMin = minStepAt(t);
                 double hn = sr.nextStep > 0.0 ? sr.nextStep : hTry * 0.5;
                 h = std::min(hMax, std::max(hMin, hn));
-                if (hTry <= hMin) {   // the minimum step itself was tried
+                if (atMinimum) {   // the minimum step itself was tried
                     std::ostringstream what;
                     what << "Step size dropped below minimum (" << hMin << ") at " << problem_.integrationVar << "=" << t;
                     what << ": the last step was rejected because ";

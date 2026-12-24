@@ -440,6 +440,13 @@ TEST_CASE("Integral march with RK45 and BDF: the minimum step is tried before gi
         CHECK_THAT(r.errorMessage, ContainsSubstring("Step size dropped below minimum (0.15) at t="));
         CHECK_THAT(r.errorMessage, ContainsSubstring("times the tolerance"));
     }
+
+    // The last step, at the minimum, is longer than it by the rounding of 1 - 0.9: rejected, it is not tried again
+    const std::string late = "y = 1 + integral(dydt, t, 0, 1)\ndydt = IF(t, 0.95, 0, 1000, 1000)\n";
+    const IntegralSolveResult last = march(late, IntegratorOptions::RK45, 0.1, 1e-9);
+    CHECK_FALSE(last.success);
+    CHECK(last.rejectedSteps < 10);
+    CHECK_THAT(last.errorMessage, ContainsSubstring("Step size dropped below minimum (0.1) at t=0.9:"));
 }
 
 TEST_CASE("Integral march: a step below the resolution of the integration variable is an error", "[integral]") {
