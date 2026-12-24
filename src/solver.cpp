@@ -2586,7 +2586,9 @@ SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts
 namespace {
 std::string interruptedSolveMessage(SolverStatus status, const SolverOptions& options) {
     if (status == SolverStatus::Cancelled) return "Solve cancelled by user";
-    return "Solve stopped: timeout, the time budget is used up (timeoutSeconds = " + std::to_string(options.timeoutSeconds) + ")";
+    std::ostringstream message;
+    message << "Solve stopped: timeout, the time budget is used up (timeoutSeconds = " << options.timeoutSeconds << ")";
+    return message.str();
 }
 }  // namespace
 

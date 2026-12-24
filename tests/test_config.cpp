@@ -31,13 +31,12 @@ std::string readText(const fs::path& path) {
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
-/// What is written to `std::cerr` or `std::cout` while it lives.
-struct Captured {
-    explicit Captured(std::ostream& stream) : stream_(stream), before_(stream.rdbuf(text_.rdbuf())) {}
-    ~Captured() { stream_.rdbuf(before_); }
+/// What is written to `std::cout` while it lives.
+struct Printed {
+    Printed() : before_(std::cout.rdbuf(text_.rdbuf())) {}
+    ~Printed() { std::cout.rdbuf(before_); }
     std::string text() const { return text_.str(); }
 private:
-    std::ostream& stream_;
     std::ostringstream text_;
     std::streambuf* before_;
 };
@@ -46,11 +45,13 @@ private:
 std::string load(const std::string& conf, SolverOptions& options) {
     const fs::path path = fs::temp_directory_path() / ("coolsolve_test_config_" + std::to_string(std::random_device{}()) + ".conf");
     std::ofstream(path) << conf;
-    const Captured warnings(std::cerr);
+    options.confWarnings.clear();
     const bool read = loadSolverOptionsFromFile(path.string(), options);
     fs::remove(path);
     REQUIRE(read);
-    return warnings.text();
+    std::string warnings;
+    for (const std::string& warning : options.confWarnings) warnings += warning + "\n";
+    return warnings;
 }
 
 SolverOptions loaded(const std::string& conf) {
@@ -148,6 +149,7 @@ TEST_CASE("Reading a coolsolve.conf", "[config]") {
     CHECK(options.maxIterations == 99);
     CHECK(options.tolerance == 1e-6);
     CHECK(loaded("maxIterations = 1e3").maxIterations == 1000);
+    CHECK(loaded("timeoutSeconds = 1.5").timeoutSeconds == 1.5);
 
     for (const char* yes : {"true", "1", "Yes"}) CHECK(loaded(std::string("enableTearing = ") + yes).enableTearing);
     for (const char* no : {"false", "0", "no"}) CHECK_FALSE(loaded(std::string("enableScaling = ") + no).enableScaling);
@@ -162,7 +164,7 @@ TEST_CASE("Reading a coolsolve.conf", "[config]") {
 
 TEST_CASE("A wrong value in coolsolve.conf leaves the option as it is, with a warning", "[config]") {
     const std::string line = GENERATE(as<std::string>{}, "tolerance = small", "maxIterations = 2.5", "maxIterations = 1e300",
-        "enableTearing = perhaps", "threads = -2", "multiStartMaxRestarts = -3", "kinsolLineSearchAlpha = 1", "kinsolPicardOmega = 0",
+        "enableTearing = perhaps", "integralMethod = heun", "timeoutSeconds = -1", "threads = -2", "multiStartMaxRestarts = -3", "kinsolLineSearchAlpha = 1", "kinsolPicardOmega = 0",
         "kinsolAndersonRelaxation = 1.5", "solverPipeline = Newtown", "pipelineMode = both", "multiStartMode = banana",
         "kinsolGlobalStrategy = banana");
     INFO(line);
@@ -170,7 +172,7 @@ TEST_CASE("A wrong value in coolsolve.conf leaves the option as it is, with a wa
     REQUIRE(key);
     std::visit([&](auto member) {
         SolverOptions options, defaults;
-        CHECK(load(line, options).find("[Warning] coolsolve.conf") != std::string::npos);
+        CHECK(load(line, options).find("coolsolve.conf: '") == 0);
         CHECK(optionValue(options, member) == optionValue(defaults, member));
     }, key->member);
 }
@@ -190,6 +192,13 @@ TEST_CASE("Retired keys are accepted with a warning, and the former name of thre
     CHECK(options.threads == 2);
 }
 
+TEST_CASE("The warnings on a coolsolve.conf come with the result of the solve", "[config]") {
+    const auto run = runText("x = 1\n", [](SolverOptions& options) { load("multiStartEnabled = true\nsolverPipeline = Newton, Newtown\n", options); });
+    REQUIRE(run.success);
+    CHECK(run.diagnostic("O001").find("write multiStartMode") != std::string::npos);
+    CHECK(run.runner->getDiagnostics().size() == 2);
+}
+
 TEST_CASE("Defaults of Try Harder", "[config][deepsearch]") {
     SolverOptions options;
     CHECK(options.deepSearchPipeline.front() == SolverStrategy::PseudoTransient);
@@ -203,7 +212,7 @@ namespace {
 /// The course of a solve, to the last bit: how it ends, the iterations of each block, the values, the property calls and
 /// the steps in time. Two solves that differ in nothing here are the same.
 std::string courseOf(const std::string& model, const std::string& conf) {
-    const Captured printed(std::cout);
+    const Printed printed;
     resetProfilingStats();
     const auto run = runText(model, [&](SolverOptions& options) {
         load(conf, options);
@@ -318,8 +327,7 @@ TEST_CASE("Every key of coolsolve.conf changes the solve", "[config][option-effe
         {"multiStartMaxRestarts", "0", kNoStart, always},
     };
     std::set<std::string> tested = {
-        "timeoutSeconds",   // [deadline]
-        "threads", "deepSearchPipeline", "pipelineMode",   // below
+        "timeoutSeconds", "threads", "deepSearchPipeline", "pipelineMode",   // below
         "coolpropChebyshevDensitySolver", "coolpropIncompChebyshevCaloric",   // [coolprop-config]
         "enableLatexReport", "latexCompiler",   // read by the program and the server, after the solve
     };
@@ -336,6 +344,28 @@ TEST_CASE("Every key of coolsolve.conf changes the solve", "[config][option-effe
     }
 }
 
+/// Two equations without a solution, and a method that goes on for \p iterations before it gives up (half a second for a million).
+const char* const kNoSolution = "x = y^2 + 1\ny = x^2 + 1\n";
+std::string slowPartitioned(const std::string& iterations) {
+    return "partitionedMinBlockSize = 2\npartitionedRelaxation = 1e-7\npartitionedMaxIterations = " + iterations + "\nmultiStartMode = never\n";
+}
+
+TEST_CASE("timeoutSeconds stops Solve, and the attempts of Try Harder", "[config][option-effects][deadline]") {
+    const auto run = [](const std::string& methods, bool tryHarder) {
+        return runText(kNoSolution, [&](SolverOptions& options) {
+            load(slowPartitioned("1000000") + methods + "\ntimeoutSeconds = 0.05\n", options);
+            options.deepSearch = tryHarder;
+        }, "", true);
+    };
+    const auto solve = run("solverPipeline = Partitioned", false);
+    CHECK(solve.result().status == SolverStatus::TimedOut);
+    CHECK(solve.result().errorMessage.find("timeoutSeconds = 0.05") != std::string::npos);
+    // an attempt may take a part of the time that is left
+    const LadderStep last = run("deepSearchPipeline = Partitioned", true).result().blockTraces.front().ladder.back();
+    CHECK(last.label == "Partitioned");
+    CHECK(last.status == SolverStatus::TimedOut);
+}
+
 TEST_CASE("The parallel pipeline runs at most `threads` methods at a time", "[config][option-effects][parallel]") {
     // Partitioned with tiny steps takes a thousand times the iterations of Newton, but it is the first: alone on its thread
     // it gives the solution; with a second thread Newton wins, after BisectionND, which refuses the block at once.
@@ -348,6 +378,22 @@ TEST_CASE("The parallel pipeline runs at most `threads` methods at a time", "[co
     };
     CHECK(winner("1") == "Partitioned");
     CHECK(winner("2") == "Newton");
+}
+
+TEST_CASE("Try Harder makes its attempts on `threads` threads", "[config][option-effects][deepsearch]") {
+    // The time of the attempts together, over that of the solve: below 1 when they come one after the other
+    const auto overlap = [](const std::string& threads) {
+        const auto run = runText(kNoSolution, [&](SolverOptions& options) {
+            load(slowPartitioned("5000") + "deepSearchPipeline = Partitioned, Partitioned, Partitioned, Partitioned\nthreads = " + threads + "\n", options);
+            options.deepSearch = true;
+        }, "", true);
+        double together = 0.0;
+        for (const LadderStep& step : run.result().blockTraces.front().ladder) together += step.milliseconds;
+        UNSCOPED_INFO(threads << ": " << together << " ms of " << run.runner->getTiming().solve_time_ms);
+        return together / run.runner->getTiming().solve_time_ms;
+    };
+    CHECK(overlap("1") < 1.0);
+    CHECK(overlap("4") > 1.2);
 }
 
 TEST_CASE("Try Harder uses the methods of deepSearchPipeline", "[config][option-effects][deepsearch]") {

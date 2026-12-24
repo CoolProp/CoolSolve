@@ -325,7 +325,7 @@ struct SolverOptions {
     int threadCount() const {
         return threads > 0 ? threads : std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
     }
-    int timeoutSeconds = 0;           // Budget of a whole solve (one point of a parametric study), in s (0 = none)
+    double timeoutSeconds = 0.0;      // Budget of a whole solve (one point of a parametric study), in s (0 = none)
 
     // Progress callback (optional, for GUI/SSE reporting)
     // Called at the start/end of each block solve.
@@ -354,7 +354,8 @@ struct SolverOptions {
     /// Set the deadline `timeoutSeconds` from now, unless there is none to set or an earlier one already runs.
     void startClock() {
         if (timeoutSeconds > 0)
-            deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds));
+            deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(std::min(timeoutSeconds, 1e9))));   // beyond, the clock overflows
     }
 
     /// Why the solve must stop now: Cancelled (the user, or a parallel attempt that won) or TimedOut; nothing to go on.
@@ -406,6 +407,9 @@ struct SolverOptions {
     double integralOutputInterval= 0.0;     // default output spacing when
                                             //   $IntegralTable omits the ':n'
 
+    /// What was wrong in the coolsolve.conf that was read: CoolSolveRunner reports it with the result.
+    std::vector<std::string> confWarnings;
+
     /// True when a block that fails is tried again from other starts (`multiStartMode`).
     bool isMultiStartActive() const {
         switch (multiStartMode) {
@@ -419,7 +423,8 @@ struct SolverOptions {
 
 /**
  * @brief Load solver options from a coolsolve.conf file.
- * Only keys present in the file are applied; others keep their current values.
+ * Only keys present in the file are applied; others keep their current values. Retired keys and wrong values are ignored,
+ * each with a text in `options.confWarnings`.
  * @param path Path to the config file (e.g. dir/coolsolve.conf)
  * @param options Options to override (modified in place)
  * @return true if the file was found and read, false otherwise

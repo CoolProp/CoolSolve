@@ -69,6 +69,8 @@ CoolSolveRunner::CoolSolveRunner(const std::string& inputFile)
 
 bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
     solverOptions_ = options;
+    for (const std::string& warning : options.confWarnings)
+        diagnostics_.push(DiagnosticSeverity::Warning, "O001", warning, "options");
     resetCoolPropUnitHints();
 
     auto pipeline_start = std::chrono::high_resolution_clock::now();

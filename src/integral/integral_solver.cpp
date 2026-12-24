@@ -768,10 +768,11 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             if (const auto stop = solverOpts_.interruption()) {
                 result.success = false;
                 result.status = *stop;
-                result.errorMessage = *stop == SolverStatus::Cancelled
-                    ? "Integration cancelled by user"
-                    : "Integration stopped at " + problem_.integrationVar + " = " + std::to_string(t) +
-                      ": timeout, the time budget is used up (timeoutSeconds = " + std::to_string(solverOpts_.timeoutSeconds) + ")";
+                std::ostringstream why;
+                if (*stop == SolverStatus::Cancelled) why << "Integration cancelled by user";
+                else why << "Integration stopped at " << problem_.integrationVar << " = " << t
+                         << ": timeout, the time budget is used up (timeoutSeconds = " << solverOpts_.timeoutSeconds << ")";
+                result.errorMessage = why.str();
                 result.totalSteps = taken;
                 result.rejectedSteps = rejected;
                 return result;

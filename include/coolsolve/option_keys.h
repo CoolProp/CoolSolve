@@ -25,7 +25,7 @@ struct OptionKey {
                  std::vector<SolverStrategy> SolverOptions::*, SolverPipelineMode SolverOptions::*,
                  MultiStartMode SolverOptions::*, KinsolGlobalStrategy SolverOptions::*,
                  bool CoolPropConfig::*, std::string CoolPropConfig::*> member;
-    bool (*valid)(double) = nullptr;   ///< the numbers accepted; all of them when null
+    bool (*valid)(const std::string&) = nullptr;   ///< the values accepted; all those of the type when null
 };
 
 /// The keys in use. The retired ones, accepted with a warning and ignored, are not among them.

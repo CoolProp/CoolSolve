@@ -3,11 +3,11 @@
  * @brief The table of the keys of `coolsolve.conf`, and the reading of a file into SolverOptions.
  */
 #include "coolsolve/option_keys.h"
+#include "coolsolve/integral/integrator.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <fstream>
-#include <iostream>
 #include <map>
 #include <sstream>
 
@@ -15,10 +15,14 @@ namespace coolsolve {
 
 namespace {
 
-bool notNegative(double v) { return v >= 0.0; }
-bool positive(double v) { return v > 0.0; }
-bool insideUnit(double v) { return v > 0.0 && v < 1.0; }
-bool upToOne(double v) { return v > 0.0 && v <= 1.0; }
+bool notNegative(const std::string& v) { return std::stod(v) >= 0.0; }
+bool positive(const std::string& v) { return std::stod(v) > 0.0; }
+bool insideUnit(const std::string& v) { return positive(v) && std::stod(v) < 1.0; }
+bool upToOne(const std::string& v) { return positive(v) && std::stod(v) <= 1.0; }
+bool integralMethod(const std::string& v) {
+    IntegratorOptions::Method method;
+    return parseIntegralMethod(v, method);
+}
 
 /// The keys of older files that no longer have an effect: what decides instead.
 const std::map<std::string, std::string>& retiredKeys() {
@@ -30,7 +34,7 @@ const std::map<std::string, std::string>& retiredKeys() {
         {"tearingInnerIterations", "the equations that follow from the tear variables are solved in one pass"},
         {"multiStartEnabled", "write multiStartMode = always, deepsearch or never"},
         {"trEta", "the trust region accepts the steps that lower the residual (lsNonMonotoneMemory)"},
-        {"debugReductionPath", "debug mode writes the report symbolic_reduction.md in its folder"},
+        {"debugReductionPath", "with enableSymbolicReduction = true, `coolsolve -d` writes the report symbolic_reduction.md in its folder"},
     };
     return keys;
 }
@@ -70,14 +74,14 @@ bool parseValue(const std::string& text, std::string& out) {
     return true;
 }
 
-bool parseValue(const std::string& text, std::vector<SolverStrategy>& out) {
+bool parseValue(const std::string& text, std::vector<SolverStrategy>& out, std::vector<std::string>& warnings) {
     out.clear();
     std::istringstream names(text);
     for (std::string name; std::getline(names, name, ',');) {
         SolverStrategy strategy;
         name = trimmed(name);
         if (parseStrategy(name, strategy)) out.push_back(strategy);
-        else if (!name.empty()) std::cerr << "[Warning] coolsolve.conf: '" << name << "' is not a solver; left out of the list\n";
+        else if (!name.empty()) warnings.push_back("coolsolve.conf: '" + name + "' is not a solver; left out of the list");
     }
     return !out.empty();
 }
@@ -99,15 +103,16 @@ bool parseValue(const std::string& text, KinsolGlobalStrategy& out) {
     return true;
 }
 
+template <class T>
+bool parseValue(const std::string& text, T& out, std::vector<std::string>&) { return parseValue(text, out); }
+
 /// Set the option of \p key to the value written \p text; false, and the option as it was, when that is no value of the key.
 bool setOption(SolverOptions& options, const OptionKey& key, const std::string& text) {
     try {
         return std::visit([&](auto member) {
             auto& option = optionValue(options, member);
             auto value = option;
-            if (!parseValue(text, value)) return false;
-            if constexpr (std::is_arithmetic_v<decltype(value)>)
-                if (key.valid && !key.valid(value)) return false;
+            if (!parseValue(text, value, options.confWarnings) || (key.valid && !key.valid(text))) return false;
             option = value;
             return true;
         }, key.member);
@@ -125,7 +130,7 @@ const std::vector<OptionKey>& optionKeys() {
     static const std::vector<OptionKey> keys = {
         {"tolerance", User, &O::tolerance},
         {"maxIterations", User, &O::maxIterations},
-        {"timeoutSeconds", User, &O::timeoutSeconds},
+        {"timeoutSeconds", User, &O::timeoutSeconds, notNegative},
         {"threads", User, &O::threads, notNegative},
         {"coolpropBackend", User, &C::backend},
         {"coolpropUseAbstractState", User, &C::useAbstractState},
@@ -133,7 +138,7 @@ const std::vector<OptionKey>& optionKeys() {
         {"coolpropEnableSuperancillaries", User, &C::enableSuperancillaries},
         {"coolpropChebyshevDensitySolver", User, &C::chebyshevDensitySolver},
         {"coolpropIncompChebyshevCaloric", User, &C::incompChebyshevCaloric},
-        {"integralMethod", User, &O::integralMethod},
+        {"integralMethod", User, &O::integralMethod, integralMethod},
         {"integralFixedStep", User, &O::integralFixedStep},
         {"integralMaxSteps", User, &O::integralMaxSteps},
         {"integralRelTol", User, &O::integralRelTol},
@@ -208,12 +213,12 @@ bool loadSolverOptionsFromFile(const std::string& path, SolverOptions& options) 
 
         const auto retired = retiredKeys().find(name);
         if (retired != retiredKeys().end()) {
-            std::cerr << "[Warning] coolsolve.conf: " << name << " is deprecated and ignored: " << retired->second << "\n";
+            options.confWarnings.push_back("coolsolve.conf: " + name + " is deprecated and ignored: " + retired->second);
             continue;
         }
         const auto key = std::find_if(optionKeys().begin(), optionKeys().end(), [&](const OptionKey& k) { return name == k.name; });
         if (key != optionKeys().end() && !setOption(options, *key, text))
-            std::cerr << "[Warning] coolsolve.conf: '" << text << "' is not a value of " << name << "; ignored\n";
+            options.confWarnings.push_back("coolsolve.conf: '" + text + "' is not a value of " + name + "; ignored");
     }
     return true;
 }

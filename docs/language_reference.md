@@ -2371,9 +2371,10 @@ Every key, with its default and when to change it, is in `examples/coolsolve.con
 and `coolpropIncompChebyshevCaloric = false` (fits of the incompressible fluids) give the results of CoolProp 8.0, to
 compare.
 
-A value that a key cannot take is ignored, with a warning. So are the retired keys: `relativeTolerance`,
-`lsRelaxedTolerance`, `deepSearchPipelineMode`, `tearingInnerIterations`, `multiStartEnabled` (write `multiStartMode`), `trEta`
-and `debugReductionPath`. `multiStartNumCores` is the former name of `threads`, and still works.
+A value that a key cannot take is ignored, with a warning (`O001`) beside the result of the solve. So are the retired
+keys: `relativeTolerance`, `lsRelaxedTolerance`, `deepSearchPipelineMode`, `tearingInnerIterations`, `multiStartEnabled`
+(write `multiStartMode`), `trEta` and `debugReductionPath`. `multiStartNumCores` is the former name of `threads`, and still
+works.
 
 > **Note on units.** The unit system itself is **not** configurable through
 > `coolsolve.conf`: temperature is always in °C, pressure in Pa, energy in J.
