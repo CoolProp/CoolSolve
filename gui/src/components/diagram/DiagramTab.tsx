@@ -23,7 +23,7 @@ import type {
 } from '../../api/types';
 import { useModelStore } from '../../stores/modelStore';
 import { useUIStore } from '../../stores/uiStore';
-import { sanitizeRefName, suggestUniqueRefName, syncDiagramsNow, watchDiagramEdits } from '../../utils/diagrams';
+import { sanitizeRefName, suggestUniqueRefName, syncDiagramsNow, watchDiagramEdits, refNameForSave } from '../../utils/diagrams';
 import { toErrMsg } from '../../utils/errors';
 import DiagramControls from './DiagramControls';
 import DiagramOverlays from './DiagramOverlays';
@@ -218,14 +218,18 @@ export default function DiagramTab() {
 
   const confirmSaveDiagram = useCallback(async () => {
     if (!def || savingName === null) return;
-    const clean = sanitizeRefName(savingName, def.spec.diagram || 'diagram');
+    const clean = refNameForSave(
+      sanitizeRefName(savingName, def.spec.diagram || 'diagram'),
+      savedPlots.map((p) => p.id),
+      diagrams.diagrams.map((d) => d.name),
+    );
     const copy: DiagramDefinition = JSON.parse(JSON.stringify({ ...def, name: clean }));
     saveDiagramAs(copy);
     setSavingName(null);
     await syncDiagramsNow();
     setBottomTab(`diagram:${clean}`);
     addConsoleLine(`>>> Saved diagram "${clean}" (use <cs-plot ref="${clean}"> in dashboards)`);
-  }, [def, savingName, saveDiagramAs, setBottomTab, addConsoleLine]);
+  }, [def, savingName, diagrams.diagrams, savedPlots, saveDiagramAs, setBottomTab, addConsoleLine]);
 
   const saveButton = def ? (
     savingName !== null ? (

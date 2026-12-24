@@ -91,6 +91,15 @@ export function sanitizeRefName(raw: string, fallback = 'plot'): string {
 }
 
 /**
+ * The name to save an item under: `name` as typed, so that an item of the same kind is replaced, but
+ * a new one when an item of the other kind has it (`<cs-plot ref>` would find only one of the two).
+ */
+export function refNameForSave(name: string, otherKind: string[], sameKind: string[]): string {
+  const clash = otherKind.some((n) => n.toLowerCase() === name.toLowerCase());
+  return clash ? suggestUniqueRefName(name, [...otherKind, ...sameKind]) : name;
+}
+
+/**
  * Return a ref name unique across both `diagrams.json` and `plots.json` (§9.6).
  */
 export function suggestUniqueRefName(baseRaw: string, existingNames: string[]): string {

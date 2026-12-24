@@ -111,6 +111,12 @@ export default function SavedPlotTab({ kind, refName }: SavedPlotTabProps) {
     const nextName = sanitizeRefName(renaming, refName);
     setRenaming(null);
     if (!nextName || nextName === refName) return;
+    // Taking another item's name would replace it (a plot) or hide it (a diagram)
+    if (allRefs.some((n) => n !== refName && n.toLowerCase() === nextName.toLowerCase())) {
+      addConsoleLine(`>>> ERROR: "${refName}" not renamed, the name "${nextName}" is already used`);
+      setBottomTab('console');
+      return;
+    }
 
     if (kind === 'diagram' && diagramIndex >= 0) {
       renameDiagramAt(diagramIndex, nextName);
@@ -118,13 +124,14 @@ export default function SavedPlotTab({ kind, refName }: SavedPlotTabProps) {
       setBottomTab(`diagram:${nextName}`);
     } else if (kind === 'plot' && savedPlot) {
       const updated = { ...savedPlot, id: nextName, title: savedPlot.title || nextName };
-      await api.deleteSavedPlot(savedPlot.id).catch(() => {});
+      // The new one first: a failure then loses nothing
       await api.putSavedPlot(nextName, updated);
+      await api.deleteSavedPlot(savedPlot.id).catch(() => {});
       removeSavedPlot(savedPlot.id);
       upsertSavedPlot(updated);
       setBottomTab(`plot:${nextName}`);
     }
-  }, [renaming, refName, kind, diagramIndex, savedPlot, renameDiagramAt, setBottomTab, removeSavedPlot, upsertSavedPlot]);
+  }, [renaming, refName, allRefs, kind, diagramIndex, savedPlot, renameDiagramAt, setBottomTab, removeSavedPlot, upsertSavedPlot, addConsoleLine]);
 
   const handleDuplicate = useCallback(async () => {
     const newName = suggestUniqueRefName(refName, allRefs);
