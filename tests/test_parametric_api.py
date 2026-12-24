@@ -396,6 +396,22 @@ def test_parametric_refuses_unrewritable():
             check(f"sweep of {name} is refused", "HTTP 400" in str(e) and "Cannot sweep" in str(e), str(e))
 
 
+def test_parametric_refused_point():
+    """A point whose solution fails the check is a failed point, and gives no guess values to the next ones."""
+    print("\n── Parametric: a point that is no solution ──")
+
+    # 300 °C is above the critical temperature: no saturated liquid
+    code = "T = 20\nh = enthalpy(R134a, T=T, x=0)\nh_2 + ln(h_2) = h"
+    api("POST", "/parametric", {"eescode": code, "updateGuesses": True, "initials": "T = 20\n",
+                                "sweepVariables": [{"name": "T", "values": [20, 300, 30]}]})
+    result = wait_parametric(3) or {}
+    points = {p["overrides"]["T"]: p for p in result.get("results", [])}
+    check("the study ends", len(points) == 3)
+    check("the point at 300 °C fails", points.get(300, {}).get("success") is False)
+    for T in (20, 30):
+        check(f"the point at {T} °C solves", points.get(T, {}).get("success") is True)
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -452,6 +468,7 @@ def main():
         test_parametric_orc_simple()
         test_parametric_rewrites_defining_line()
         test_parametric_refuses_unrewritable()
+        test_parametric_refused_point()
 
     except Exception as e:
         print(f"\nFATAL ERROR: {e}")

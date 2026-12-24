@@ -39,6 +39,8 @@ void printUsage(const char* programName) {
     std::cerr << "                          If dir not specified, creates <input_dir>/<input_name>_coolsolve/\n";
     std::cerr << "  --no-sol                Do not write the .sol file (an existing one is left untouched)\n";
     std::cerr << "  -g, --guess             Update .initials file with solution on success\n";
+    std::cerr << "  --try-harder            Look further for the blocks that the solver misses: other methods, other\n";
+    std::cerr << "                          starting points (the Try Harder button of the GUI)\n";
     std::cerr << "  --no-superancillary     Disable CoolProp superancillary functions\n";
     std::cerr << "  --diagram <file>        Draw a diagram of a diagram definitions document (diagrams.json of a\n";
     std::cerr << "                          ZIP bundle) with the solution: -o chart.svg or -o chart.pdf\n";
@@ -86,6 +88,7 @@ static int run(int argc, char* argv[]) {
     bool writeSolFile = true;
     bool enableSuperancillary = true;
     bool updateGuessFile = false;
+    bool tryHarder = false;
     std::string diagramFile;   // --diagram: diagram definitions to draw with the solution
     std::string diagramName;   // --diagram-name: the diagram of the document (default: the first)
     std::string dashboardCheckFile;   // --dashboard-check <htmlfile>
@@ -120,6 +123,8 @@ static int run(int argc, char* argv[]) {
             enableSuperancillary = false;
         } else if (arg == "-g" || arg == "--guess") {
             updateGuessFile = true;
+        } else if (arg == "--try-harder") {
+            tryHarder = true;
         } else if (arg == "--diagram" || arg == "--diagram-name") {
             if (i + 1 >= argc) {
                 std::cerr << "Error: " << arg << " requires an argument\n";
@@ -530,6 +535,8 @@ static int run(int argc, char* argv[]) {
         coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
     }
     
+    options.deepSearch = tryHarder;
+
     // Apply CoolProp configuration before any CoolProp calls
     coolsolve::applyCoolPropConfig(options.coolpropConfig);
     // The block evaluation time of profiling.md: only in debug mode (two clock reads per evaluation)
@@ -697,42 +704,23 @@ static int run(int argc, char* argv[]) {
         std::cout << "\n=== Solver Error ===\n";
         std::cout << "Status: " << coolsolve::statusToString(solveResult.status) << "\n";
         std::cout << "Message: " << solveResult.errorMessage << "\n";
+        if (!tryHarder && solveResult.status != coolsolve::SolverStatus::EvaluationError)
+            std::cout << "Another starting point may solve it: run again with --try-harder\n";
     } else if (solveResult.success) {
         std::cout << "\nSolver: SUCCESS (" << solveResult.totalIterations << " iterations)\n";
     }
     
-    // Always verify the solution when the solver converges.
-    // This catches CoolProp evaluation failures in the final solution
-    // (e.g. unphysical inputs that were clamped during iteration).
-    bool solutionValid = solveResult.success;
-    if (solveResult.success) {
-        auto checkResult = coolsolve::checkSolution(
-            ir, solveResult.variables, solveResult.stringVariables,
-            options.coolpropConfig, 1e-3, &runner.getLookupTableStore());
-        
-        if (!checkResult.allSatisfied) {
-            solutionValid = false;
-            std::cerr << "\n=== Solution Verification Failed ===\n";
-            // Show CoolProp errors from the checker
-            for (const auto& d : checkResult.diagnostics.items()) {
-                if (d.severity == coolsolve::DiagnosticSeverity::Error) {
-                    std::cerr << "error: " << d.message << "\n";
-                }
-            }
-            // Show violated equations
-            for (const auto& chk : checkResult.checks) {
-                if (!chk.satisfied) {
-                    std::cerr << "  equation: " << chk.originalText
-                              << " (residual=" << std::scientific << std::setprecision(2) << chk.residual << ")\n";
-                }
-            }
-        }
-        
-        if (debugMode) {
-            coolsolve::printSolutionCheckReport(checkResult);
-            coolsolve::writeSolutionCheckReport(
-                (debugPath / "solution_check.md").string(), checkResult);
-        }
+    // The equations that a converged solution does not meet (the runner refuses it: SolutionCheckFailed)
+    const bool solutionValid = solveResult.success;
+    const auto& checkResult = runner.getCheckResult();
+    for (const auto& chk : checkResult.checks) {
+        if (chk.satisfied) continue;
+        std::cerr << "  equation not met: " << chk.originalText
+                  << " (residual=" << std::scientific << std::setprecision(2) << chk.residual << ")\n";
+    }
+    if (debugMode && !checkResult.checks.empty()) {
+        coolsolve::printSolutionCheckReport(checkResult);
+        coolsolve::writeSolutionCheckReport((debugPath / "solution_check.md").string(), checkResult);
     }
     
     // Generate standalone LaTeX report if enableLatexReport is set (non-debug mode)

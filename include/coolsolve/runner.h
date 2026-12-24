@@ -14,6 +14,15 @@
 namespace coolsolve {
 
 /**
+ * @brief The last word on a converged solve: the original equations at the solution (checkSolution). A \p result that does
+ * not meet them is no success (SolverStatus::CheckFailed, its message names the cause); values that are physically
+ * impossible give the warning W003. The runner calls it; so must any caller of the Solver that shows or reuses its values.
+ * @param dynamic  an INTEGRAL model: its warnings come from the integrator
+ */
+SolutionCheckResult verifySolution(const IR& ir, SolveResult& result, const CoolPropConfig& config,
+                                   const LookupTableStore* tables, bool dynamic = false);
+
+/**
  * Add to @p store the lookup tables of the files the model includes (`IncludeInfo::source.tables`), so
  * that their routines find them: a table of the model, or of an earlier `$INCLUDE`, keeps its name (a
  * warning L002 to @p diags names the one left out). Without `$INCLUDE`, nothing is done.
@@ -105,9 +114,6 @@ public:
     }
 
 private:
-    /// The last word on a converged solve: checkSolution, then the values that are physically impossible (warning W003).
-    void verifySolution(const SolverOptions& options);
-
     /// Sets \p eval to the state where the solve stopped: the solution after a success; after a failure the blocks
     /// solved at their solution, the block that failed at the last iterate of its solver (when its trace holds one of
     /// the size of the block), the later blocks at their guesses. Before any solve, the guesses.

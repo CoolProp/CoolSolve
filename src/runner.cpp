@@ -187,7 +187,8 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
             solver.setLookupTableStore(&lookupTableStore_);
             solveResult_ = solver.solve(solveOptions, enableTracing);
         }
-        if (solveResult_.success) verifySolution(options);
+        if (solveResult_.success)
+            checkResult_ = verifySolution(*ir_, solveResult_, options.coolpropConfig, &lookupTableStore_, integralModel_);
 
         t2 = std::chrono::high_resolution_clock::now();
         timing_.solve_time_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
@@ -209,42 +210,43 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
     return solveResult_.success;
 }
 
-void CoolSolveRunner::verifySolution(const SolverOptions& options) {
-    checkResult_ = checkSolution(*ir_, solveResult_.variables, solveResult_.stringVariables, options.coolpropConfig, 1e-3,
-                                 &lookupTableStore_);
-    if (checkResult_.allSatisfied) {
-        if (integralModel_) return;
+SolutionCheckResult verifySolution(const IR& ir, SolveResult& result, const CoolPropConfig& config,
+                                   const LookupTableStore* tables, bool dynamic) {
+    SolutionCheckResult check = checkSolution(ir, result.variables, result.stringVariables, config, 1e-3, tables);
+    if (check.allSatisfied) {
+        if (dynamic) return check;
         // A root of every equation can still be no solution of the problem
-        const PhysicalBounds bounds(*ir_);
-        for (const auto& [name, value] : solveResult_.variables)
+        const PhysicalBounds bounds(ir);
+        for (const auto& [name, value] : result.variables)
             if (const std::string what = bounds.violation(name, value); !what.empty())
-                solveResult_.diagnostics.push(DiagnosticSeverity::Warning, "W003",
+                result.diagnostics.push(DiagnosticSeverity::Warning, "W003",
                     what + " — every equation is met, but the root is not physical: change the guess values, or use Try Harder", "solver");
-        return;
+        return check;
     }
-    solveResult_.diagnostics.merge(checkResult_.diagnostics);
-    solveResult_.success = false;
-    if (!checkResult_.fatalError.empty()) {   // a CALL ERROR of the model at its solution
-        solveResult_.status = SolverStatus::EvaluationError;
-        solveResult_.errorMessage = checkResult_.fatalError;
+    result.diagnostics.merge(check.diagnostics);
+    result.success = false;
+    if (!check.fatalError.empty()) {   // a CALL ERROR of the model at its solution
+        result.status = SolverStatus::EvaluationError;
+        result.errorMessage = check.fatalError;
     } else {
         // The cause: a property call that fails at the solution, else the equation that is the farthest from being met
-        solveResult_.status = SolverStatus::CheckFailed;
+        result.status = SolverStatus::CheckFailed;
         std::ostringstream message;
         message << "Solution verification failed: ";
-        const auto& items = checkResult_.diagnostics.items();
+        const auto& items = check.diagnostics.items();
         const auto error = std::find_if(items.begin(), items.end(), [](const Diagnostic& d) { return d.severity == DiagnosticSeverity::Error; });
         if (error != items.end()) {
             message << error->message;
         } else {
-            message << checkResult_.violatedCount << " of " << checkResult_.totalEquations << " equations not met by the values found";
-            const auto worst = std::max_element(checkResult_.checks.begin(), checkResult_.checks.end(),
+            message << check.violatedCount << " of " << check.totalEquations << " equations not met by the values found";
+            const auto worst = std::max_element(check.checks.begin(), check.checks.end(),
                 [](const EquationCheckResult& l, const EquationCheckResult& r) { return !l.satisfied < !r.satisfied || (l.satisfied == r.satisfied && l.relativeError < r.relativeError); });
-            if (worst != checkResult_.checks.end()) message << ": " << worst->originalText << " (left " << worst->lhsValue << ", right " << worst->rhsValue << ")";
+            if (worst != check.checks.end()) message << ": " << worst->originalText << " (left " << worst->lhsValue << ", right " << worst->rhsValue << ")";
         }
-        solveResult_.errorMessage = message.str();
+        result.errorMessage = message.str();
     }
-    solveResult_.detailedError = solveResult_.errorMessage;
+    result.detailedError = result.errorMessage;
+    return check;
 }
 
 int CoolSolveRunner::loadInitials(const std::string& initialsPath) {
