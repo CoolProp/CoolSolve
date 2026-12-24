@@ -106,9 +106,9 @@ reduction is disabled.
 
 ## 5. Debug Report (`symbolic_reduction.md`)
 
-Debug mode (`coolsolve -d model.eescode`, or *Debug Solve* in the GUI) writes this
-Markdown report in its folder.  The **Block Summary** table includes a `Sub-Blocks`
-column:
+With `enableSymbolicReduction = true`, `coolsolve -d model.eescode` writes this Markdown
+report in its folder (*Debug Solve* in the GUI does not).  The **Block Summary** table
+includes a `Sub-Blocks` column:
 
 ```markdown
 | Block | Original Size | Reduced Size | Sub-Blocks     | Inversions | ... |
