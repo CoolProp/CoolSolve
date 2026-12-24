@@ -77,8 +77,6 @@ export function compileExpression(src: string): CompiledExpression {
     };
   };
 
-  let orExpr: () => CompiledFn;
-
   const atom = (): CompiledFn => {
     const t = next();
     if (t === '(') {
@@ -149,7 +147,7 @@ export function compileExpression(src: string): CompiledExpression {
     '!=': (a, b) => +(a !== b),
   });
   const and = bin(cmp, { '&&': (a, b) => +(Boolean(a) && Boolean(b)) });
-  orExpr = bin(and, { '||': (a, b) => +(Boolean(a) || Boolean(b)) });
+  const orExpr: () => CompiledFn = bin(and, { '||': (a, b) => +(Boolean(a) || Boolean(b)) });
 
   const fn = orExpr();
   if (i < toks.length) throw new Error(`unexpected "${peek()}" in "${src}"`);
