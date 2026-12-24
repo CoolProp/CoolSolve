@@ -6,7 +6,7 @@
  * - BDF against analytical solutions, its error following the tolerance, a stiff problem in few steps, its
  *   interpolant, a new history at another point, the rejection of a step whose iteration does not converge.
  * - The march of IntegralSolver with BDF: rows at an output interval solved at the interpolated states, the count
- *   of the evaluations of the right-hand side.
+ *   of the algebraic solves, a point solved once.
  * - EulerImplicit: a weighted test, a Jacobian kept from step to step, the full Newton iteration across a kink.
  */
 #include "integrator_test_util.h"
@@ -191,7 +191,6 @@ TEST_CASE("BDF: a point other than the end of the last step starts a new history
     CHECK(a.accepted == b.accepted);
     CHECK(a.stepTaken == b.stepTaken);
     CHECK(a.yNew(0) == b.yNew(0));
-    CHECK(a.rhsEvaluations == b.rhsEvaluations);
 }
 
 TEST_CASE("BDF: the first step is chosen from f, within the step proposed", "[integrator][bdf]") {
@@ -210,7 +209,7 @@ TEST_CASE("BDF: the first step is chosen from f, within the step proposed", "[in
 TEST_CASE("BDF: a step whose iteration fails is rejected and halved, with the reason", "[integrator][bdf]") {
     // The right-hand side cannot be evaluated above y = 1.5: a step that tries it is rejected
     RHSFunction f = [](double, const Eigen::VectorXd& y) {
-        if (y(0) > 1.5) throw std::runtime_error("Algebraic solve failed at y > 1.5");
+        if (y(0) > 1.5) throw RhsEvaluationError("Algebraic solve failed at y > 1.5");
         return Eigen::VectorXd(Eigen::VectorXd::Constant(1, 1.0));
     };
     IntegratorOptions opt;
@@ -307,6 +306,72 @@ TEST_CASE("Integral march with BDF: rows solved at the interpolated states, eval
     CHECK_THAT(r.algebraicResult.variables.at("y"), WithinRel(std::exp(-5.0), 1e-6));
 }
 
+TEST_CASE("Integral march: the algebraic solves are counted, and a point is solved once", "[integral][bdf]") {
+    IntegratorOptions opt;
+    const auto march = [&](const std::string& src, IntegratorOptions::Method method) {
+        auto m = buildModel(src);
+        opt.method = method;
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        return solver.solve(opt);
+    };
+    // The row at the end of a step is the start of the next one: three solves for the other stages of RK4
+    const std::string model = "y = 1 + integral(dydt, t, 0, 1, 0.25)\ndydt = -y\n";
+    IntegralSolveResult r = march(model, IntegratorOptions::RK4);
+    REQUIRE(r.success);
+    CHECK(r.rhsEvaluations == 4 * 3);
+    CHECK(r.rowEvaluations == 5);
+    CHECK(r.jacobianEvaluations == 0);
+
+    // RK45: the last stage of an accepted step is its row and the start of the next step: six solves (at most: the
+    // last two stages of a very short step can be one point). After a rejection, the point solved last is another
+    // one, and the start is solved again
+    r = march("y = 1 + integral(dydt, t, 0, 1)\ndydt = -IF(t, 0.5, 1, 1, 50)*y\n", IntegratorOptions::RK45);
+    REQUIRE(r.success);
+    REQUIRE(r.rejectedSteps > 0);
+    CHECK(r.rhsEvaluations <= 6 * (r.totalSteps + r.rejectedSteps) + r.rejectedSteps);
+    CHECK(r.rhsEvaluations > 6 * (r.totalSteps + r.rejectedSteps));
+    CHECK(r.rowEvaluations <= 2);   // the first point, and the last where t + h is the upper limit to rounding only
+    CHECK_THAT(r.algebraicResult.variables.at("y"), WithinAbs(std::exp(-25.5), 1e-6));
+
+    for (auto method : {IntegratorOptions::BDF, IntegratorOptions::EulerImplicit}) {
+        INFO(methodToString(method));
+        r = march(model, method);
+        REQUIRE(r.success);
+        CHECK(r.jacobianEvaluations > 0);
+        CHECK(r.jacobianEvaluations < r.rhsEvaluations);
+    }
+
+    // A solve that fails is counted: the two stages at t = 0.5, one point as f does not depend on y, then t = 1
+    r = march("FUNCTION f(t)\n  IF (t > 0.9) THEN CALL ERROR('no value')\n  f := 1\nEND\n"
+              "y = integral(dydt, t, 0, 1, 1)\ndydt = f(t)\n", IntegratorOptions::RK4);
+    CHECK_FALSE(r.success);
+    CHECK(r.rhsEvaluations == 2);
+    CHECK(r.rowEvaluations == 1);
+}
+
+TEST_CASE("Integral march with BDF: a row that cannot be solved is an error, with its time", "[integral][bdf]") {
+    // f raises an error at t = 0.5 only, which no step of BDF reaches: the row there, at the interpolated state, does
+    const std::string routine =
+        "FUNCTION f(t)\n"
+        "  f := t\n"
+        "  IF (t = 0.5) THEN CALL ERROR('no value at t = XXXF1', t)\n"
+        "END\n";
+    auto m = buildModel(routine +
+        "y = 1 + integral(dydt, t, 0, 1)\n"
+        "dydt = -y\n"
+        "z = f(t)\n"
+        "$IntegralTable t:0.25 y z\n");
+    IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+    IntegratorOptions opt;
+    opt.method = IntegratorOptions::BDF;
+    const IntegralSolveResult r = solver.solve(opt);
+    CHECK_FALSE(r.success);
+    CHECK_THAT(r.errorMessage, ContainsSubstring("at t=0.5"));
+    CHECK_THAT(r.errorMessage, ContainsSubstring("no value at t = 0.5"));
+    REQUIRE(r.table.numRows() == 2);   // t = 0 and 0.25: the row at 0.5 would hold the z of another time
+    CHECK_THAT(r.table.column("z").back(), WithinRel(0.25, 1e-12));
+}
+
 TEST_CASE("Integral march with BDF: an exhausted budget is an error, not a truncated success", "[integral][bdf]") {
     auto m = buildModel("y = 1 + integral(dydt, t, 0, 10)\ndydt = -50*y\n");
     IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
@@ -337,5 +402,136 @@ TEST_CASE("Integral march with BDF and RK45: a state that starts at 0 on a jump 
         REQUIRE(r.success);
         CHECK_THAT(r.algebraicResult.variables.at("y"), WithinRel(1.002e6 * 50000.0, 1e-5));
         CHECK(r.totalSteps + r.rejectedSteps < 300);
+    }
+}
+
+TEST_CASE("Integral march with RK45 and BDF: the minimum step is tried before giving up", "[integral][bdf]") {
+    const auto march = [](const std::string& model, IntegratorOptions::Method method, double minStep, double absTol) {
+        auto m = buildModel(model);
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        IntegratorOptions opt;
+        opt.method = method;
+        opt.minStep = minStep;
+        opt.absTol = absTol;
+        return solver.solve(opt);
+    };
+    // The first trial step, 0.2, is rejected; the steps at the minimum are accepted
+    const std::string decays = "y = 1 + integral(dydt, t, 0, 1, 0.2)\ndydt = -2.5*y\n";
+    const IntegralSolveResult rk = march(decays, IntegratorOptions::RK45, 0.1, 1e-9);
+    INFO(rk.errorMessage);
+    REQUIRE(rk.success);
+    CHECK(rk.totalSteps == 10);
+    CHECK(rk.rejectedSteps >= 1);
+    CHECK_THAT(rk.algebraicResult.variables.at("y"), WithinAbs(0.08208508, 1e-8));
+
+    // BDF shortens its step below 0.01 where the input switches on: 0.01 passes
+    const std::string switched = "y = 1 + integral(dydt, t, 0, 1)\ndydt = IF(t, 0.5, 0, 100, 100)\n";
+    const IntegralSolveResult bdf = march(switched, IntegratorOptions::BDF, 0.01, 0.3);
+    INFO(bdf.errorMessage);
+    REQUIRE(bdf.success);
+    CHECK_THAT(bdf.algebraicResult.variables.at("y"), WithinAbs(51.0, 0.5));
+
+    // A step rejected at the minimum itself ends the march, with the reason
+    for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+        INFO(methodToString(method));
+        const IntegralSolveResult r = march(decays, method, 0.15, 1e-9);
+        CHECK_FALSE(r.success);
+        CHECK(r.rejectedSteps <= 2);
+        CHECK_THAT(r.errorMessage, ContainsSubstring("Step size dropped below minimum (0.15) at t="));
+        CHECK_THAT(r.errorMessage, ContainsSubstring("times the tolerance"));
+    }
+
+    // The last step, at the minimum, is longer than it by the rounding of 1 - 0.9: rejected, it is not tried again
+    const std::string late = "y = 1 + integral(dydt, t, 0, 1)\ndydt = IF(t, 0.95, 0, 1000, 1000)\n";
+    const IntegralSolveResult last = march(late, IntegratorOptions::RK45, 0.1, 1e-9);
+    CHECK_FALSE(last.success);
+    CHECK(last.rejectedSteps < 10);
+    CHECK_THAT(last.errorMessage, ContainsSubstring("Step size dropped below minimum (0.1) at t=0.9:"));
+}
+
+TEST_CASE("Integral march: an error gives the time as the table does, in seconds over a year too", "[integral]") {
+    const auto message = [](const std::string& model, IntegratorOptions::Method method) {
+        auto m = buildModel(model);
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        IntegratorOptions opt;
+        opt.method = method;
+        const IntegralSolveResult r = solver.solve(opt);
+        CHECK_FALSE(r.success);
+        return r.errorMessage;
+    };
+    CHECK_THAT(message("y = 1 + integral(rate, t, 0, 31536000, 123456)\nrate = 1E-7*sqrt(12345678 - t)\n", IntegratorOptions::EulerExplicit),
+               ContainsSubstring("at t=12469056:"));
+    // dydt jumps from 1 to -1 at y = 0.5: the implicit step has no solution
+    CHECK_THAT(message("y = 0 + integral(dydt, t, 12345678, 12345688, 1)\ndydt = IF(y, 0.5, 1, 1, -1)\n", IntegratorOptions::EulerImplicit),
+               ContainsSubstring("from t = 12345678 to 12345679 "));
+}
+
+TEST_CASE("Integral march: a step below the resolution of the integration variable is an error", "[integral]") {
+    // The doubles around 1E12 are 1.2E-4 apart: t + 1E-5 is t
+    auto m = buildModel("y = 1 + integral(dydt, t, 1E12, 1E12 + 1, 1E-5)\ndydt = -y\n");
+    IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+    const IntegralSolveResult r = solver.solve(IntegratorOptions{});
+    CHECK_FALSE(r.success);
+    CHECK(r.totalSteps == 0);
+    CHECK_THAT(r.errorMessage, ContainsSubstring("below the resolution of t"));
+}
+
+TEST_CASE("Integral march with RK45 and BDF: a trial point without a solution shortens the step",
+          "[integral][bdf]") {
+    IntegratorOptions opt;
+    SECTION("no solution at a trial point: the next one starts from the last solution, not from the failed iterate") {
+        // y = 1 - (1 - t)^2 and w = 1 - t. The first step of RK45 tries y > 1, where w^2 = 1 - y has no root; from
+        // the iterate that is left there, the root found next was w < 0
+        auto m = buildModel("y = 0 + integral(dydt, t, 0, 0.99, 0.9)\ndydt = 2*w\nw^2 = 1 - y\n");
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        opt.method = IntegratorOptions::RK45;
+        const IntegralSolveResult r = solver.solve(opt);
+        INFO(r.errorMessage);
+        REQUIRE(r.success);
+        CHECK(r.rejectedSteps > 0);
+        CHECK_THAT(r.algebraicResult.variables.at("w"), WithinAbs(0.01, 1e-4));
+    }
+    const auto march = [&](const std::string& model) {
+        auto m = buildModel(model);
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        return solver.solve(opt);
+    };
+    SECTION("a CALL ERROR that guards against values the trajectory never takes, only the trial points") {
+        for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+            opt.method = method;
+            const IntegralSolveResult r = march(
+                "FUNCTION flow(c)\n  IF (c < 0) THEN CALL ERROR('negative concentration')\n  flow := c\nEND\n"
+                "c = 1 + integral(rate, t, 0, 1)\nrate = -50*flow(c)\n");
+            INFO(methodToString(method) << ": " << r.errorMessage);
+            REQUIRE(r.success);
+            CHECK(r.rejectedSteps > 0);
+            CHECK_THAT(r.algebraicResult.variables.at("c"), WithinAbs(0.0, 1e-8));
+        }
+    }
+    SECTION("a CALL ERROR that the trajectory meets, at y = 1.5, ends the march there") {
+        for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+            opt.method = method;
+            const IntegralSolveResult r = march(
+                "FUNCTION f(y)\n  IF (y > 1.5) THEN CALL ERROR('y is too large')\n  f := 1\nEND\n"
+                "y = 1 + integral(dydt, t, 0, 1)\ndydt = f(y)\n");
+            INFO(methodToString(method));
+            CHECK_FALSE(r.success);
+            CHECK(r.rejectedSteps < 100);
+            CHECK_THAT(r.errorMessage, ContainsSubstring("at t=0.5:"));
+            CHECK_THAT(r.errorMessage, ContainsSubstring("CALL ERROR: y is too large"));
+            CHECK_THAT(r.errorMessage, !ContainsSubstring("RK4 steps across"));   // the advice for a switch
+        }
+    }
+    SECTION("a function that does not exist ends the march at once: no other point has a value") {
+        for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+            opt.method = method;
+            const IntegralSolveResult r = march(
+                "FUNCTION f(y)\n  f := 1\n  IF (y > 1.5) THEN f := nosuch(y)\nEND\n"
+                "y = 1 + integral(dydt, t, 0, 1)\ndydt = f(y)\n");
+            INFO(methodToString(method));
+            CHECK_FALSE(r.success);
+            CHECK(r.rejectedSteps == 0);
+            CHECK_THAT(r.errorMessage, ContainsSubstring("nosuch"));
+        }
     }
 }

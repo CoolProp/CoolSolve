@@ -1,10 +1,12 @@
 #include "coolsolve/runner.h"
+#include "coolsolve/physical_bounds.h"
 #include "coolsolve/latex_report.h"
 #include "coolsolve/variable_inference.h"
 #include "coolsolve/evaluator.h" // For getProfilingStatsString
 #include "coolsolve/lookup_table.h"
 #include "coolsolve/solver_common.h"   // residualWeight: the weights of the convergence test
 #include "coolsolve/integral/integral_problem.h"  // hasIntegral
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -67,6 +69,8 @@ CoolSolveRunner::CoolSolveRunner(const std::string& inputFile)
 
 bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
     solverOptions_ = options;
+    for (const std::string& warning : options.confWarnings)
+        diagnostics_.push(DiagnosticSeverity::Warning, "O001", warning, "options");
     resetCoolPropUnitHints();
 
     auto pipeline_start = std::chrono::high_resolution_clock::now();
@@ -161,17 +165,18 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
         addIncludedLookupTables(lookupTableStore_, parseResult_, &diagnostics_);
 
         t1 = std::chrono::high_resolution_clock::now();
+        SolverOptions solveOptions = options;
+        solveOptions.startClock();   // timeoutSeconds: the budget of the whole solve, from here
 
         if (integralModel_) {
             // ----- Dynamic (INTEGRAL) path -----
-            IntegralSolver isolver(parseResult_.program, *ir_, analysisResult_, options,
+            IntegralSolver isolver(parseResult_.program, *ir_, analysisResult_, solveOptions,
                                    &lookupTableStore_);
-            integralResult_ = isolver.solve(makeIntegratorOptions(options));
+            integralResult_ = isolver.solve(makeIntegratorOptions(solveOptions));
             // Map the integral result onto solveResult_ so the existing
             // debug/JSON/.sol downstream code keeps working unchanged.
             solveResult_.success = integralResult_.success;
-            solveResult_.status = integralResult_.success ? SolverStatus::Success
-                                                          : SolverStatus::EvaluationError;
+            solveResult_.status = integralResult_.success ? SolverStatus::Success : integralResult_.status;
             solveResult_.errorMessage = integralResult_.errorMessage;
             solveResult_.detailedError = integralResult_.errorMessage;
             solveResult_.variables = integralResult_.algebraicResult.variables;
@@ -182,12 +187,18 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
             // ----- Algebraic path (unchanged) -----
             Solver solver(*ir_, analysisResult_, options.coolpropConfig);
             solver.setLookupTableStore(&lookupTableStore_);
-            solveResult_ = solver.solve(options, enableTracing);
+            solveResult_ = solver.solve(solveOptions, enableTracing);
         }
+        if (solveResult_.success)
+            checkResult_ = verifySolution(*ir_, solveResult_, options.coolpropConfig, &lookupTableStore_, integralModel_);
 
         t2 = std::chrono::high_resolution_clock::now();
         timing_.solve_time_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
-    } catch (...) {
+        if (enableTracing) profilingStats_ = getProfilingStatsString();
+    } catch (const std::exception& e) {
+        solveResult_.success = false;
+        solveResult_.status = SolverStatus::EvaluationError;
+        solveResult_.errorMessage = solveResult_.detailedError = e.what();
         return false;
     }
 
@@ -203,6 +214,45 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
     }
     
     return solveResult_.success;
+}
+
+SolutionCheckResult verifySolution(const IR& ir, SolveResult& result, const CoolPropConfig& config,
+                                   const LookupTableStore* tables, bool dynamic) {
+    SolutionCheckResult check = checkSolution(ir, result.variables, result.stringVariables, config, 1e-3, tables);
+    if (check.allSatisfied) {
+        if (dynamic) return check;
+        // A root of every equation can still be no solution of the problem
+        const PhysicalBounds bounds(ir);
+        for (const auto& [name, value] : result.variables)
+            if (const std::string what = bounds.violation(name, value); !what.empty())
+                result.diagnostics.push(DiagnosticSeverity::Warning, "W003",
+                    what + " — every equation is met, but the root is not physical: change the guess values, or use Try Harder", "solver");
+        return check;
+    }
+    result.diagnostics.merge(check.diagnostics);
+    result.success = false;
+    if (!check.fatalError.empty()) {   // a CALL ERROR of the model at its solution
+        result.status = SolverStatus::EvaluationError;
+        result.errorMessage = check.fatalError;
+    } else {
+        // The cause: a property call that fails at the solution, else the equation that is the farthest from being met
+        result.status = SolverStatus::CheckFailed;
+        std::ostringstream message;
+        message << "Solution verification failed: ";
+        const auto& items = check.diagnostics.items();
+        const auto error = std::find_if(items.begin(), items.end(), [](const Diagnostic& d) { return d.severity == DiagnosticSeverity::Error; });
+        if (error != items.end()) {
+            message << error->message;
+        } else {
+            message << check.violatedCount << " of " << check.totalEquations << " equations not met by the values found";
+            const auto worst = std::max_element(check.checks.begin(), check.checks.end(),
+                [](const EquationCheckResult& l, const EquationCheckResult& r) { return !l.satisfied < !r.satisfied || (l.satisfied == r.satisfied && l.relativeError < r.relativeError); });
+            if (worst != check.checks.end()) message << ": " << worst->originalText << " (left " << worst->lhsValue << ", right " << worst->rhsValue << ")";
+        }
+        result.errorMessage = message.str();
+    }
+    result.detailedError = result.errorMessage;
+    return check;
 }
 
 int CoolSolveRunner::loadInitials(const std::string& initialsPath) {
@@ -389,24 +439,6 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
     stats << "| System square | " << (ir_->isSquare() ? "Yes" : "No") << " |\n";
     stats << "| Total blocks | " << analysisResult_.totalBlocks << " |\n";
     stats << "| Largest block | " << analysisResult_.largestBlockSize << " |\n";
-    // Symbolic reduction stats
-    {
-        int blocksReduced = 0, varsEliminated = 0, maxReduced = 0;
-        for (const auto& br : solveResult_.blockResults) {
-            if (br.symbolicReductionApplied) {
-                ++blocksReduced;
-                varsEliminated += (br.originalSize - br.reducedSize);
-                maxReduced = std::max(maxReduced, br.reducedSize);
-            } else {
-                maxReduced = std::max(maxReduced, br.originalSize);
-            }
-        }
-        if (blocksReduced > 0) {
-            stats << "| Blocks reduced (symbolic) | " << blocksReduced << " |\n";
-            stats << "| Variables eliminated | " << varsEliminated << " |\n";
-            stats << "| Largest block after reduction | " << maxReduced << " |\n";
-        }
-    }
     stats << "| Explicit equations | " << analysisResult_.explicitEquationCount << " |\n";
     if (!solveResult_.blockTraces.empty()) {
         int explicitSolveCount = 0;
@@ -475,6 +507,17 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
             if (inc.routines.empty()) stats << "none";
             stats << " |\n";
         }
+    }
+
+    // The attempts of Try Harder on the blocks that Solve did not solve
+    for (const auto& br : solveResult_.blockResults) {
+        if (br.ladder.empty()) continue;
+        stats << "\n## Try Harder: block " << br.id << " (" << br.size << " variables)\n\n";
+        stats << "| Attempt | Result | Time (ms) | Note |\n";
+        stats << "|---------|--------|-----------|------|\n";
+        for (const LadderStep& step : br.ladder)
+            stats << "| " << markdownTableCell(step.label) << " | " << statusToString(step.status) << " | " << std::llround(step.milliseconds)
+                  << " | " << markdownTableCell(step.note.substr(0, step.note.find('\n'))) << " |\n";
     }
 
     // Block summary
@@ -673,11 +716,10 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
     prof << "| Variable Inference | " << timing_.infer_time_ms << " |\n";
     prof << "| Structural Analysis | " << timing_.analysis_time_ms << " |\n";
     prof << "| Solver | " << timing_.solve_time_ms << " |\n";
-    double end_to_end_ms = timing_.total_time_ms + timing_.coolprop_warmup_time_ms;
-    prof << "| **Total** | **" << end_to_end_ms << "** |\n";
+    prof << "| **Total** | **" << timing_.total_time_ms << "** |\n";
     
     prof << "\n## CoolProp Statistics\n\n";
-    prof << "```\n" << coolsolve::getProfilingStatsString() << "\n```\n";
+    prof << "```\n" << profilingStats_ << "\n```\n";
     writeFile(debugDir / "profiling.md", prof.str());
 
     // 13. Solver Trace
@@ -772,15 +814,8 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
         diag << "\n## Non-finite entries, zero rows and zero columns\n\n";
         {
             const auto& J = tr.singularJacobianJ;
-            // With symbolic reduction the Jacobian is that of the reduced block:
-            // its rows and columns are then not the block's, so give no names.
-            const bool namesMatch = J.size() == block.equationIds.size() &&
-                                    (J.empty() || J[0].size() == block.variables.size());
-            if (!namesMatch)
-                diag << "The Jacobian belongs to a reduced block (" << J.size() << " rows, block of "
-                     << block.equationIds.size() << " equations): rows and columns are given by index only.\n\n";
             auto eqText = [&](size_t r) -> std::string {
-                if (namesMatch && r < block.equationIds.size()) {
+                if (r < block.equationIds.size()) {
                     const int eqId = block.equationIds[r];
                     if (eqId >= 0 && eqId < static_cast<int>(ir_->getEquations().size()))
                         return ir_->getEquations()[eqId].originalText;
@@ -788,7 +823,7 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
                 return "?";
             };
             auto varName = [&](size_t c) -> std::string {
-                return namesMatch && c < block.variables.size() ? block.variables[c] : std::string("?");
+                return c < block.variables.size() ? block.variables[c] : std::string("?");
             };
             bool any = false;
             for (size_t r = 0; r < J.size(); ++r) {
@@ -875,8 +910,9 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
             md << " (" << integralResult_.errorMessage << ")";
         md << "\n- Accepted steps: " << integralResult_.totalSteps << "\n";
         md << "- Rejected steps: " << integralResult_.rejectedSteps << "\n";
-        md << "- Evaluations of the right-hand side by the integrator (Jacobians and rejected steps included): "
-           << integralResult_.rhsEvaluations << "\n";
+        md << "- Algebraic solves: " << integralResult_.rhsEvaluations << " for the integrator (rejected steps included, "
+           << integralResult_.jacobianEvaluations << " of them for Jacobians), " << integralResult_.rowEvaluations
+           << " for the rows of the table; a point that both need is solved once\n";
         if (!integralResult_.acceptedStepSizes.empty()) {
             double mn = integralResult_.acceptedStepSizes.front();
             double mx = mn, sum = 0.0;

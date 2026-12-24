@@ -28,9 +28,9 @@ struct StructuralAnalysisResult;  // forward
  * Two kinds:
  *  - a **user state**, declared by an equation of the plain additive form
  *        y = y0 + INTEGRAL(dydt, t, t0, tf)
- *    Here `name`="y", `baseExpr` is the non-integral part (y0) used to recover
- *    the initial state at t0, and the equation itself is removed from the
- *    algebraic subsystem (the integrator owns `y`);
+ *    Here `name`="y", `baseExpr` is the non-integral part (y0), the initial state
+ *    at t0, and the equation itself is replaced in the algebraic subsystem by
+ *    `baseVar = baseExpr` (the integrator owns `y`);
  *  - an **auxiliary state** (`auxiliary == true`) for an INTEGRAL call that is
  *    part of a larger expression (`y = m*INTEGRAL(...)`, `-INTEGRAL(...)`, two calls
  *    in one equation...). `name` is an internal variable that replaces the call
@@ -46,7 +46,7 @@ struct StateVariable {
     ExprPtr baseExpr;            ///< Non-integral RHS part (evaluates to y(t0) at t=t0); 0 when auxiliary.
     int equationId = -1;         ///< Equation containing the INTEGRAL call.
     bool auxiliary = false;      ///< Internal state of an INTEGRAL embedded in a larger expression.
-    std::vector<std::string> baseVariables;   ///< Variables of `baseExpr` (user states only).
+    std::string baseVar;         ///< Internal variable defined by `baseVar = baseExpr` (user states only).
     std::string tableName;       ///< Variable shown for this call in the default table (LHS), "" if none.
 };
 
@@ -102,8 +102,8 @@ struct IntegralProblem {
     std::vector<std::pair<std::string, ExprPtr>> integrandEquations;
     std::vector<std::string> warnings;          ///< User-visible warnings (reported by the solver).
     /// Internal variables created by the extraction (auxiliary states `__integral_<k>`, integrand
-    /// definitions `__integrand_<k>`); they are never shown in user outputs. Names cannot clash
-    /// with the model's variables (a numeric suffix is added when needed).
+    /// definitions `__integrand_<k>`, initial values `__int_base_<k>`); they are never shown in user
+    /// outputs. Names cannot clash with the model's variables (a suffix is added when needed).
     std::vector<std::string> internalNames;
     bool isInternal(const std::string& name) const;
 

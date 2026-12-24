@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "run_model.h"
 #include "coolsolve/parser.h"
 #include "coolsolve/structural_analysis.h"
 #include "coolsolve/evaluator.h"
@@ -803,4 +804,21 @@ TEST_CASE("Parse failure includes line-level error details", "[solver][integrati
     REQUIRE(solveResult.detailedError.find("Parse failed") != std::string::npos);
 
     fs::remove_all(tmpDir);
+}
+
+TEST_CASE("An output of a CALL fixed by another equation stays out of the block of the CALL", "[solver][blocks]") {
+    const char* procedures = "PROCEDURE f(k : r)\n  r = k^2 - 4\nEND\nPROCEDURE g(a, b : s, p)\n  s = a + b\n  p = a*b\nEND\n";
+    const auto one = runText(std::string(procedures) + "CALL f(k : r)\nr = 0\n");
+    REQUIRE(one.success);
+    CHECK_THAT(one["k"], WithinRel(2.0, 1e-9));
+    CHECK(one.result().blockResults.size() == 2);   // r, then k: once a block of two
+    // the free output p is still the second of the CALL
+    const auto two = runText(std::string(procedures) + "CALL g(a, 2 : s, p)\ns = 5\nz = p + s\n");
+    REQUIRE(two.success);
+    CHECK_THAT(two["a"], WithinRel(3.0, 1e-9));
+    CHECK_THAT(two["z"], WithinRel(11.0, 1e-9));
+    for (const auto& block : two.result().blockResults) CHECK(block.size <= 2);
+    const auto both = runText(std::string(procedures) + "CALL g(a, b : s, p)\ns = 5\np = 6\n", [](SolverOptions&) {}, "a = 3.5\nb = 1\n");
+    REQUIRE(both.success);
+    CHECK_THAT(both["a"], WithinRel(3.0, 1e-9));
 }

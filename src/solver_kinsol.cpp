@@ -195,17 +195,12 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
     const int n = y.size();
     Eigen::VectorXd F(n), dy(n);
     Eigen::MatrixXd J(n, n), J_unscaled(n, n);
-    double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
     auto startTime = std::chrono::high_resolution_clock::now();
 
     for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "KINSOL: timed out";
-            return SolverStatus::EvaluationError;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "KINSOL: cancelled";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("KINSOL", *stop);
+            return *stop;
         }
 
         Eigen::VectorXd xu = y.cwiseProduct(scale);
@@ -220,8 +215,6 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
         const double rhoNorm = weightedResidualNorm(F, problem.residualScale);
-        const double distance = convergenceDistance(F, problem.residualScale, options.tolerance);
-        if (iter == 0) initialDistance = distance;
 
         if (options.verbose) {
             std::cout << "KINSOL(LS) iter " << iter << ": ||F||_inf = " << residualNorm << std::endl;
@@ -238,15 +231,7 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
             trace->iterations.push_back(ti);
         }
 
-        // Convergence: absolute.
         if (rhoNorm < options.tolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success;
-                         trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            return SolverStatus::Success;
-        }
-        // Convergence: relative.
-        if (initialDistance > 0 &&
-            distance / initialDistance < options.relativeTolerance) {
             if (trace) { trace->finalStatus = SolverStatus::Success;
                          trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
             return SolverStatus::Success;
@@ -281,7 +266,11 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
 
         if (lambda == 0.0) {
             // Line search could not find sufficient decrease.
-            if (relaxedResidualNorm(F, problem.residualScale, options.tolerance) < options.lsRelaxedTolerance) {
+            auto residuals = [&](const Eigen::VectorXd& yt, Eigen::VectorXd& Ft) {
+                Eigen::MatrixXd none;
+                problem.evaluate(yt.cwiseProduct(scale), Ft, none, false);
+            };
+            if (isAtNoiseFloor(residuals, y, F, J, problem.residualScale, options.tolerance)) {
                 if (trace) { trace->finalStatus = SolverStatus::Success;
                              trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
                 return SolverStatus::Success;
@@ -303,12 +292,6 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
         if (trace && !trace->iterations.empty()) {
             trace->iterations.back().stepNorm = stepNorm;
             trace->iterations.back().lambda = lambda;
-        }
-
-        if (stepNorm < options.stepTolerance && rhoNorm < options.tolerance * 100) {
-            if (trace) { trace->finalStatus = SolverStatus::Success;
-                         trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            return SolverStatus::Success;
         }
     }
 
@@ -335,18 +318,13 @@ SolverStatus KINSOLSolver::solvePicard(Problem& problem, Eigen::VectorXd& y,
     const int n = y.size();
     const double omega = options.kinsolPicardOmega;
     Eigen::VectorXd F(n);
-    double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
     auto startTime = std::chrono::high_resolution_clock::now();
     ensureResidualScale(problem, y.cwiseProduct(scale));   // its iterations evaluate no Jacobian
 
     for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "KINSOL(Picard): timed out";
-            return SolverStatus::EvaluationError;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "KINSOL(Picard): cancelled";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("KINSOL(Picard)", *stop);
+            return *stop;
         }
 
         Eigen::VectorXd xu = y.cwiseProduct(scale);
@@ -361,8 +339,6 @@ SolverStatus KINSOLSolver::solvePicard(Problem& problem, Eigen::VectorXd& y,
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
         const double rhoNorm = weightedResidualNorm(F, problem.residualScale);
-        const double distance = convergenceDistance(F, problem.residualScale, options.tolerance);
-        if (iter == 0) initialDistance = distance;
 
         if (options.verbose) {
             std::cout << "KINSOL(Picard) iter " << iter << ": ||F||_inf = " << residualNorm << std::endl;
@@ -390,12 +366,6 @@ SolverStatus KINSOLSolver::solvePicard(Problem& problem, Eigen::VectorXd& y,
                          trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
             return SolverStatus::Success;
         }
-        if (initialDistance > 0 &&
-            distance / initialDistance < options.relativeTolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success;
-                         trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            return SolverStatus::Success;
-        }
 
         // Fixed-point (Richardson) update: y_{k+1} = y_k − ω·F(y_k).
         Eigen::VectorXd step = -omega * F;
@@ -403,12 +373,6 @@ SolverStatus KINSOLSolver::solvePicard(Problem& problem, Eigen::VectorXd& y,
         y += step;
         if (trace && !trace->iterations.empty()) {
             trace->iterations.back().stepNorm = stepNorm;
-        }
-
-        if (stepNorm < options.stepTolerance && rhoNorm < options.tolerance * 100) {
-            if (trace) { trace->finalStatus = SolverStatus::Success;
-                         trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            return SolverStatus::Success;
         }
     }
 
@@ -472,26 +436,19 @@ SolverStatus KINSOLSolver::solveFixedPoint(Problem& problem, Eigen::VectorXd& y,
         if (detailedError) *detailedError = "KINSOL(FP): initial evaluation failed";
         return SolverStatus::EvaluationError;
     }
-    // convergenceDistance (solver_common.h) at the start: relativeTolerance
-    const double initialDistance = convergenceDistance(F0, problem.residualScale, options.tolerance);
     Ys.push_back(y);
     Gs.push_back(G0);
 
     for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "KINSOL(FP): timed out";
-            return SolverStatus::EvaluationError;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "KINSOL(FP): cancelled";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("KINSOL(FP)", *stop);
+            return *stop;
         }
 
         int k = static_cast<int>(Ys.size()) - 1;     // index of the current iterate
         const Eigen::VectorXd Fk = (Ys[k] - Gs[k]) / std::max(omega, 1e-300);
         double residualNorm = Fk.lpNorm<Eigen::Infinity>();
         const double rhoNorm = weightedResidualNorm(Fk, problem.residualScale);
-        const double distance = convergenceDistance(Fk, problem.residualScale, options.tolerance);
         // (||F|| = ||y − G(y)||/ω ; for ω=1 this is just ||Ys−Gs||.)
 
         if (options.verbose) {
@@ -518,13 +475,6 @@ SolverStatus KINSOLSolver::solveFixedPoint(Problem& problem, Eigen::VectorXd& y,
             return SolverStatus::Diverged;
         }
         if (rhoNorm < options.tolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success;
-                         trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            y = Ys[k];
-            return SolverStatus::Success;
-        }
-        if (initialDistance > 0 &&
-            distance / initialDistance < options.relativeTolerance) {
             if (trace) { trace->finalStatus = SolverStatus::Success;
                          trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
             y = Ys[k];

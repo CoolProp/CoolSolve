@@ -67,10 +67,10 @@ The integral solve works as follows:
 2. **Build a reduced IR** (integral equations removed + driver equations
    added) and re-analyse it. This makes the algebraic subsystem square.
 3. **Resolve the interval**: constant limits and step are folded at extraction;
-   symbolic ones are read from the model solved at the initial point (§2.5).
-4. **Compute the initial state** at `t = t0`: the integral term has
-   zero-width interval, so `y(t0)` falls out of the algebraic solve of the
-   remaining equations.
+   symbolic ones are read from the solution of the blocks that define them (§2.5).
+4. **Compute the initial state** at `t = t0`: first the blocks that depend neither on
+   `t` nor on a state, the initial values of the states included (§2.4), then the
+   others at these values. Nothing is solved at a guess of the states.
 5. **March in time**: at each step, fix `(t, y)` as externals, call the
    algebraic `Solver` on the blocks of the reduced system that depend on `t` or
    on a state to evaluate `f` (§3.3), then advance `y` using the chosen
@@ -86,7 +86,8 @@ The integral solve works as follows:
    the states at a row between two steps come from the method's own interpolant
    (`Integrator::denseOutput`) and the model is solved there: every column of the
    row is that of the model at that time, an input that switches inside the step
-   included.
+   included. A row where the model cannot be solved ends the march with an error that
+   gives its time: the variables would be those of another time.
 
 The key invariant: **the algebraic `Solver` is reused unmodified at each time step**.
 The integral layer only decides *when* to call it, *what* to fix as
@@ -124,6 +125,9 @@ Two non-obvious obstacles had to be overcome to reuse the algebraic
 | **BDF** | Variable-order (1–5) NDF, `y_{n+1}` from the backward differences | 2 or 3 iterations (a Jacobian, n + 1 evaluations, when renewed) | Adaptive step and order; for stiff models |
 | **Richardson** | Combine one `h` step + two `h/2` steps | triples | Reduces truncation error; fixed-step only |
 
+These are the solves of the method; a row at the start or at the end of a step adds none
+(§3.3).
+
 The general Richardson combination is `(2^p·I_{h/2} − I_h)/(2^p − 1)`
 where `p` is the base method's order (the EES formula `(4·I_{h/2} − I_h)/3`
 is the `p = 2` special case).
@@ -150,8 +154,9 @@ Newton matrix `I − c·J`. Each step:
 
 The first step is chosen from `f` at the initial point, within the step of the
 model (the 5th argument of `INTEGRAL`, else a tenth of the interval).
-`integral.md` gives the number of evaluations of the right-hand side, those of the
-Jacobians and of the rejected steps included.
+`integral.md` gives the number of algebraic solves, for the integrator (of which for its
+Jacobians) and for the rows, those of the rejected steps and those that failed included
+(§3.3).
 
 Its gain is the accuracy given up, measured on the greenhouse models of the library
 (10 and 15 states, 6 days; Release, one thread). The figure is the largest
@@ -199,7 +204,20 @@ enough for `integralAbsTol` to dominate the weight of that state (below 1e-9 s
 for the 50 000 s of `examples/ice_storage_tank`). The automatic minimum step is
 therefore the resolution of the integration variable (ten times the spacing of
 the floating-point numbers at `t`), not a fraction of the interval;
-`integralMinStep` sets another one.
+`integralMinStep` sets another one. A step is never shortened below the minimum: the
+minimum step itself is tried, and the march ends when it is rejected, with the cause
+(the local error in parts of the tolerance, or the solve that failed).
+
+**A trial point without a solution.** A trial point of RK45 or BDF can lie where the
+algebraic system has no solution, or where a value is not finite. The step is rejected
+and shortened (to a fifth by RK45, to a half by BDF), and the next solve starts again
+from the solution at the start of the step, not from the failed iterate, which may lead
+to another root. A `CALL ERROR` is such a point too: a guard such as `IF (c < 0) THEN CALL
+ERROR(...)` may be met by a trial point of a trajectory where `c` is never negative. One that
+the trajectory does meet ends the march there, once the step is at its minimum, with its
+message. An unknown function or fluid ends the march at once. With a fixed step, at the
+initial point and at a row, every failed solve is an error (`EulerImplicit` first tries its
+iteration with a new Jacobian).
 
 ### 2.4 Auxiliary states (an `INTEGRAL` inside a larger expression)
 
@@ -209,8 +227,15 @@ plus sign) **and** its `base` is constant along the trajectory: the base does no
 the integration variable, another state, or any variable that depends on them
 (checked on the reduced system's block structure: the dependents of the integration
 variable and of the states are the closure of those seeds through the blocks). The
-equation is then removed and `y` is driven by the integrator, exactly as above — this is
-the historical path, with unchanged cost and results.
+equation is then removed and `y` is driven by the integrator, exactly as above. Its
+initial value is an equation of its own (`__int_base_<k> = base`), solved with the model
+like any other: a base may call a lookup, a property or a function, and one that is not
+finite or uses a variable that no equation defines is an error. So it is when an equation
+given twice makes the number of equations that of the unknowns, a case that the structural
+analysis only notes: `IntegralSolver` refuses it when an initial value, an integrand or the
+variable of an `INTEGRAL` equation depends on the undefined variable, and names it (`No
+equation determines y0`). An undefined variable that the trajectory does not use keeps its
+guess, as in an algebraic model.
 
 Every other form — `y = m_dot*INTEGRAL(...)`, `-INTEGRAL(...)`, `INTEGRAL(...)/3.6E6`,
 two calls in one equation, a call on the left-hand side, a base that varies — is handled
@@ -221,18 +246,18 @@ stays in the algebraic subsystem as an ordinary equation (`y = m_dot*I_k`); the
 integrator owns `I_k` the way it owns a user state. An integrand that is not a plain
 variable gets an equation of its own (`__integrand_<k> = expr`), so it is evaluated by
 the algebraic solver like any other expression (arrays, property calls, user
-functions). Auxiliary states and these internal variables are removed from the final
+functions). Error messages name them as "the integrand of `y`" or "the initial value of
+`y`". Auxiliary states and these internal variables are removed from the final
 result: they are not in the `.sol`, the `-integral.csv`, the JSON or the GUI table; the
 default table shows the left-hand side `y` instead.
 
 ### 2.5 Symbolic limits and step
 
 When a limit or the step of an `INTEGRAL` call is not a constant, the solver builds a
-second reduced system for the initial point: the states are pinned at their initial
-values (auxiliary states at 0), the integration variable is defined by the equation
-`t = <lower limit>`, and each limit / step is defined by an equation of its own
+second reduced system, where each limit / step is defined by an equation of its own
 (`__int_lo_k = <expr>`, `__int_hi_k`, `__int_step_k`), so that the algebraic solver
-evaluates them like any other variable. One solve gives `t0`, `tf` and the step.
+evaluates them like any other variable. The blocks that depend neither on the integration
+variable nor on a state give `t0`, `tf` and the step; the others are not solved.
 Because the limits must be the same along the whole integration, their structural
 dependence on the integration variable or on a state is checked on this system (same
 closure as §2.4) and rejected with a clear message. All calls must resolve to the same
@@ -305,14 +330,22 @@ At time `t` with state `y`, the RHS `f(t, y)` is evaluated by:
 2. Call `Solver::solveBlocks()` on the blocks that depend on `t` or on a state
    (the closure of `t` and the states through the blocks, `dependentVariables`).
    The other blocks (parameters, constants of the model and everything computed
-   from them only) were solved by the complete solve at `t0` and keep their
-   values: they are not solved again at every stage. A block with no unknown — a
-   check equation, the equation left when a variable is defined twice — is marched
-   when one of its equations reads a dependent variable, and a check that fails
-   stops the march.
+   from them only) were solved once, before the initial point, and keep their
+   values: they are not solved again at every stage. Explicit variables that no
+   rate reads (an efficiency, a power for the table) are solved at the rows only.
+   One of them without a value at a row (0/0 at the start) leaves its cell empty,
+   with the warning I003; the last row, the solution of the model, needs every
+   value.
 3. Read the integrand variables (`dydt`, ...) from the state of the solver — those
    are `f`. No `SolveResult` is built for a stage: a table row reads its columns
    from the state too, and the result at `tf` is the state after the last row.
+
+The end of a step, its row and the start of the next step are one point: the point solved
+last is not solved again (an accepted step of RK45 costs six solves, a step of RK4 with
+its row four). `IntegralSolveResult` counts the solves made, those that failed included:
+`rhsEvaluations` for the integrator, of which `jacobianEvaluations` for its Jacobians, and
+`rowEvaluations` for the rows. A point needed by both is counted for the first to ask:
+with a row at every step, the first stage of RK4 is in `rowEvaluations`.
 
 Each block reads the variables it does not own from the state by reference, and each
 reference, operator and standard function is resolved once per block (a slot), not
@@ -390,7 +423,7 @@ After a successful integral solve, CoolSolve writes the trajectory to:
 | **Auto CSV** | `<modelname>-integral.csv` next to the `.eescode` file (first column = integration var, then `$IntegralTable` columns in order). Regenerated on each run. |
 | **`.sol` file** | Appended `# IntegralTable` block (backward compatible). |
 | **CLI JSON** | `"integralTable"` and `"integralCsv"` fields in the analysis/solution JSON. |
-| **Debug folder** | `integral.md` (problem summary, method, step count, step statistics, evaluations of the right-hand side, trajectory preview) + copy of the CSV. |
+| **Debug folder** | `integral.md` (problem summary, method, step count, step statistics, algebraic solves, trajectory preview) + copy of the CSV. |
 | **GUI** | **Integral** tab in the bottom panel: scrollable columnar table, optional Plotly line plot, CSV export button. |
 | **ZIP bundle** | The CSV is exported in the ZIP bundle and restored on upload (round-trip identical to the parametric study). |
 
@@ -415,10 +448,6 @@ empty column.
   or expressions of the model that do not depend on `t` or on a state (§2.5).
 - **Semi-explicit index-1 DAE only.** Higher-index systems are detected
   and reported; index reduction is not yet implemented.
-- **A state whose initial value is an inline lookup** (`y = LOOKUP('t', 1, 2) + INTEGRAL(...)`,
-  likewise an inline property call) is refused (*Initial value of a state: Unknown or
-  unsupported function*): write the value as a variable (`y0 = LOOKUP('t', 1, 2)`,
-  `y = y0 + INTEGRAL(...)`).
 - **2-arg table-based `INTEGRAL(integrand, var)`** is not supported — it
   requires an EES-style Parametric table that CoolSolve does not have.
 - **Stiff systems.** An explicit method may need many steps on a stiff
@@ -434,11 +463,6 @@ empty column.
 
 In order. Each item is independent, except item 4, which waits on item 2 before
 BDF can be the default.
-
-Before them: the correctness items of the march (non-finite and invented values,
-a failed output row published, the minimum adaptive step, the count of the
-actual work) are in [solver roadmap §12](solver_roadmap.md#12-dynamic-solver-items),
-with the false-success tests they share with the algebraic solver.
 
 **1. Interpolant for the rows of RK45 and of the fixed-step methods** (2–3 days).
 A row between two steps is the linear interpolation of the step rows, except with
@@ -466,7 +490,7 @@ Count first how many models switch on a state.
 `EulerImplicit` difference `f`: n + 1 algebraic solves per Jacobian, for n states.
 The blocks have analytic derivatives, so the Jacobian of `f` follows by the
 implicit function theorem. Measure first the share of the Jacobians in the
-evaluations `integral.md` reports.
+algebraic solves `integral.md` reports.
 
 **4. BDF when the model gives no step** (1–2 days, plus re-validation of the
 dynamic models). At the default tolerances BDF matches RK4 at the steps of the

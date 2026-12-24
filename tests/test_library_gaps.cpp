@@ -59,8 +59,8 @@ namespace fs = std::filesystem;
 /// Outcome of running a model through the whole pipeline, like the CLI does.
 struct ModelRun {
     bool parseOk = false;
-    bool solveOk = false;
-    bool verified = false;   ///< every equation re-evaluated with the solution (rel. 1e-3)
+    bool solveOk = false;    ///< the solver converged; the solution can still be refused by the check of the runner
+    bool verified = false;   ///< the check of the runner: every equation re-evaluated with the solution (rel. 1e-3)
     std::string message;     ///< first parse error, or the solver error
     std::vector<std::string> warnings;   ///< messages of all warning diagnostics of the run
     std::vector<std::string> checkErrors;   ///< errors of the solution check (C002: a CoolProp call failed in the solution)
@@ -108,7 +108,7 @@ ModelRun runModel(const std::string& code,
     SolverOptions options;
     options.tolerance = 1e-9;
     if (configure) configure(options);
-    run.solveOk = runner.run(options);
+    run.solveOk = runner.run(options) || runner.getSolveResult().status == SolverStatus::CheckFailed;
     run.parseOk = runner.isParseSuccess();
     for (const auto& d : runner.getDiagnostics().items())
         if (d.severity == DiagnosticSeverity::Warning) {
@@ -123,8 +123,7 @@ ModelRun runModel(const std::string& code,
         run.vars = res.variables;
         run.strings = res.stringVariables;
         for (const auto& br : res.blockResults) run.iterations += br.iterations;
-        const auto check = checkSolution(runner.getIR(), res.variables, res.stringVariables,
-                                         options.coolpropConfig, 1e-3, &runner.getLookupTableStore());
+        const auto& check = runner.getCheckResult();
         run.verified = check.allSatisfied;
         for (const auto& d : check.diagnostics.items())
             if (d.severity == DiagnosticSeverity::Error) run.checkErrors.push_back(d.message);
@@ -3514,7 +3513,7 @@ IntegralRun runIntegral(const std::string& code,
     SolverOptions options;
     options.tolerance = 1e-9;
     if (configure) configure(options);
-    run.solveOk = runner.run(options);
+    run.solveOk = runner.run(options) || runner.getSolveResult().status == SolverStatus::CheckFailed;
     run.parseOk = runner.isParseSuccess();
     for (const auto& d : runner.getDiagnostics().items())
         if (d.severity == DiagnosticSeverity::Warning) run.warnings.push_back(d.message);
@@ -4871,12 +4870,12 @@ TEST_CASE("CS-GAP-INTEGRAL-LOOKUP: negative tests", "[library-gaps][integral-loo
     auto column = runIntegral("y = integral(dydt, t, 0, 1, 0.5)\ndydt = interpolate('f', 't', 'nocol', t)\n", {}, tables);
     CHECK_FALSE(column.solveOk);
     CHECK(anyContains({column.message}, "column 'nocol' not found in table 'f'"));
-    // a lookup written inline in the initial value of a state is refused (it is not evaluated by the
-    // algebraic solver); the value written as a variable works
+    // CS-GAP-INTEGRAL-BASE-CALL: a call written inline in the initial value of a state (it was refused)
     const std::map<std::string, std::string> init = {{"c", "a,b\n5,7\n"}};
     auto inlineBase = runIntegral("y = lookup('c', 1, 1) + integral(dydt, t, 0, 2, 0.5)\ndydt = 3\n", {}, init);
-    CHECK_FALSE(inlineBase.solveOk);
-    CHECK(anyContains({inlineBase.message}, "Initial value of a state"));
+    REQUIRE(inlineBase.solveOk);
+    CHECK_THAT(inlineBase["y"], WithinAbs(11.0, 1e-9));
+    CHECK_FALSE(inlineBase.hasInternalVariable());
     auto viaVariable = runIntegral("y0 = lookup('c', 1, 1)\ny = y0 + integral(dydt, t, 0, 2, 0.5)\ndydt = 3\n", {}, init);
     REQUIRE(viaVariable.solveOk);
     CHECK_THAT(viaVariable["y"], WithinAbs(11.0, 1e-9));
@@ -6145,6 +6144,16 @@ TEST_CASE("CS-GAP-ACCENTED-IDENT: names stay case-insensitive with accented lett
     CHECK(m.count("Detarage") == 0);
 }
 
+TEST_CASE("A guess file does not change a built-in constant", "[library-gaps][initials-constant]") {
+    // `pi = 4` in the .initials file made the program compute with pi = 4
+    const std::string code = "d = 2\nA = pi*d^2/4\nW = g#*d\nx^2 = A\n";
+    auto run = runModel(code, {}, "pi = 4\ng# = 10 \"m/s^2\"\nx = 1.5\n");
+    REQUIRE(run.solveOk);
+    CHECK_THAT(run.vars.at("A"), WithinRel(3.14159265358979, 1e-12));
+    CHECK_THAT(run.vars.at("W"), WithinRel(19.6133, 1e-12));
+    CHECK_THAT(run.vars.at("x"), WithinRel(1.77245385090552, 1e-9));
+}
+
 TEST_CASE("CS-GAP-ACCENTED-IDENT: .initials, solution file and JSON in UTF-8", "[library-gaps][accented-ident]") {
     const fs::path dir = fs::temp_directory_path() / "coolsolve_test_accented_files";
     fs::remove_all(dir);
@@ -6379,7 +6388,7 @@ TEST_CASE("CS-GAP-NAME-SYMBOL: LaTeX of a whole report with every kind of name c
         "T_a_réf = 298\nx_réf = T_a_réf/2\nn°_90°elbow_reg = 2\nK_90°elbow = 0.5\nD_90°elbow = n°_90°elbow_reg*K_90°elbow\n"
         "Nu#_f = 6\ny = Nu#_f*2\n"
         "dU\\dtau = 3\nq = dU\\dtau*2\n"
-        "fluid%$ = 'R134a'\nh%q = enthalpy(fluid%$, T=300, x=0)\nÉnergie|2 = 3\nµ_x = 2\n"
+        "fluid%$ = 'R134a'\nh%q = enthalpy(fluid%$, T=20, x=0)\nÉnergie|2 = 3\nµ_x = 2\n"
         "X%[1] = 1\nX%[2] = X%[1]*2\n");
     std::string log;
     INFO(log);
@@ -24363,7 +24372,7 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: the weighted residual (relative in a block of t
     CHECK(weightedResidual(1e-23, 1e-23, 1.5e6) == 1e-23);
     CHECK_THAT(weightedResidual(1e-23, 1e-23, 0.5), WithinRel(1e-11, 1e-12));
     // the floor is not multiplied by the threshold: S = 5E7 (the CGAM balance, 64 eps S = 7.1E-7)
-    CHECK_FALSE(weightedResidual(0.5, 5e7, 5e7) < 1e-2);                      // lsRelaxedTolerance stays absolute
+    CHECK_FALSE(weightedResidual(0.5, 5e7, 5e7) < 1e-2);                      // a loose threshold stays absolute
     CHECK(weightedResidual(5e-7, 5e7, 5e7) < 1e-9);                           // within the rounding level: every test
     CHECK(weightedResidual(1e-6, 5e7, 5e7) == 1e-6);                          // beyond it: the residual itself
     // equivalence with |F| < max(thr * w, 64 eps S) for every threshold
@@ -24403,19 +24412,8 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: the weighted residual (relative in a block of t
     CHECK_THAT(weightedResidualNorm(F, S), WithinRel(2e-9, 1e-12));
     F[1] = -2.0;
     CHECK(weightedResidualNorm(F, S) == 2.0);
-    // the distance to convergence of the relativeTolerance test: |F| / max(tolerance * w, 64 eps S)
-    CHECK_THAT(convergenceDistance(F, Eigen::VectorXd(), 1e-9), WithinRel(2.0 / 1e-9, 1e-12));
-    CHECK_THAT(convergenceDistance(F, S, 1e-9), WithinRel(2.0 / 1e-9, 1e-12));   // Inf: the tolerance itself
-    Eigen::VectorXd F1(1), S1(1);
-    F1 << 2e20;                            // a*1E20 + b*1E20 = 5 at (1, 1): terms 4E20, the rounding level 5.7E6
-    S1 << 4e20;
-    CHECK_THAT(convergenceDistance(F1, S1, 1e-9), WithinRel(2e20 / (kRoundingUlps * eps * 4e20), 1e-12));
-    F1 << 1e4;                             // at (0, 1E-16): terms 2E4, met at 1E-9: still 1E13 tolerances away
-    S1 << 2e4;
-    CHECK_THAT(convergenceDistance(F1, S1, 1e-9), WithinRel(1e4 / 1e-9, 1e-12));
     F[1] = nan;
     CHECK(std::isnan(weightedResidualNorm(F, S)));
-    CHECK(std::isnan(convergenceDistance(F, S, 1e-9)));
 }
 
 TEST_CASE("CS-BUG-TINY-IMPLICIT: an infinite derivative at the guess is not a converged equation",
@@ -24463,11 +24461,10 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: an implicit block recovers a tiny value (regist
     }
 }
 
-TEST_CASE("CS-BUG-TINY-IMPLICIT: the relative tolerance is applied to the weighted residual",
+TEST_CASE("CS-BUG-TINY-IMPLICIT: a residual far below that of the start is no solution",
           "[library-gaps][tiny-implicit]") {
     // a*1E20 + b*1E20 = 5, a*1E20 - b*1E20 = 1 from (1, 1), written as the solvers get it. The first Newton step
-    // lands on (0, ~1E-16) where |F| = 1E4: |F|/|F0| = 5E-17 is below relativeTolerance (1E-9) although the values are
-    // wrong by 16 digits; |F|/w / (|F0|/w0) is not.
+    // lands on (0, ~1E-16) where |F| = 1E4: |F|/|F0| = 5E-17 is tiny although the values are wrong by 16 digits.
     NonLinearSolver::Problem problem;
     problem.size = 2;
     problem.evaluate = [&problem](const Eigen::VectorXd& x, Eigen::VectorXd& F, Eigen::MatrixXd& J, bool jacobian) {
@@ -24484,7 +24481,6 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: the relative tolerance is applied to the weight
     };
     SolverOptions options;
     options.tolerance = 1e-9;
-    options.relativeTolerance = 1e-9;
     for (SolverStrategy strategy : {SolverStrategy::Newton, SolverStrategy::TrustRegion, SolverStrategy::LevenbergMarquardt}) {
         INFO(strategyToString(strategy));
         auto solver = createSolver(strategy);
@@ -24609,29 +24605,26 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: an energy balance of terms ~5E7 converges at th
     CHECK(run.iterations <= 20);
 }
 
-TEST_CASE("GitHub #8: the relaxed acceptance weighs an unmet equation by its own terms", "[library-gaps][tiny-implicit]") {
-    const double tol = 1e-9;
+TEST_CASE("GitHub #8: an equation of tiny terms is weighed by its own terms", "[library-gaps][tiny-implicit]") {
     Eigen::VectorXd F(2), S(2);
     // the stall of the issue: 1e-5*(y + x^2 + 1) = 0 at its minimum (terms ~2.5E-5, residual 7.5E-6) beside y = x
-    // (terms ~2): absolute weight, 7.5E-6 < lsRelaxedTolerance; with its own terms, 0.3
+    // (terms ~2): 7.5E-6 with the weight of the block, 0.3 with its own terms
     F << 7.5e-6, 7.5e-11;
     S << 2.5e-5, 2.0;
     CHECK_THAT(weightedResidualNorm(F, S), WithinRel(7.5e-6, 1e-12));
-    CHECK_THAT(relaxedResidualNorm(F, S, tol), WithinRel(0.3, 1e-12));
-    // an equation of tiny terms met by the absolute test of its block (rounding noise of the block) keeps that weight
-    F << 3e-10, 2e-4;
-    S << 1e-13, 1e6;
-    CHECK(relaxedResidualNorm(F, S, tol) == weightedResidualNorm(F, S));
-    // terms of order 1 or more, and a block of tiny terms, as weightedResidualNorm
-    F << 5e-3, 1e-12;
-    S << 2.0, 1e-3;
-    CHECK(relaxedResidualNorm(F, S, tol) == weightedResidualNorm(F, S));
-    S << 0.5, 1e-3;
-    CHECK(relaxedResidualNorm(F, S, tol) == weightedResidualNorm(F, S));
-    // no scale: the plain norm; NaN stays NaN
-    CHECK(relaxedResidualNorm(F, Eigen::VectorXd(), tol) == 5e-3);
-    F[0] = std::numeric_limits<double>::quiet_NaN();
-    CHECK(std::isnan(relaxedResidualNorm(F, S, tol)));
+    CHECK_THAT(relativeEquationError(F, S, S), WithinRel(0.3, 1e-12));
+    // within the rounding level of its terms an equation is met; without a scale nothing is known
+    F << 1e-9, 0.0;
+    S << 1e6, 1.0;
+    CHECK(relativeEquationError(F, S, S) == 0.0);
+    CHECK(relativeEquationError(F, Eigen::VectorXd(), S) == 0.0);
+    // DT = 0 at DT = 2E-8: tiny terms, but no tiny coefficient; 1e-12*(...) = 0 has both
+    Eigen::MatrixXd J(2, 2);
+    J << 1.0, 0.0, 2e-12, 1e-12;
+    S << 2e-8, 1e-12;
+    const Eigen::VectorXd weight = equationWeights(S, J);
+    CHECK(weight[0] == 1.0);
+    CHECK(weight[1] == 2e-12);
 
     // the reproducer: no real root, so every pipeline fails (TrustRegion reported SUCCESS and the check passed)
     const std::string noRoot = "1e-5*(y + x^2 + 1) = 0\ny = x\n";
@@ -25151,15 +25144,14 @@ TEST_CASE("CS-BUG-NEWTON1D-BRACKET-COLLAPSE: Newton1D does not report a jump of 
         double x = -3.0;
         CHECK(Newton1DSolver::solve(eval, x, {}, options) != SolverStatus::Success);
     }
-    SECTION("a jump below lsRelaxedTolerance is still accepted, as in Phase 4") {
-        Newton1DSolver::Eval1D eval = [](double x) { return stepWithoutRoot(x, 0.0); };
-        auto small = [](double x) { return std::make_pair((x > 1.0 ? 1.0 : -1.0) * 1e-4, 0.0); };
-        Newton1DSolver::Eval1D evalSmall = small;
-        double x = 5.0;
-        CHECK(Newton1DSolver::solve(evalSmall, x, {}, options) == SolverStatus::Success);
-        CHECK_THAT(x, WithinAbs(1.0, 1e-9));
-        double y = 5.0;
-        CHECK(Newton1DSolver::solve(eval, y, {}, options) != SolverStatus::Success);   // |F| = 1 > 1E-2
+    SECTION("the size of a jump does not make it a root: only the rounding noise of the terms does") {
+        // +-1E-4 around x = 1 was accepted by lsRelaxedTolerance (1E-2): no x meets this equation
+        for (const double jump : {1.0, 1e-4}) {
+            INFO("jump " << jump);
+            Newton1DSolver::Eval1D eval = [jump](double x) { return std::make_pair((x > 1.0 ? 1.0 : -1.0) * jump, 0.0); };
+            double x = 5.0;
+            CHECK(Newton1DSolver::solve(eval, x, {}, options) != SolverStatus::Success);
+        }
     }
     SECTION("the bracket of Phase 1 is a jump, the root is elsewhere: Phase 2 finds it") {
         // F = 1E4 for x < 0 (the evaluator's penalty), x - 1000 beyond: from -5 the first sign change is the edge
@@ -25195,7 +25187,7 @@ TEST_CASE("CS-BUG-NEWTON1D-BRACKET-COLLAPSE: Newton1D still converges inside a b
         SolverTrace trace;
         REQUIRE(Newton1DSolver::solve(eval, x, {}, options, &trace) == SolverStatus::Success);
         CHECK_THAT(x, WithinAbs(7.0, 1e-8));
-        CHECK(evals <= 52);
+        CHECK(evals <= 54);   // the last two tell this root from a jump of F
         bool bisected = false;
         for (const auto& it : trace.iterations) bisected = bisected || it.iter >= 1000;
         CHECK(bisected);   // Phase 3 was used
@@ -25391,13 +25383,6 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: every solver of the N-D pipeline stops on 
         INFO(run.message);
         CHECK(run.message.find("CALL ERROR: x too small") != std::string::npos);
     }
-
-    SECTION("symbolic reduction") {
-        auto run = runModel(code, {}, initials, [](SolverOptions& o) { o.enableSymbolicReduction = true; });
-        CHECK_FALSE(run.solveOk);
-        INFO(run.message);
-        CHECK(run.message.find("CALL ERROR: x too small") != std::string::npos);
-    }
 }
 
 TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: a multi-start candidate that raises a CALL ERROR is dropped, the next is tried",
@@ -25418,7 +25403,7 @@ x*y = 0.09
         auto run = runModel(code, {}, "", [cores](SolverOptions& o) {
             o.solverPipeline = {SolverStrategy::Newton};
             o.multiStartMode = MultiStartMode::Always;
-            o.multiStartNumCores = cores;
+            o.threads = cores;
         });
         INFO(run.message);
         REQUIRE(run.solveOk);
@@ -25430,9 +25415,8 @@ x*y = 0.09
 
 TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: a multi-start whose candidates all raise a CALL ERROR fails and says so",
           "[library-gaps][call-error-iterate]") {
-    // the block 1/x + 1/y = 20, x y = 0.01 (solution 0.1), guarded at the start point of each candidate
-    // (0.1, 0.3, 3, 10): every candidate raises at its first evaluation; the first attempt from the guess (1, 1)
-    // never lands exactly on one (the windows are 1E-9 wide)
+    // no solution, and guarded at the start point of each candidate (0.1, 0.3, 3, 10): every candidate raises at its first
+    // evaluation; the first attempt from the guess (1, 1) never lands exactly on one (the windows are 1E-9 wide)
     const std::string code = R"(
 FUNCTION g(x)
   IF (ABS(x - 0.1) < 1e-9) THEN CALL ERROR('start point XXXF2', x)
@@ -25441,7 +25425,7 @@ FUNCTION g(x)
   IF (ABS(x - 10) < 1e-9) THEN CALL ERROR('start point XXXF2', x)
   g = x
 END
-1/g(x) + 1/y = 20
+g(x)^2 + y^2 = -1
 x*y = 0.01
 )";
     for (int cores : {1, 4}) {
@@ -25449,12 +25433,12 @@ x*y = 0.01
         auto run = runModel(code, {}, "", [cores](SolverOptions& o) {
             o.solverPipeline = {SolverStrategy::Newton};
             o.multiStartMode = MultiStartMode::Always;
-            o.multiStartNumCores = cores;
+            o.threads = cores;
         });
         CHECK_FALSE(run.solveOk);
         INFO(run.message);
         CHECK(run.message.find("Block 0 (size 2") != std::string::npos);
-        CHECK(run.message.find("multi-start candidate 1 (scale x0.1): CALL ERROR: start point 0.10") != std::string::npos);
+        CHECK(run.message.find("start: scale x0.1: CALL ERROR: start point 0.10") != std::string::npos);
     }
 }
 
@@ -25467,7 +25451,7 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: the CALL ERROR of the user's guess stops t
     CHECK_FALSE(run.solveOk);
     INFO(run.message);
     CHECK(run.message.find("CALL ERROR: x too small 1.00") != std::string::npos);
-    CHECK(run.message.find("multi-start candidate") == std::string::npos);   // none was tried
+    CHECK(run.message.find("start: ") == std::string::npos);   // none was tried
 }
 
 TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: a block that follows is not solved after the error",
@@ -25677,26 +25661,27 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: Newton1D stops at a CALL ERROR of its iter
         CHECK(fatalStops >= 10);
     }
 
-    // Phase 4 (the polish from the best probe): F = x^2 + 1 has no root, the probes (56 of them, from x = 0.0) are
-    // explorations, every other evaluation is an iterate
+    // Phase 4 (the polish from the best probe): F = x^2 + 1 has no root, the probes (55 different values, from x = 0.0)
+    // are explorations, every other evaluation is an iterate
+    constexpr int kProbes = 55;
     const Fn noRoot = [](double x) { return std::make_pair(x * x + 1.0, 2.0 * x); };
     std::vector<double> visited;
     const auto baseline = runNewton1D(noRoot, 0, "", &visited);
     REQUIRE(baseline.status != SolverStatus::Success);
     size_t firstProbe = 0;
     while (firstProbe < visited.size() && visited[firstProbe] != 0.0) ++firstProbe;
-    REQUIRE(firstProbe + 56 < visited.size());   // and the polish follows the probes
+    REQUIRE(firstProbe + kProbes < visited.size());   // and the polish follows the probes
     int polishStops = 0;
     for (int k = 1; k <= baseline.evaluations; ++k) {
         INFO("evaluation " << k);
         const auto fatal = runNewton1D(noRoot, k, "CALL ERROR: stop at the iterate");
-        const bool probe = k > static_cast<int>(firstProbe) && k <= static_cast<int>(firstProbe) + 56;
+        const bool probe = k > static_cast<int>(firstProbe) && k <= static_cast<int>(firstProbe) + kProbes;
         if (probe) {
             CHECK_FALSE(fatal.stoppedFatal());   // Phase 2: the probe is invalid, the exploration goes on
         } else {
             CHECK(fatal.evaluations == k);
             CHECK(fatal.stoppedFatal());
-            if (k > static_cast<int>(firstProbe) + 56) polishStops += fatal.stoppedFatal();
+            if (k > static_cast<int>(firstProbe) + kProbes) polishStops += fatal.stoppedFatal();
         }
     }
     CHECK(polishStops >= 1);   // Phase 4 was reached
@@ -25741,17 +25726,6 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: Newton1D skips a probe or an exploratory b
         std::string message;
         CHECK(Newton1DSolver::solve(eval, x, {}, options, nullptr, &message) == SolverStatus::EvaluationError);
         CHECK(isFatalEvaluationError(message));
-    }
-
-    SECTION("solveSimple (the Newton1D of the symbolic reduction) stops at an iterate") {
-        int evaluations = 0;
-        Newton1DSolver::Eval1D eval = [&](double x) {
-            if (++evaluations == 3) throw std::runtime_error("CALL ERROR: stop at the iterate");
-            return std::make_pair(x * x - 9.0, 2.0 * x);
-        };
-        double x = 100.0;
-        CHECK_THROWS_WITH(Newton1DSolver::solveSimple(eval, x, options), "CALL ERROR: stop at the iterate");
-        CHECK(evaluations == 3);
     }
 
     SECTION("in a model") {

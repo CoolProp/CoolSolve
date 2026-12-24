@@ -2029,52 +2029,7 @@ int startServer(const ServerOptions& options) {
                         }
                     }
                     
-                    // Verify solution: check for CoolProp errors in final values
-                    // (catches unphysical inputs that were clamped during iteration)
-                    bool solutionValid = success;
-                    std::string checkFatalError;   // a CALL ERROR reached by the check
-                    if (runner.isSolveSuccess() && runner.isIRSuccess()) {
-                        auto checkResult = checkSolution(
-                            runner.getIR(),
-                            runner.getSolveResult().variables,
-                            runner.getSolveResult().stringVariables,
-                            solverOpts.coolpropConfig,
-                            1e-3,
-                            &runner.getLookupTableStore());
-                        checkFatalError = checkResult.fatalError;
-                        if (!checkResult.allSatisfied) {
-                            solutionValid = false;
-                            // Merge checker diagnostics into runner diagnostics
-                            // so they appear in the response
-                            {
-                                std::lock_guard<std::mutex> lock(session.resultMutex);
-                                session.lastDiagnostics.merge(checkResult.diagnostics);
-                            }
-                        }
-                    }
-                    
-                    // Build final result JSON for the done event
-                    // Use session diagnostics (which may include checker diagnostics)
-                    const DiagnosticCollector* diagSource = &runner.getDiagnostics();
-                    DiagnosticCollector mergedDiag;
-                    {
-                        std::lock_guard<std::mutex> lock(session.resultMutex);
-                        if (session.lastDiagnostics.size() > 0) {
-                            mergedDiag = runner.getDiagnostics();
-                            mergedDiag.merge(session.lastDiagnostics);
-                            diagSource = &mergedDiag;
-                        }
-                    }
-                    json resultJson = solveResultToJSON(runner.getSolveResult(), runner.getTiming(),
-                                                       diagSource);
-                    if (!solutionValid && runner.isSolveSuccess()) {
-                        // Override success to false if solution verification failed
-                        resultJson["success"] = false;
-                        resultJson["status"] = "SolutionCheckFailed";
-                        resultJson["errorMessage"] = checkFatalError.empty()
-                            ? "Solution verification failed: CoolProp evaluation errors in final solution"
-                            : checkFatalError;   // a CALL ERROR reached by the check
-                    }
+                    json resultJson = solveResultToJSON(runner.getSolveResult(), runner.getTiming(), &runner.getDiagnostics());
                     if (runner.isParseSuccess()) {
                         const auto& ir = runner.getIR();
                         resultJson["equationCount"] = ir.getEquationCount();
@@ -2109,10 +2064,10 @@ int startServer(const ServerOptions& options) {
 
                     // Send final event with embedded result
                     json finalEvt;
-                    finalEvt["type"] = solutionValid ? "done" : "error";
-                    finalEvt["message"] = solutionValid ? "Solve completed successfully" : "Solve failed";
+                    finalEvt["type"] = success ? "done" : "error";
+                    finalEvt["message"] = success ? "Solve completed successfully" : "Solve failed";
                     finalEvt["result"] = resultJson;
-                    if (solutionValid) {
+                    if (success) {
                         setVerdict(true, "Solved in " + std::to_string(static_cast<int>(
                                              std::round(runner.getTiming().total_time_ms))) + " ms");
                     } else {
@@ -2127,7 +2082,7 @@ int startServer(const ServerOptions& options) {
                             ? static_cast<int>(runner.getIR().getEquationCount()) : -1;
                         const int maxBlock = runner.isAnalysisSuccess()
                             ? static_cast<int>(runner.getAnalysisResult().largestBlockSize) : -1;
-                        logAttempt(solutionValid ? "success" : "failed", eqCount, maxBlock);
+                        logAttempt(success ? "success" : "failed", eqCount, maxBlock);
                     }
 
                 } catch (const std::exception& e) {
@@ -2678,7 +2633,7 @@ int startServer(const ServerOptions& options) {
                             for (const auto& [name, val] : currentInitials) {
                                 if (!name.empty() && name.back() == '$') continue;
                                 auto* vinfo = ir.getVariableMutable(name);
-                                if (vinfo) {
+                                if (vinfo && !Constants::isConstant(name)) {
                                     vinfo->solutionValue = val;
                                 }
                             }
@@ -2695,13 +2650,15 @@ int startServer(const ServerOptions& options) {
                             Solver solver(ir, cachedAnalysis, solverOpts.coolpropConfig);
                             solver.setLookupTableStore(&parametricStore);
                             pointSolveResult = solver.solve(solverOpts, false);
+                            if (pointSolveResult.success)
+                                verifySolution(ir, pointSolveResult, solverOpts.coolpropConfig, &parametricStore);
                             t2 = std::chrono::high_resolution_clock::now();
                             solveMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
                             
                             success = pointSolveResult.success;
-                        } catch (...) {
+                        } catch (const std::exception& e) {
                             success = false;
-                            pointSolveResult.errorMessage = "Exception in fast-path solve";
+                            pointSolveResult.errorMessage = e.what();
                         }
                     } else {
                         // ---- Fallback: full pipeline via CoolSolveRunner ----

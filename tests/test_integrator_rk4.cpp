@@ -66,12 +66,14 @@ TEST_CASE("RK4: coupled harmonic oscillator", "[integrator][rk4]") {
 TEST_CASE("RK4: RHS evaluation count is exactly 4 per step", "[integrator][rk4]") {
     // Mirrors the contributing-guide performance discipline: each method must
     // document and respect its eval budget.
-    RHSFunction f = [](double /*t*/, const Eigen::VectorXd& y) {
+    int evaluations = 0;
+    RHSFunction f = [&](double /*t*/, const Eigen::VectorXd& y) {
+        ++evaluations;
         Eigen::VectorXd r(1); r(0) = -y(0); return r;
     };
     auto ig = createIntegrator(IntegratorOptions::RK4);
     IntegratorOptions opt;
     Eigen::VectorXd y0(1); y0(0) = 1.0;
-    StepResult r = ig->step(0.0, y0, f, 0.1, opt);
-    CHECK(r.rhsEvaluations == 4);
+    ig->step(0.0, y0, f, 0.1, opt);
+    CHECK(evaluations == 4);
 }

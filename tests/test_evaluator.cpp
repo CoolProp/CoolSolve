@@ -1622,6 +1622,34 @@ TEST_CASE("Residual-only mode (computeJacobian=false)", "[coolprop][abstractstat
     REQUIRE(!resultFull.jacobian.empty());
 }
 
+TEST_CASE("A property is differentiated only with respect to the inputs that vary", "[coolprop][abstractstate][residual-only]") {
+    // the states that CoolProp computes for one evaluation with the Jacobian
+    auto derivativesOf = [](const std::string& code, const std::vector<double>& x) {
+        coolsolve::EESParser parser;
+        auto ir = coolsolve::IR::fromAST(parser.parse(code).program);
+        auto analysis = coolsolve::StructuralAnalyzer::analyze(ir);
+        REQUIRE(analysis.blocks.size() == 1);
+        coolsolve::BlockEvaluator block(analysis.blocks[0], ir);
+        coolsolve::resetProfilingStats();
+        const auto result = block.evaluate(x, {}, {}, true);
+        const std::string stats = coolsolve::getProfilingStatsString();
+        const std::string key = "Analytical derivative calls: ";
+        return std::make_pair(std::stoi(stats.substr(stats.find(key) + key.size())), result.jacobian);
+    };
+    const double dhdT = CoolProp::PropsSI("d(H)/d(T)|P", "T", 353.15, "P", 2e5, "Water");
+    const double dhdP = CoolProp::PropsSI("d(H)/d(P)|T", "T", 353.15, "P", 2e5, "Water");
+    CHECK(derivativesOf("h^2 = enthalpy(Water, T=80, P=2E5)\n", {500.0}).first == 0);
+    const auto one = derivativesOf("3.35E5 = enthalpy(Water, T=T, P=2E5)\n", {80.0});
+    CHECK(one.first == 1);
+    CHECK_THAT(one.second[0][0], Catch::Matchers::WithinRel(-dhdT, 1e-6));
+    const auto both = derivativesOf("3.35E5 = enthalpy(Water, T=T, P=P)\nT*P = 1.6E7*enthalpy(Water, T=T, P=P)/3.35E5\n", {80.0, 2e5});   // T, P
+    CHECK(both.first == 2);   // two calls of the property, both derivatives at once
+    int found = 0;   // the equations and variables of a block have an order of their own
+    for (const auto& row : both.second)
+        for (const double d : row) found += std::abs(std::abs(d) - std::abs(dhdP)) < 1e-4 * std::abs(dhdP);
+    CHECK(found == 1);
+}
+
 TEST_CASE("AbstractState caching: multiple evaluations same fluid", "[coolprop][abstractstate][cache]") {
     coolsolve::EESParser parser;
     

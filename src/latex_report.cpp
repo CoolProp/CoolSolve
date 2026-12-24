@@ -130,21 +130,6 @@ std::string generateLatexReport(
     tex << "Largest block & " << analysis.largestBlockSize << " \\\\\n";
     tex << "Explicit equations & " << analysis.explicitEquationCount << " \\\\\n";
 
-    // Symbolic reduction summary
-    {
-        int blocksReduced = 0, varsEliminated = 0;
-        for (const auto& br : solveResult.blockResults) {
-            if (br.symbolicReductionApplied) {
-                ++blocksReduced;
-                varsEliminated += (br.originalSize - br.reducedSize);
-            }
-        }
-        if (blocksReduced > 0) {
-            tex << "Blocks reduced (symbolic) & " << blocksReduced << " \\\\\n";
-            tex << "Variables eliminated & " << varsEliminated << " \\\\\n";
-        }
-    }
-
     // Solver status
     if (solveResult.success) {
         tex << "Solver status & \\textcolor{green!60!black}{SUCCESS} \\\\\n";

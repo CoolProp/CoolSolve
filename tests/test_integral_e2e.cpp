@@ -3,11 +3,14 @@
 #include "coolsolve/structural_analysis.h"
 #include "coolsolve/variable_inference.h"
 #include "coolsolve/integral/integral_solver.h"
+#include "run_model.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <sstream>
 #include <thread>
 
 using namespace coolsolve;
@@ -222,6 +225,7 @@ TEST_CASE("Integral e2e: pre-set cancel token aborts before integration",
     IntegralSolveResult r = solver.solve(iopt);
 
     REQUIRE(!r.success);
+    CHECK(r.status == SolverStatus::Cancelled);
     CHECK(r.totalSteps == 0);  // never reached the march loop
 }
 
@@ -251,6 +255,21 @@ TEST_CASE("Integral e2e: march loop stops promptly when cancelled mid-flight",
     worker.join();
 
     REQUIRE(!r.success);
+    CHECK(r.status == SolverStatus::Cancelled);
     // The march did not run to completion.
     CHECK(r.totalSteps < iopt.maxSteps);
+}
+
+TEST_CASE("Integral e2e: integral.md counts every algebraic solve of the march", "[integral][e2e]") {
+    // EulerExplicit with a row at every step: the rows are its only points, the integrator solves none
+    const std::string model = "y = 1 + integral(dydt, t, 0, 1, 0.1)\ndydt = -y\n";
+    const auto run = runText(model, [](SolverOptions& o) { o.integralMethod = "EulerExplicit"; });
+    REQUIRE(run.success);
+    const auto debug = std::filesystem::temp_directory_path() / ("coolsolve_integral_md_" + std::to_string(std::random_device{}()));
+    run.runner->generateDebugOutput(debug.string(), model);
+    std::stringstream report;
+    report << std::ifstream(debug / "integral.md").rdbuf();
+    std::filesystem::remove_all(debug);
+    CHECK_THAT(report.str(), Catch::Matchers::ContainsSubstring("Algebraic solves: 0 for the integrator"));
+    CHECK_THAT(report.str(), Catch::Matchers::ContainsSubstring("11 for the rows"));
 }

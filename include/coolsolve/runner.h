@@ -3,6 +3,7 @@
 #include "coolsolve/parser.h"
 #include "coolsolve/ir.h"
 #include "coolsolve/structural_analysis.h"
+#include "coolsolve/solution_checker.h"
 #include "coolsolve/solver.h"
 #include "coolsolve/lookup_table.h"
 #include "coolsolve/diagnostic.h"
@@ -11,6 +12,15 @@
 #include <memory>
 
 namespace coolsolve {
+
+/**
+ * @brief The last word on a converged solve: the original equations at the solution (checkSolution). A \p result that does
+ * not meet them is no success (SolverStatus::CheckFailed, its message names the cause); values that are physically
+ * impossible give the warning W003. The runner calls it; so must any caller of the Solver that shows or reuses its values.
+ * @param dynamic  an INTEGRAL model: its warnings come from the integrator
+ */
+SolutionCheckResult verifySolution(const IR& ir, SolveResult& result, const CoolPropConfig& config,
+                                   const LookupTableStore* tables, bool dynamic = false);
 
 /**
  * Add to @p store the lookup tables of the files the model includes (`IncludeInfo::source.tables`), so
@@ -30,7 +40,7 @@ public:
     void generateDebugOutput(const std::string& debugDir, const std::string& sourceCode);
     
     struct PipelineTiming {
-        double coolprop_warmup_time_ms = 0.0;
+        double coolprop_warmup_time_ms = 0.0;   ///< the first call of CoolProp in the process, part of the total
         double parse_time_ms = 0.0;
         double ir_time_ms = 0.0;
         double infer_time_ms = 0.0;
@@ -46,6 +56,9 @@ public:
     const StructuralAnalysisResult& getAnalysisResult() const { return analysisResult_; }
     const SolveResult& getSolveResult() const { return solveResult_; }
     const PipelineTiming& getTiming() const { return timing_; }
+    /// The check of the solution (every equation evaluated again): run() makes it once the solver has converged, and a
+    /// solution that fails it is no success (SolverStatus::CheckFailed). Empty when the solver did not converge.
+    const SolutionCheckResult& getCheckResult() const { return checkResult_; }
 
     /// True if the last run solved an equation-based dynamic (INTEGRAL) model.
     bool hasIntegralResult() const { return integralResult_.success || integralModel_; }
@@ -114,9 +127,11 @@ private:
     std::unique_ptr<IR> ir_;
     StructuralAnalysisResult analysisResult_;
     SolveResult solveResult_;
+    SolutionCheckResult checkResult_;
     IntegralSolveResult integralResult_;
     bool integralModel_ = false;   ///< set when the parsed model contains INTEGRAL()
     PipelineTiming timing_;
+    std::string profilingStats_;   ///< counters of the solve, taken before the debug report evaluates the model again
     mutable std::string latexReportContent_;  // cached LaTeX source
     DiagnosticCollector diagnostics_;
     LookupTableStore lookupTableStore_;

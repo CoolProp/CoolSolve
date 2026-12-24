@@ -159,8 +159,7 @@ export const api = {
     }),
 
   // Solve (async — returns immediately, results come via SSE)
-  // `deepSearch: true` triggers a "Try Harder" run: the deep-search pipeline
-  // is used and tearing, symbolic reduction and equation scaling are forced on.
+  // `deepSearch: true` is a "Try Harder" run: the blocks that Solve does not solve are tried in other ways.
   solve: (options?: { eescode?: string; initials?: string; debug?: boolean; deepSearch?: boolean }) =>
     request<{ status: string }>('/solve', {
       method: 'POST',

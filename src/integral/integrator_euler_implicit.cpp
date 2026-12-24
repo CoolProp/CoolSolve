@@ -22,6 +22,7 @@
 #include "implicit_newton.h"
 #include "integrators_internal.h"
 
+#include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
@@ -45,12 +46,11 @@ public:
 
         // Predictor: explicit Euler. In the form of implicit_newton.h, c = h and psi = yPredict − y.
         const Eigen::VectorXd f0 = rhs(t, y);
-        r.rhsEvaluations = 1;
         const Eigen::VectorXd yPredict = y + h * f0;
         const Eigen::VectorXd psi = yPredict - y;
         const Eigen::VectorXd scale = (relTol * yPredict.cwiseAbs().array() + absTol).matrix();
         if (jacobian_.matrix().rows() != y.size()) {   // the first step: a Jacobian at the initial point
-            r.rhsEvaluations += jacobian_.compute(rhs, t, y, f0, absTol);
+            jacobian_.compute(rhs, t, y, f0, absTol);
             luValid_ = false;
         }
 
@@ -61,28 +61,27 @@ public:
             luStep_ = h;
         };
         const RenewIterationMatrix atEveryIterate = [&](const Eigen::VectorXd& yk, const Eigen::VectorXd& fk) {
-            const int evaluations = jacobian_.compute(rhs, t1, yk, fk, absTol);
+            jacobian_.compute(rhs, t1, yk, fk, absTol);
             factorise();
-            return evaluations;
         };
         const double tol = newtonTolerance(relTol);
         ImplicitStageResult stage;
         for (int attempt = 0; attempt < 3; ++attempt) {
             if (attempt == 1) {
                 const Eigen::VectorXd f = rhs(t1, yPredict);
-                r.rhsEvaluations += 1 + jacobian_.compute(rhs, t1, yPredict, f, absTol);
+                jacobian_.compute(rhs, t1, yPredict, f, absTol);
                 luValid_ = false;
             }
             if (!luValid_ || luStep_ != h) factorise();
             stage = attempt < 2 ? solveImplicitStage(rhs, t1, yPredict, h, psi, lu_, scale, tol, kSimplifiedIterations)
                                 : solveImplicitStage(rhs, t1, yPredict, h, psi, lu_, scale, tol, kFullIterations,
                                                      atEveryIterate);
-            r.rhsEvaluations += stage.evaluations;
             if (stage.converged) break;
         }
         if (!stage.converged) {
             std::ostringstream what;
-            what << "EulerImplicit: the iteration of the step from t = " << t << " to " << t1 << " (h = " << h
+            what << "EulerImplicit: the iteration of the step from t = " << std::setprecision(12) << t << " to " << t1
+                 << std::setprecision(6) << " (h = " << h
                  << ") did not converge (" << stage.failure << "): the largest residual of y_new - y - h*f(t+h, y_new)"
                  << " is " << stage.residual << ". Reduce the step of INTEGRAL() (or integralFixedStep), or use BDF "
                  << "(variable step for stiff models), RK4 or RK45";
@@ -97,6 +96,7 @@ public:
         return r;
     }
     const char* name() const override { return "EulerImplicit"; }
+    long long jacobianEvaluations() const override { return jacobian_.evaluations(); }
 
 private:
     RhsJacobian jacobian_;

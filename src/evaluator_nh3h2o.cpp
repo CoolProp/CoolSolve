@@ -7,6 +7,7 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 // The EES ammonia-water mixture NH3H2O in the evaluator: the fluid functions (`Enthalpy(NH3H2O, T=..., P=..., X=...)`)
 // and the procedure `CALL NH3H2O(Code, In1, In2, In3 : T, P, x, h, s, u, v, q)`. The thermodynamics is the module
@@ -118,33 +119,59 @@ double clampTrialPoint(Prop prop, double si, bool& limited) {
 
 }  // namespace
 
-/// The flash of the three inputs (sorted by property number), with the clamping of the trial points; the inputs carry
-/// their gradients.
-static nh3h2o::FlashResult solveState(StateInput in[3], const std::string& label, const bool clampingEnabled,
-                                      InputClampLog* clampLog) {
+/// Sorts the three inputs by property number and limits those of a trial point; the inputs carry their gradients.
+static void prepareInputs(StateInput in[3], const std::string& label, const bool clampingEnabled, InputClampLog* clampLog) {
     std::sort(in, in + 3, [](const StateInput& a, const StateInput& b) { return static_cast<int>(a.prop) < static_cast<int>(b.prop); });
-    if (clampingEnabled) {
-        for (int j = 0; j < 3; ++j) {
-            const auto& grad = in[j].value->gradient;
-            if (std::none_of(grad.begin(), grad.end(), [](double g) { return g != 0.0; })) continue;   // a value of the model
-            bool limited = false;
-            const double bound = clampTrialPoint(in[j].prop, in[j].si, limited);
-            if (!limited) continue;
-            if (clampLog) {
-                clampLog->fired = true;
-                if (clampLog->report) {
-                    std::ostringstream oss;
-                    oss << label << ": the input " << propLabel(in[j].prop) << " = " << in[j].si << " (SI) is outside its limits ("
-                        << bound << "); an input that depends on the unknowns of its block is limited there during the "
-                        << "iterations, so the solution would not satisfy this equation";
-                    clampLog->report->push_back(oss.str());
-                }
+    if (!clampingEnabled) return;
+    for (int j = 0; j < 3; ++j) {
+        const auto& grad = in[j].value->gradient;
+        if (std::none_of(grad.begin(), grad.end(), [](double g) { return g != 0.0; })) continue;   // a value of the model
+        bool limited = false;
+        const double bound = clampTrialPoint(in[j].prop, in[j].si, limited);
+        if (!limited) continue;
+        if (clampLog) {
+            clampLog->fired = true;
+            if (clampLog->report) {
+                std::ostringstream oss;
+                oss << label << ": the input " << propLabel(in[j].prop) << " = " << in[j].si << " (SI) is outside its limits ("
+                    << bound << "); an input that depends on the unknowns of its block is limited there during the "
+                    << "iterations, so the solution would not satisfy this equation";
+                clampLog->report->push_back(oss.str());
             }
-            in[j].si = bound;
         }
+        in[j].si = bound;
     }
+}
+
+/// The states solved last by a thread, found by their exact inputs: a model asks for h, s and v of one state in separate
+/// calls, and an accepted trial point is evaluated again for the Jacobian. A flash costs far more than this search.
+struct RecentStates {
+    static constexpr size_t kSize = 64;
+    struct Entry { Prop prop[3]; double si[3]; nh3h2o::FlashResult state; };
+    std::vector<Entry> entries;
+    size_t next = 0;
+
+    const nh3h2o::FlashResult* find(const StateInput in[3]) const {
+        for (const Entry& e : entries)
+            if (e.si[0] == in[0].si && e.si[1] == in[1].si && e.si[2] == in[2].si &&
+                e.prop[0] == in[0].prop && e.prop[1] == in[1].prop && e.prop[2] == in[2].prop) return &e.state;
+        return nullptr;
+    }
+    const nh3h2o::FlashResult& add(const StateInput in[3], const nh3h2o::FlashResult& state) {
+        const Entry entry{{in[0].prop, in[1].prop, in[2].prop}, {in[0].si, in[1].si, in[2].si}, state};
+        const size_t at = next;
+        if (entries.size() < kSize) entries.push_back(entry); else entries[at] = entry;
+        next = (at + 1) % kSize;
+        return entries[at].state;
+    }
+};
+
+/// The flash of the three inputs of `prepareInputs`.
+static nh3h2o::FlashResult solveState(const StateInput in[3], const std::string& label) {
+    thread_local RecentStates recent;
+    if (const auto* known = recent.find(in)) return *known;
     try {
-        return nh3h2o::flash(in[0].prop, in[1].prop, in[2].prop, in[0].si, in[1].si, in[2].si);
+        return recent.add(in, nh3h2o::flash(in[0].prop, in[1].prop, in[2].prop, in[0].si, in[1].si, in[2].si));
     } catch (const std::runtime_error& e) {
         throw std::runtime_error(label + ": " + e.what());
     }
@@ -220,8 +247,27 @@ ADValue ExpressionEvaluator::evaluateAmmoniaWaterFunction(const FunctionCall& fu
                                      "state: " + codeList());
     }
     const size_t numVars = numVariables_;
-    const nh3h2o::FlashResult state = solveState(in, label, !disableClamping_, clampLog_);
+    prepareInputs(in, label, !disableClamping_, clampLog_);
 
+    // specific heat and expansion coefficient: single-phase states only, with a flash of their own
+    if (output == Output::SpecificHeat || output == Output::Expansion) {
+        nh3h2o::SinglePhaseExtras extras;
+        try {
+            extras = nh3h2o::singlePhaseExtras(in[0].prop, in[1].prop, in[2].prop, in[0].si, in[1].si, in[2].si);
+        } catch (const std::runtime_error& e) {
+            throw std::runtime_error(label + ": " + e.what());
+        }
+        if (output == Output::SpecificHeat) {
+            const double value = UnitConverter::fromSI(extras.cp, UnitType::SpecificHeat, units.specific_heat);
+            const double outPerSI = UnitConverter::scaleFromSI(UnitType::SpecificHeat, units.specific_heat);
+            return assemble(value, extras.dcp, in, outPerSI, numVars);
+        }
+        // (1/v)(dv/dT)_p per unit of the temperature unit of the model
+        const double perUnit = 1.0 / UnitConverter::scaleFromSI(UnitType::Temperature, units.temperature);
+        return assemble(extras.expansion * perUnit, extras.dexpansion, in, perUnit, numVars);
+    }
+
+    const nh3h2o::FlashResult state = solveState(in, label);
     auto derivativeRow = [&](int k, double d[3]) { for (int j = 0; j < 3; ++j) d[j] = state.derivative[k][j]; };
     double d[3];
     if (output == Output::Prop) {
@@ -231,31 +277,12 @@ ADValue ExpressionEvaluator::evaluateAmmoniaWaterFunction(const FunctionCall& fu
         model.fromSI(outputProp, state.value[k], value, outPerSI);
         return assemble(value, d, in, outPerSI, numVars);
     }
-    if (output == Output::Density) {   // 1 / v
-        const double v = state.value[6];
-        derivativeRow(6, d);
-        for (int j = 0; j < 3; ++j) d[j] *= -1.0 / (v * v);
-        double rho, outPerSI;
-        const double rhoSI = 1.0 / v;
-        rho = UnitConverter::fromSI(rhoSI, UnitType::Density, units.density);
-        outPerSI = UnitConverter::scaleFromSI(UnitType::Density, units.density);
-        return assemble(rho, d, in, outPerSI, numVars);
-    }
-    // specific heat and expansion coefficient: single-phase states only
-    nh3h2o::SinglePhaseExtras extras;
-    try {
-        extras = nh3h2o::singlePhaseExtras(in[0].prop, in[1].prop, in[2].prop, in[0].si, in[1].si, in[2].si);
-    } catch (const std::runtime_error& e) {
-        throw std::runtime_error(label + ": " + e.what());
-    }
-    if (output == Output::SpecificHeat) {
-        const double value = UnitConverter::fromSI(extras.cp, UnitType::SpecificHeat, units.specific_heat);
-        const double outPerSI = UnitConverter::scaleFromSI(UnitType::SpecificHeat, units.specific_heat);
-        return assemble(value, extras.dcp, in, outPerSI, numVars);
-    }
-    // (1/v)(dv/dT)_p per unit of the temperature unit of the model
-    const double perUnit = 1.0 / UnitConverter::scaleFromSI(UnitType::Temperature, units.temperature);
-    return assemble(extras.expansion * perUnit, extras.dexpansion, in, perUnit, numVars);
+    // density: 1 / v
+    const double v = state.value[6];
+    derivativeRow(6, d);
+    for (int j = 0; j < 3; ++j) d[j] *= -1.0 / (v * v);
+    return assemble(UnitConverter::fromSI(1.0 / v, UnitType::Density, units.density), d, in,
+                    UnitConverter::scaleFromSI(UnitType::Density, units.density), numVars);
 }
 
 void ExpressionEvaluator::evaluateAmmoniaWaterCall(const ProcedureCall& call) {
@@ -290,7 +317,8 @@ void ExpressionEvaluator::evaluateAmmoniaWaterCall(const ProcedureCall& call) {
     }
     const std::string label = "CALL NH3H2O(" + std::to_string(code) + ")";
     const size_t numVars = numVariables_;
-    const nh3h2o::FlashResult state = solveState(in, label, !disableClamping_, clampLog_);
+    prepareInputs(in, label, !disableClamping_, clampLog_);
+    const nh3h2o::FlashResult state = solveState(in, label);
     for (size_t k = 0; k < call.outputVars.size(); ++k) {
         double d[3];
         for (int j = 0; j < 3; ++j) d[j] = state.derivative[k][j];

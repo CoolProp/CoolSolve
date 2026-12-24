@@ -281,13 +281,9 @@ SolverStatus BisectionNDSolver::solve(Problem& problem,
     // Repeatedly: find the longest edge, bisect it, replace the vertex
     // whose sign pattern matches the midpoint.
     for (int iter = 0; iter < bisMaxIter; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "BisectionND: timed out";
-            break;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "BisectionND: cancelled";
-            break;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("BisectionND", *stop);
+            return *stop;
         }
 
         // Find vertex with smallest residual (candidate solution)
@@ -338,7 +334,14 @@ SolverStatus BisectionNDSolver::solve(Problem& problem,
         // Check simplex diameter convergence
         if (maxLen < options.stepTolerance) {
             x = simplex[bestVtx].x;
-            if (relaxedResidualNorm(simplex[bestVtx].F, problem.residualScale, options.tolerance) < options.lsRelaxedTolerance) {
+            Eigen::VectorXd Fbest(n);
+            Eigen::MatrixXd Jbest(n, n);
+            auto residuals = [&](const Eigen::VectorXd& xt, Eigen::VectorXd& Ft) {
+                Eigen::MatrixXd none;
+                problem.evaluate(xt, Ft, none, false);
+            };
+            problem.evaluate(x, Fbest, Jbest, true);
+            if (isAtNoiseFloor(residuals, x, Fbest, Jbest, problem.residualScale, options.tolerance)) {
                 if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
                 return SolverStatus::Success;
             }

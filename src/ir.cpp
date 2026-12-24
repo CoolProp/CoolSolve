@@ -803,6 +803,9 @@ int IR::loadSolutionFromFile(const std::string& filePath) {
         auto it = variables_.find(varName);
         if (it == variables_.end()) continue;
         
+        // A built-in constant (pi, g#) keeps its value: the file only repeats it, with fewer digits or wrong
+        if (Constants::isConstant(it->first)) continue;
+
         VariableInfo& info = it->second;
 
         // Set units if found

@@ -21,6 +21,7 @@
 #include "coolsolve/structural_analysis.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,8 @@ namespace coolsolve {
  */
 struct IntegralSolveResult {
     bool success = false;
+    /// Success only with `success`; Cancelled or TimedOut when the march was interrupted.
+    SolverStatus status = SolverStatus::EvaluationError;
     std::string errorMessage;
 
     IntegralProblem problem;                ///< Extracted dynamic structure.
@@ -40,8 +43,11 @@ struct IntegralSolveResult {
     IntegralTable table;                    ///< Tabulated trajectory.
     int totalSteps = 0;                     ///< Accepted steps taken.
     int rejectedSteps = 0;                  ///< Steps rejected by an adaptive method (RK45, BDF; diagnostics).
-    long long rhsEvaluations = 0;           ///< Evaluations of the right-hand side by the integrator, those of
-                                            ///< the Jacobians and of the rejected steps included (not the rows).
+    /// The algebraic solves of the march, those that failed included. A point where both a stage and a row are
+    /// needed is solved once, and counted for the one that came first.
+    long long rhsEvaluations = 0;           ///< For the right-hand sides, Jacobians and rejected steps included.
+    long long jacobianEvaluations = 0;      ///< Of `rhsEvaluations`, those made for the Jacobians.
+    long long rowEvaluations = 0;           ///< For the rows of the table.
     std::vector<double> acceptedStepSizes;  ///< Per-step `h` (diagnostics).
 
     /// Final-step algebraic result (variables, status, block results). Holds the values at
@@ -92,7 +98,7 @@ private:
     /// Program of the algebraic subsystem *without* the integrator-owned variables: the
     /// statements of the model minus the equations declaring a user state, with the INTEGRAL
     /// calls of the other equations replaced by their auxiliary states, plus the equations
-    /// defining the non-variable integrands.
+    /// defining the non-variable integrands and the initial values of the user states.
     Program baseProgram_;
     /// A square reduced system: `baseProgram_` + extra statements, with `v = <literal>` driver
     /// equations for the variables the integrator pins.
@@ -105,8 +111,8 @@ private:
     std::unique_ptr<ReducedSystem> buildReduced(const std::vector<StmtPtr>& extraStatements,
                                                 const std::vector<std::string>& driven) const;
 
-    /// Resolve symbolic limits/step: solve the model at the initial point (`t = lower limit`,
-    /// auxiliary states 0) and read them. Returns false and sets `error` on failure.
+    /// Resolve symbolic limits/step: solve what they depend on and read them. Returns false and sets
+    /// `error` when they are not valid; throws as solveBlocks when they cannot be computed.
     bool resolveSymbolicInterval(double& t0, double& tf, double& step, std::string& error,
                                  DiagnosticCollector& diag);
 
@@ -114,20 +120,49 @@ private:
 
     /// Evaluate the RHS f(t, y) by fixing (t, y) and solving the blocks of the algebraic subsystem that
     /// depend on them (`marchBlocks_`); the integrands are read from the state of `march_`.
-    /// Throws std::runtime_error on algebraic failure.
-    Eigen::VectorXd evaluateRHS(double t, const Eigen::VectorXd& y);
+    /// Throws as solveBlocks, or RhsEvaluationError for a state that is not finite.
+    /// `solves` counts the algebraic solves: none at the point solved last.
+    Eigen::VectorXd evaluateRHS(double t, const Eigen::VectorXd& y, long long& solves);
+
+    /// The point whose solution `march_` holds, and f there: the end of a step, its row and the start of the
+    /// next step are one point, solved once.
+    struct SolvedPoint { double t; Eigen::VectorXd y, f; bool outputs = false; };   ///< `outputs`: solveOutputs was called
+    std::optional<SolvedPoint> solved_;
+
+    /// Solve blocks of `sys` in its current state. On failure, throws "<failure> at <t>: <cause>":
+    /// RhsEvaluationError when another point may have a solution, else (an unknown function or fluid, an
+    /// interruption) another std::runtime_error. `undefined`: see Solver::solveBlocks.
+    void solveBlocks(ReducedSystem& sys, const std::vector<size_t>& blocks, const char* failure,
+                     std::optional<double> t = std::nullopt, Solver::UndefinedValues* undefined = nullptr);
+
+    /// " at <integration variable>=<t>", for the messages.
+    std::string atPoint(double t) const;
+    /// The message with the internal names of the INTEGRAL extraction replaced by what they are in the model.
+    std::string inModelTerms(std::string message) const;
+
+    /// The values of `march_` when the current step started, for a method that can try another point: after one
+    /// without a solution, the next solves start from them, not from the last iterate of the solve that failed
+    /// (which may lead to another root).
+    std::vector<double> warmStart_;
+    void saveWarmStart();
+    void restoreWarmStart();
 
     /// Read the i-th state's derivative from the last algebraic solve.
     double readDerivative(int stateIndex) const;
 
-    /// Evaluate a state's base expression (initial value at t0) against the
-    /// given variable map.
-    double evalBaseExpr(const ExprPtr& expr,
-                        const std::map<std::string, double, CaseInsensitiveLess>& vars) const;
+    /// The blocks of `march_` that depend on the integration variable or on a state, and the others, solved
+    /// once before the march: they keep their values along the trajectory. Both in topological order.
+    std::vector<size_t> marchBlocks_, initialBlocks_;
 
-    /// The blocks of `march_` that depend on the integration variable or on a state, in topological order:
-    /// the others are solved once, at the initial point, and keep their values along the trajectory.
-    std::vector<size_t> marchBlocks_;
+    /// Those of the first that only the results need: explicit variables that no integrand, no block to solve by
+    /// iteration and no check equation reads. They are solved at the rows of the table, not at every trial point.
+    std::vector<size_t> outputBlocks_;
+
+    /// The outputs without a value at the point solved last (an efficiency 0/0 at the start), with the reason.
+    Solver::UndefinedValues undefined_;
+
+    /// Solve `outputBlocks_` at the point solved last by evaluateRHS.
+    void solveOutputs();
 
     /// Driver equations (`v = <literal>`) for integrator-owned variables
     /// (states + integration var). Each step the literal is updated to the

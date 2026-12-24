@@ -82,8 +82,13 @@ struct AbstractStateCache {
     size_t hits = 0;
     size_t misses = 0;
 
+    /// \p keep: CoolPropConfig::cacheEnabled; without it, a new state for each call.
     std::shared_ptr<CoolProp::AbstractState> getOrCreate(
-        const std::string& backend, const std::string& fluidName) {
+        const std::string& backend, const std::string& fluidName, bool keep = true) {
+        if (!keep) {
+            ++misses;
+            return createState(backend, fluidName);
+        }
         std::string key = backend + "::" + fluidName;
         // An incompressible state keeps the fits it was created with (INCOMP_PREFER_CHEBYSHEV_CALORIC, set by
         // applyCoolPropConfig): one state per choice
@@ -124,9 +129,9 @@ struct AbstractStateCache {
 
     /// A second state of the fluid, for the saturated liquid and vapour of twoPhaseDerivatives (the state of the call
     /// keeps its own update).
-    std::shared_ptr<CoolProp::AbstractState> getOrCreateSaturation(const std::string& backend, const std::string& fluidName) {
+    std::shared_ptr<CoolProp::AbstractState> getOrCreateSaturation(const std::string& backend, const std::string& fluidName, bool keep) {
         auto& state = saturation[backend + "::" + fluidName];
-        if (!state) state = createState(backend, fluidName);
+        if (!state || !keep) state = createState(backend, fluidName);
         return state;
     }
 
@@ -324,39 +329,40 @@ void resetCoolPropUnitHints() {
 // ============================================================================
 // Simple Profiling Instrumentation
 // ============================================================================
+/// A duration summed by several threads.
+class SharedTime {
+public:
+    void add(std::chrono::high_resolution_clock::duration d) {
+        nanoseconds_.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count(), std::memory_order_relaxed);
+    }
+    double ms() const { return 1e-6 * static_cast<double>(nanoseconds_.load(std::memory_order_relaxed)); }
+    void clear() { nanoseconds_ = 0; }
+private:
+    std::atomic<long long> nanoseconds_{0};
+};
+
+/// Counters of the process: the parallel attempts of a solve count together.
 struct ProfilingStats {
-    size_t propsSI_calls = 0;
-    size_t hapropsSI_calls = 0;
-    size_t abstractState_calls = 0;
-    size_t analyticalDeriv_calls = 0;
-    size_t block_evaluations = 0;
-    size_t expression_evaluations = 0;
-    double propsSI_time_ms = 0.0;
-    double hapropsSI_time_ms = 0.0;
-    double abstractState_time_ms = 0.0;
-    double block_eval_time_ms = 0.0;
-    double expr_eval_time_ms = 0.0;
-    double coolprop_warmup_time_ms = 0.0;
-    bool coolprop_warmup_performed = false;
+    std::atomic<size_t> propsSI_calls{0};
+    std::atomic<size_t> hapropsSI_calls{0};
+    std::atomic<size_t> abstractState_calls{0};
+    std::atomic<size_t> analyticalDeriv_calls{0};
+    std::atomic<size_t> block_evaluations{0};
+    SharedTime propsSI_time, hapropsSI_time, abstractState_time, block_eval_time;
+    std::atomic<double> coolprop_warmup_time_ms{0.0};
+    std::atomic<bool> coolprop_warmup_performed{false};
     
     void reset() {
-        propsSI_calls = 0;
-        hapropsSI_calls = 0;
-        abstractState_calls = 0;
-        analyticalDeriv_calls = 0;
-        block_evaluations = 0;
-        expression_evaluations = 0;
-        propsSI_time_ms = 0.0;
-        hapropsSI_time_ms = 0.0;
-        abstractState_time_ms = 0.0;
-        block_eval_time_ms = 0.0;
-        expr_eval_time_ms = 0.0;
+        for (auto* calls : {&propsSI_calls, &hapropsSI_calls, &abstractState_calls, &analyticalDeriv_calls, &block_evaluations}) *calls = 0;
+        for (SharedTime* time : {&propsSI_time, &hapropsSI_time, &abstractState_time, &block_eval_time}) time->clear();
         coolprop_warmup_time_ms = 0.0;
         coolprop_warmup_performed = false;
         g_abstractStateCache.clear();
     }
     
     std::string toString() const {
+        const double propsSI_time_ms = propsSI_time.ms(), hapropsSI_time_ms = hapropsSI_time.ms();
+        const double abstractState_time_ms = abstractState_time.ms(), block_eval_time_ms = block_eval_time.ms();
         std::ostringstream oss;
         oss << "\n=== CoolSolve Profiling Statistics ===\n";
         if (abstractState_calls > 0) {
@@ -376,7 +382,6 @@ struct ProfilingStats {
         oss << "Block evaluations: " << block_evaluations
             << " (total: " << block_eval_time_ms << " ms, avg: "
             << (block_evaluations > 0 ? block_eval_time_ms / block_evaluations : 0.0) << " ms/eval)\n";
-        oss << "Expression evaluations: " << expression_evaluations << "\n";
         oss << "Total CoolProp time: " << (propsSI_time_ms + hapropsSI_time_ms + abstractState_time_ms) << " ms\n";
         oss << "Non-CoolProp block eval time: " << (block_eval_time_ms - propsSI_time_ms - hapropsSI_time_ms - abstractState_time_ms) << " ms\n";
         if (coolprop_warmup_performed) {
@@ -388,6 +393,33 @@ struct ProfilingStats {
 };
 
 static ProfilingStats g_profilingStats;
+
+/// Counts a property call and its time, also when it throws (a state out of the range of the fluid).
+class TimedCall {
+public:
+    TimedCall(std::atomic<size_t>& calls, SharedTime& time) : calls_(calls), time_(time) {}
+    ~TimedCall() { stop(); }
+    void stop() {
+        if (stopped_) return;
+        stopped_ = true;
+        ++calls_;
+        time_.add(std::chrono::high_resolution_clock::now() - start_);
+    }
+private:
+    std::atomic<size_t>& calls_;
+    SharedTime& time_;
+    std::chrono::high_resolution_clock::time_point start_ = std::chrono::high_resolution_clock::now();
+    bool stopped_ = false;
+};
+
+static thread_local const EvaluationGuard* t_evaluationGuard = nullptr;
+
+EvaluationGuard::EvaluationGuard(std::function<bool()> stop) : stop_(std::move(stop)), outer_(t_evaluationGuard) { t_evaluationGuard = this; }
+EvaluationGuard::~EvaluationGuard() { t_evaluationGuard = outer_; }
+
+void endInterruptedEvaluation() {
+    if (t_evaluationGuard && t_evaluationGuard->stop_()) throw std::runtime_error(kEvaluationInterrupted);
+}
 
 /// See setBlockEvaluationTiming. Read at every block evaluation: relaxed, a stale value only misses or adds a timing.
 static std::atomic<bool> g_timeBlockEvaluations{false};
@@ -426,23 +458,15 @@ double warmupCoolProp() {
 // Wrapper for timed PropsSI calls
 static double timedPropsSI(const std::string& output, const std::string& name1, double val1,
                            const std::string& name2, double val2, const std::string& fluid) {
-    auto start = std::chrono::high_resolution_clock::now();
-    double result = CoolProp::PropsSI(output, name1, val1, name2, val2, fluid);
-    auto end = std::chrono::high_resolution_clock::now();
-    g_profilingStats.propsSI_calls++;
-    g_profilingStats.propsSI_time_ms += std::chrono::duration<double, std::milli>(end - start).count();
-    return result;
+    const TimedCall timed(g_profilingStats.propsSI_calls, g_profilingStats.propsSI_time);
+    return CoolProp::PropsSI(output, name1, val1, name2, val2, fluid);
 }
 
 // Wrapper for timed HAPropsSI calls
 static double timedHAPropsSI(const std::string& output, const std::string& name1, double val1,
                              const std::string& name2, double val2, const std::string& name3, double val3) {
-    auto start = std::chrono::high_resolution_clock::now();
-    double result = HumidAir::HAPropsSI(output, name1, val1, name2, val2, name3, val3);
-    auto end = std::chrono::high_resolution_clock::now();
-    g_profilingStats.hapropsSI_calls++;
-    g_profilingStats.hapropsSI_time_ms += std::chrono::duration<double, std::milli>(end - start).count();
-    return result;
+    const TimedCall timed(g_profilingStats.hapropsSI_calls, g_profilingStats.hapropsSI_time);
+    return HumidAir::HAPropsSI(output, name1, val1, name2, val2, name3, val3);
 }
 
 void resetProfilingStats() {
@@ -1077,7 +1101,7 @@ std::string ExpressionEvaluator::evaluateString(const ExprPtr& expr) {
             
             try {
                 auto state = g_abstractStateCache.getOrCreate(
-                    coolpropConfig_->getBackendString(), fluid->getCoolPropName());
+                    coolpropConfig_->getBackendString(), fluid->getCoolPropName(), coolpropConfig_->cacheEnabled);
                 auto pairStr = [](const std::string& k) {
                     if (k == "t") return CoolProp::iT;
                     if (k == "p") return CoolProp::iP;
@@ -1946,6 +1970,7 @@ void ExpressionEvaluator::evaluateChemEquilCall(const ProcedureCall& call) {
 }
 
 ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) {
+    endInterruptedEvaluation();
     std::string funcName = func.name;
     std::transform(funcName.begin(), funcName.end(), funcName.begin(), ::tolower);
     
@@ -2220,8 +2245,10 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
     // The concentration of a solution depends on the unknowns of the block (its gradient is not zero): only then does the
     // property have a derivative with respect to it to add (a finite difference, massFractionDerivative); a constant
     // concentration costs nothing more than the test of its gradient, and none when only the residuals are needed.
-    const bool concentrationVaries = solution && !residualOnly_ &&
-        std::any_of(concentration.gradient.begin(), concentration.gradient.end(), [](double g) { return g != 0.0; });
+    const auto varies = [this](const ADValue& v) {
+        return !residualOnly_ && std::any_of(v.gradient.begin(), v.gradient.end(), [](double g) { return g != 0.0; });
+    };
+    const bool concentrationVaries = solution && varies(concentration);
 
     // True when the pressure was injected below (single-input call of an ideal gas or of an incompressible): it is
     // an internal constant, not a user input, so it must be the same in every pass — never clamped, never checked
@@ -2695,6 +2722,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
         double dResult_dInput1 = 0.0;
         double dResult_dInput2 = 0.0;
         double dResult_dFraction = 0.0;   // mass fraction of an incompressible solution that depends on the unknowns
+        const bool inputVaries[2] = {varies(inputValues[0]), varies(inputValues[1])};   // the derivative with respect to a given input is not used
         
         // An ideal gas: the ideal-gas part of its CoolProp equation of state, with exact derivatives
         // (src/ideal_gas.cpp). Neither the configured backend nor the PropsSI fallback applies.
@@ -2708,10 +2736,10 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
         bool usedAbstractState = false;
         if (coolpropConfig_->useAbstractState) {
             try {
-                auto startAS = std::chrono::high_resolution_clock::now();
+                TimedCall timed(g_profilingStats.abstractState_calls, g_profilingStats.abstractState_time);
                 
                 auto state = g_abstractStateCache.getOrCreate(
-                    coolpropConfig_->getBackendString(), cpFluidName);
+                    coolpropConfig_->getBackendString(), cpFluidName, coolpropConfig_->cacheEnabled);
                 if (solution) setMassFraction(*state, massFraction);
                 
                 // Determine input pair and canonical ordering
@@ -2728,10 +2756,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 }
                 if (!singlePhaseQuality) result = getOutputValue(*state, outputInfo.param);
                 
-                auto endAS = std::chrono::high_resolution_clock::now();
-                g_profilingStats.abstractState_calls++;
-                g_profilingStats.abstractState_time_ms +=
-                    std::chrono::duration<double, std::milli>(endAS - startAS).count();
+                timed.stop();
                 
                 if (!std::isfinite(result)) {
                     std::ostringstream oss;
@@ -2744,8 +2769,9 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 }
                 
                 // ── Derivatives (none outside the saturation dome: the quality is a constant there) ──
-                if (!residualOnly_ && !singlePhaseQuality) {
-                    bool derivOk = false;
+                if (!singlePhaseQuality && (inputVaries[0] || inputVaries[1] || concentrationVaries)) {
+                    double* const derivative[2] = {&dResult_dInput1, &dResult_dInput2};
+                    bool exact = false;   // the derivatives are known: no difference is needed
 
                     // Inside the saturation dome of a pure fluid: the exact derivatives of the lever rule (pseudo-pure
                     // fluids, mixtures and the tabular backends keep the path below)
@@ -2753,116 +2779,59 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                         coolpropConfig_->getBackendString() == "HEOS" && state->phase() == CoolProp::iphase_twophase &&
                         g_abstractStateCache.isPureFluid(cpFluidName)) {
                         try {
-                            auto sat = g_abstractStateCache.getOrCreateSaturation(coolpropConfig_->getBackendString(), cpFluidName);
-                            derivOk = twoPhaseDerivatives(*state, *sat, outputInfo.param, input1Param, input2Param,
-                                                          dResult_dInput1, dResult_dInput2);
-                            if (derivOk) g_profilingStats.analyticalDeriv_calls++;
+                            auto sat = g_abstractStateCache.getOrCreateSaturation(coolpropConfig_->getBackendString(), cpFluidName,
+                                                                                  coolpropConfig_->cacheEnabled);
+                            exact = twoPhaseDerivatives(*state, *sat, outputInfo.param, input1Param, input2Param,
+                                                        dResult_dInput1, dResult_dInput2);
+                            if (exact) g_profilingStats.analyticalDeriv_calls++;
                         } catch (const std::exception&) {
-                            derivOk = false;   // e.g. no saturation state at this temperature: the path below
+                            exact = false;   // e.g. no saturation state at this temperature: the path below
                         }
                     }
 
-                    if (!derivOk && coolpropConfig_->enableAnalyticalDerivatives) {
-                        // Analytical derivatives via first_partial_deriv() with
-                        // forward-FD consistency check.  CoolProp's analytical
-                        // derivatives can be wildly wrong near phase boundaries
-                        // for pseudo-pure / mixture fluids (e.g. Air).  We
-                        // validate by comparing against a quick forward-FD and
-                        // fall back to the forward-FD values when they disagree.
+                    // Elsewhere, for the inputs that depend on an unknown: CoolProp's analytical derivatives when forward
+                    // differences confirm them. They can be wildly wrong near the phase boundaries of pseudo-pure fluids
+                    // and mixtures (e.g. Air): when one of them is, the state is suspect and the differences replace both.
+                    const double step[2] = {std::max(1e-6 * std::abs(val1), 1e-8), std::max(1e-6 * std::abs(val2), 1e-8)};
+                    const auto moved = [&](int i, double change) {
+                        double v1 = 0.0, v2 = 0.0;
+                        CoolProp::generate_update_pair(input1Param, i ? val1 : val1 + change, input2Param, i ? val2 + change : val2, v1, v2);
+                        state->update(ipair, v1, v2);
+                        return getOutputValue(*state, outputInfo.param);
+                    };
+                    const auto finiteOrZero = [](double d) { return std::isfinite(d) ? d : 0.0; };
+                    if (!exact && coolpropConfig_->enableAnalyticalDerivatives) {
+                        constexpr double kConsistency = 0.05;   // relative
+                        double analytical[2] = {0.0, 0.0}, forward[2] = {0.0, 0.0};
                         try {
-                            auto dStart = std::chrono::high_resolution_clock::now();
-                            double ad1 = state->first_partial_deriv(
-                                outputInfo.param, input1Param, input2Param);
-                            double ad2 = state->first_partial_deriv(
-                                outputInfo.param, input2Param, input1Param);
-                            auto dEnd = std::chrono::high_resolution_clock::now();
-                            g_profilingStats.analyticalDeriv_calls++;
-                            g_profilingStats.abstractState_time_ms +=
-                                std::chrono::duration<double, std::milli>(dEnd - dStart).count();
-                            
-                            if (!std::isfinite(ad1) || !std::isfinite(ad2)) {
-                                throw std::runtime_error("Non-finite analytical derivative");
+                            {   // both at the nominal state, before it moves
+                                const TimedCall derivatives(g_profilingStats.analyticalDeriv_calls, g_profilingStats.abstractState_time);
+                                if (inputVaries[0]) analytical[0] = state->first_partial_deriv(outputInfo.param, input1Param, input2Param);
+                                if (inputVaries[1]) analytical[1] = state->first_partial_deriv(outputInfo.param, input2Param, input1Param);
                             }
-                            
-                            // Forward-FD consistency check (2 extra state evaluations)
-                            const double relEps = 1e-6;
-                            const double absEps = 1e-8;
-                            const double consistencyTol = 0.05; // 5% relative tolerance
-                            
-                            double step1 = std::max(relEps * std::abs(val1), absEps);
-                            double step2 = std::max(relEps * std::abs(val2), absEps);
-                            
-                            double p1v1, p1v2, p2v1, p2v2;
-                            CoolProp::generate_update_pair(
-                                input1Param, val1 + step1, input2Param, val2, p1v1, p1v2);
-                            state->update(ipair, p1v1, p1v2);
-                            double fd1 = (getOutputValue(*state, outputInfo.param) - result) / step1;
-                            
-                            CoolProp::generate_update_pair(
-                                input1Param, val1, input2Param, val2 + step2, p2v1, p2v2);
-                            state->update(ipair, p2v1, p2v2);
-                            double fd2 = (getOutputValue(*state, outputInfo.param) - result) / step2;
-                            
-                            // Check consistency for both inputs
-                            bool consistent = true;
-                            double maxAbs1 = std::max(std::abs(ad1), std::abs(fd1));
-                            if (maxAbs1 > 1e-15 &&
-                                std::abs(ad1 - fd1) / maxAbs1 > consistencyTol)
-                                consistent = false;
-                            double maxAbs2 = std::max(std::abs(ad2), std::abs(fd2));
-                            if (maxAbs2 > 1e-15 &&
-                                std::abs(ad2 - fd2) / maxAbs2 > consistencyTol)
-                                consistent = false;
-                            
-                            if (consistent) {
-                                // Analytical derivatives are accurate — use them
-                                dResult_dInput1 = ad1;
-                                dResult_dInput2 = ad2;
-                            } else {
-                                // Analytical derivatives inaccurate (likely near
-                                // phase boundary) — use forward-FD instead
-                                dResult_dInput1 = std::isfinite(fd1) ? fd1 : 0.0;
-                                dResult_dInput2 = std::isfinite(fd2) ? fd2 : 0.0;
+                            if (std::isfinite(analytical[0]) && std::isfinite(analytical[1])) {
+                                bool consistent = true;
+                                for (int i = 0; i < 2; ++i) {
+                                    if (!inputVaries[i]) continue;
+                                    forward[i] = (moved(i, step[i]) - result) / step[i];
+                                    const double largest = std::max(std::abs(analytical[i]), std::abs(forward[i]));
+                                    if (largest > 1e-15 && std::abs(analytical[i] - forward[i]) / largest > kConsistency) consistent = false;
+                                }
+                                for (int i = 0; i < 2; ++i) *derivative[i] = consistent ? analytical[i] : finiteOrZero(forward[i]);
+                                exact = true;
                             }
-                            derivOk = true;
+                        } catch (...) {}   // no derivative, or no state ahead: central differences, or none
+                    }
+                    for (int i = 0; i < 2 && !exact; ++i) {
+                        if (!inputVaries[i]) continue;
+                        try {
+                            const double plus = moved(i, step[i]);
+                            *derivative[i] = finiteOrZero((plus - moved(i, -step[i])) / (2.0 * step[i]));
                         } catch (...) {
-                            // first_partial_deriv threw — fall through to FD
+                            *derivative[i] = 0.0;
                         }
                     }
-                    
-                    if (!derivOk) {
-                        // FD derivatives via AbstractState (central differences)
-                        const double relEps = 1e-6;
-                        const double absEps = 1e-8;
-                        double step1 = std::max(relEps * std::abs(val1), absEps);
-                        double step2 = std::max(relEps * std::abs(val2), absEps);
-                        
-                        try {
-                            double p1v1, p1v2, m1v1, m1v2;
-                            CoolProp::generate_update_pair(input1Param, val1 + step1, input2Param, val2, p1v1, p1v2);
-                            state->update(ipair, p1v1, p1v2);
-                            double rp1 = getOutputValue(*state, outputInfo.param);
-                            CoolProp::generate_update_pair(input1Param, val1 - step1, input2Param, val2, m1v1, m1v2);
-                            state->update(ipair, m1v1, m1v2);
-                            double rm1 = getOutputValue(*state, outputInfo.param);
-                            dResult_dInput1 = (std::isfinite(rp1) && std::isfinite(rm1)) ? (rp1 - rm1) / (2.0 * step1) : 0.0;
-                        } catch (...) {
-                            dResult_dInput1 = 0.0;
-                        }
-                        try {
-                            double p2v1, p2v2, m2v1, m2v2;
-                            CoolProp::generate_update_pair(input1Param, val1, input2Param, val2 + step2, p2v1, p2v2);
-                            state->update(ipair, p2v1, p2v2);
-                            double rp2 = getOutputValue(*state, outputInfo.param);
-                            CoolProp::generate_update_pair(input1Param, val1, input2Param, val2 - step2, m2v1, m2v2);
-                            state->update(ipair, m2v1, m2v2);
-                            double rm2 = getOutputValue(*state, outputInfo.param);
-                            dResult_dInput2 = (std::isfinite(rp2) && std::isfinite(rm2)) ? (rp2 - rm2) / (2.0 * step2) : 0.0;
-                        } catch (...) {
-                            dResult_dInput2 = 0.0;
-                        }
-                    }
-                    
+
                     // Derivative with respect to the concentration of the solution, on the same state: two more updates
                     // at the nominal inputs (the fraction is set before each; the next call sets its own).
                     if (concentrationVaries) {
@@ -2875,7 +2844,6 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                         }, massFraction, limits.xMin, limits.xMax);
                     }
                 }
-                // else: residualOnly_ → derivatives stay 0
                 
                 usedAbstractState = true;
             } catch (const std::exception& e) {
@@ -2921,20 +2889,17 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 throw std::runtime_error(oss.str());
             }
             
-            if (!residualOnly_ && !singlePhaseQuality) {
-                const double relEps = 1e-6;
-                const double absEps = 1e-8;
-                double step1 = std::max(relEps * std::abs(val1), absEps);
-                double step2 = std::max(relEps * std::abs(val2), absEps);
-                
-                double resultPlus1 = timedPropsSI(outputStr, input1Str, val1 + step1, input2Str, val2, propsName);
-                double resultMinus1 = timedPropsSI(outputStr, input1Str, val1 - step1, input2Str, val2, propsName);
-                dResult_dInput1 = (std::isfinite(resultPlus1) && std::isfinite(resultMinus1)) ? (resultPlus1 - resultMinus1) / (2.0 * step1) : 0.0;
-                
-                double resultPlus2 = timedPropsSI(outputStr, input1Str, val1, input2Str, val2 + step2, propsName);
-                double resultMinus2 = timedPropsSI(outputStr, input1Str, val1, input2Str, val2 - step2, propsName);
-                dResult_dInput2 = (std::isfinite(resultPlus2) && std::isfinite(resultMinus2)) ? (resultPlus2 - resultMinus2) / (2.0 * step2) : 0.0;
-                
+            if (!singlePhaseQuality) {
+                for (int i = 0; i < 2; ++i) {
+                    if (!inputVaries[i]) continue;
+                    const double step = std::max(1e-6 * std::abs(i ? val2 : val1), 1e-8);
+                    const auto moved = [&](double change) {
+                        return timedPropsSI(outputStr, input1Str, i ? val1 : val1 + change, input2Str, i ? val2 + change : val2, propsName);
+                    };
+                    const double difference = (moved(step) - moved(-step)) / (2.0 * step);
+                    (i ? dResult_dInput2 : dResult_dInput1) = std::isfinite(difference) ? difference : 0.0;
+                }
+
                 // Derivative with respect to the concentration of the solution (see the AbstractState path)
                 if (concentrationVaries) {
                     const FluidLimits limits =
@@ -3481,7 +3446,7 @@ EvaluationResult BlockEvaluator::evaluate(const std::vector<double>& x,
     
     if (timed) {
         const auto eval_end = std::chrono::high_resolution_clock::now();
-        g_profilingStats.block_eval_time_ms += std::chrono::duration<double, std::milli>(eval_end - eval_start).count();
+        g_profilingStats.block_eval_time.add(eval_end - eval_start);
     }
     
     return result;
@@ -3798,12 +3763,14 @@ void ProceduralEvaluator::execute(ExpressionEvaluator& eval, const StmtPtr& stmt
             if (jump.pending) break;   // a GOTO out of the loop
             ADValue cond = eval.evaluate(ru.condition);
             if (cond.value > 0.5) break;
+            endInterruptedEvaluation();
             if (iter >= kMaxRepeatIterations)
                 throw std::runtime_error("REPEAT loop in " + jump.routine + " (line " + std::to_string(stmt->sourceLineNumber) +
                                          ") did not end after " + std::to_string(kMaxRepeatIterations) +
                                          " iterations: an UNTIL condition that never becomes true?");
         }
     } else if (stmt->is<Goto>()) {
+        endInterruptedEvaluation();
         if (++jump.executed > kMaxGotos)
             throw std::runtime_error("more than " + std::to_string(kMaxGotos) + " GOTO statements executed in " + jump.routine +
                                      " (the last one at line " + std::to_string(stmt->sourceLineNumber) +

@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "coolsolve/runner.h"
 #include "coolsolve/variable_inference.h"
+#include "expected_solutions.h"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -54,21 +55,9 @@ struct RobustnessResult {
     double initialResidualNorm = -1.0;
     double finalResidualNorm = -1.0;
 
-    // Block count statistics
-    int totalBlocks = 0;              ///< Total blocks from structural analysis
-    int originalMultiVarBlocks = 0;   ///< Blocks with size > 1 before reduction
-    int effectiveMultiVarBlocks = 0;  ///< Blocks with size > 1 after reduction
-    int reductionAppliedCount = 0;    ///< Number of blocks where reduction was applied
-    int totalOriginalVars = 0;        ///< Sum of original block sizes (multi-var blocks only)
-    int totalReducedVars = 0;         ///< Sum of reduced block sizes (multi-var blocks only)
 
     // Pipeline summary (per-solver attempt results for the first failed block, or overall winner)
     std::string pipelineSummary;      ///< e.g. "Newton:FAIL→TR:OK" or "Newton:OK"
-
-    // Re-decomposition stats
-    int redecompositionCount = 0;     ///< Number of blocks where re-decomposition was applied
-    int totalSubBlocks = 0;           ///< Total sub-blocks created by re-decomposition
-    std::string redecompDetail;       ///< e.g. "56→13[15,1,1,...,1]"
 
     /// Short status string for compact table display
     std::string compactStatus() const {
@@ -98,86 +87,17 @@ struct SolverConfig {
     std::vector<coolsolve::SolverStrategy> pipeline;
     bool useInitials;
     bool enableTearing;
-    bool enableSymbolicReduction = false;
     int trBroydenRecomputeInterval = 0;  // hybrd-style TrustRegion Broyden reuse (0 = legacy/disabled)
-    int multiStartNumCores = 1;          // 1 = sequential multi-start (default); 0/N>1 = parallel
+    bool tryHarder = false;              // SolverOptions::deepSearch
     // Globalisation strategy when the pipeline contains Kinsol (linesearch/picard/fp).
     coolsolve::KinsolGlobalStrategy kinsolStrategy = coolsolve::KinsolGlobalStrategy::LineSearch;
     bool enableEquationScaling = false;  // equilibrated Newton steps (SolverOptions::enableEquationScaling)
 };
 
-static bool shouldSkipFile(const fs::path& filepath) {
-    std::ifstream file(filepath, std::ios::binary);
-    if (!file.is_open()) return true;
-    char header[100] = {0};
-    file.read(header, 99);
-    std::string headerStr(header);
-    if (headerStr.substr(0, 5) == "{\\rtf") return true;
-    if (headerStr.find("$bookmark") != std::string::npos ||
-        headerStr.find("module") != std::string::npos ||
-        headerStr.find("MODULE") != std::string::npos) {
-        return true;
-    }
-    return false;
-}
-
-static std::vector<fs::path> findFiles(const fs::path& directory) {
-    std::vector<fs::path> files;
-    if (!fs::exists(directory)) return files;
-    for (const auto& entry : fs::directory_iterator(directory)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".eescode") {
-            if (!shouldSkipFile(entry.path())) {
-                files.push_back(entry.path());
-            }
-        }
-    }
-    std::sort(files.begin(), files.end());
-    return files;
-}
-
 /// Extract block-count and pipeline stats from a SolveResult into a RobustnessResult.
 static void extractBlockAndPipelineInfo(
         RobustnessResult& res,
-        const coolsolve::SolveResult& solveResult,
-        const coolsolve::StructuralAnalysisResult& analysis) {
-    res.totalBlocks = static_cast<int>(analysis.blocks.size());
-
-    // Count multi-var blocks and reduction stats
-    for (const auto& br : solveResult.blockResults) {
-        if (br.originalSize > 1) {
-            res.originalMultiVarBlocks++;
-            res.totalOriginalVars += br.originalSize;
-            if (br.symbolicReductionApplied) {
-                res.reductionAppliedCount++;
-                res.totalReducedVars += br.reducedSize;
-                if (br.redecompositionApplied && br.numSubBlocks > 1) {
-                    // Re-decomposition splits the reduced block into sub-blocks
-                    res.redecompositionCount++;
-                    res.totalSubBlocks += br.numSubBlocks;
-                    // Count effective multi-var sub-blocks
-                    for (int sz : br.subBlockSizes) {
-                        if (sz > 1) res.effectiveMultiVarBlocks++;
-                    }
-                    // Build detail string: "56→13[15,1,1,...,1]"
-                    std::ostringstream ds;
-                    ds << br.reducedSize << "→" << br.numSubBlocks << "[";
-                    for (size_t si = 0; si < br.subBlockSizes.size(); ++si) {
-                        if (si > 0) ds << ",";
-                        ds << br.subBlockSizes[si];
-                    }
-                    ds << "]";
-                    if (!res.redecompDetail.empty()) res.redecompDetail += " ";
-                    res.redecompDetail += ds.str();
-                } else {
-                    if (br.reducedSize > 1) res.effectiveMultiVarBlocks++;
-                }
-            } else {
-                res.totalReducedVars += br.originalSize;
-                res.effectiveMultiVarBlocks++;
-            }
-        }
-    }
-
+        const coolsolve::SolveResult& solveResult) {
     // Build pipeline summary from the first interesting block
     // (either the failed block, or the most-recently-attempted multi-var block)
     for (const auto& br : solveResult.blockResults) {
@@ -198,7 +118,7 @@ static void extractBlockAndPipelineInfo(
                 break;
             }
             // Keep updating with the latest multi-var block's summary
-            if (br.originalSize > 1) {
+            if (br.size > 1) {
                 res.pipelineSummary = ps.str();
             }
         }
@@ -222,9 +142,8 @@ static RobustnessResult testFile(const fs::path& filepath, const SolverConfig& c
     opts.solverPipeline = cfg.pipeline;
     opts.pipelineMode = coolsolve::SolverPipelineMode::Sequential;
     opts.enableTearing = cfg.enableTearing;
-    opts.enableSymbolicReduction = cfg.enableSymbolicReduction;
     opts.trBroydenRecomputeInterval = cfg.trBroydenRecomputeInterval;
-    opts.multiStartNumCores = cfg.multiStartNumCores;
+    opts.deepSearch = cfg.tryHarder;
     opts.kinsolGlobalStrategy = cfg.kinsolStrategy;
     opts.enableEquationScaling = cfg.enableEquationScaling;
 
@@ -270,7 +189,7 @@ static RobustnessResult testFile(const fs::path& filepath, const SolverConfig& c
             res.solveOk = solveResult.success;
             res.totalIterations = solveResult.totalIterations;
 
-            extractBlockAndPipelineInfo(res, solveResult, analysis);
+            extractBlockAndPipelineInfo(res, solveResult);
 
             if (!solveResult.success) {
                 res.errorMsg = solveResult.errorMessage;
@@ -279,7 +198,7 @@ static RobustnessResult testFile(const fs::path& filepath, const SolverConfig& c
                 for (const auto& br : solveResult.blockResults) {
                     if (!br.success) {
                         res.failedBlockIndex = static_cast<int>(br.id);
-                        res.failedBlockSize = br.originalSize;
+                        res.failedBlockSize = br.size;
                         res.finalResidualNorm = br.maxResidual;
                         break;
                     }
@@ -299,7 +218,7 @@ static RobustnessResult testFile(const fs::path& filepath, const SolverConfig& c
         if (runner.isAnalysisSuccess()) {
             res.totalIterations = runner.getSolveResult().totalIterations;
 
-            extractBlockAndPipelineInfo(res, runner.getSolveResult(), runner.getAnalysisResult());
+            extractBlockAndPipelineInfo(res, runner.getSolveResult());
 
             if (!ok) {
                 res.errorMsg = runner.getSolveResult().errorMessage;
@@ -308,7 +227,7 @@ static RobustnessResult testFile(const fs::path& filepath, const SolverConfig& c
                 for (const auto& br : runner.getSolveResult().blockResults) {
                     if (!br.success) {
                         res.failedBlockIndex = static_cast<int>(br.id);
-                        res.failedBlockSize = br.originalSize;
+                        res.failedBlockSize = br.size;
                         res.finalResidualNorm = br.maxResidual;
                         break;
                     }
@@ -334,7 +253,11 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
         exDir = fs::path(envDir);
 
     REQUIRE(fs::exists(exDir));
-    auto files = findFiles(exDir);
+    auto files = modelFiles(exDir);
+    files.erase(std::remove_if(files.begin(), files.end(), [](const fs::path& file) {   // they do not parse
+        const auto known = KNOWN_FAILURES.find(file.filename().string());
+        return known != KNOWN_FAILURES.end() && known->second == kNeedsModule;
+    }), files.end());
     REQUIRE(!files.empty());
 
     // Define solver configurations to test
@@ -359,7 +282,7 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
 
         {"TrustRegion + Hybrd K=5 (with initials)",
          {coolsolve::SolverStrategy::TrustRegion},
-         true, false, false, 5},
+         true, false, 5},
 
         {"LevenbergMarquardt only (with initials)",
          {coolsolve::SolverStrategy::LevenbergMarquardt},
@@ -384,25 +307,7 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
           coolsolve::SolverStrategy::BisectionND,
           coolsolve::SolverStrategy::Homotopy,
           coolsolve::SolverStrategy::Partitioned},
-         true, true, false},
-
-        {"Default + SymbolicReduction (with initials)",
-         {coolsolve::SolverStrategy::Newton,
-          coolsolve::SolverStrategy::TrustRegion,
-          coolsolve::SolverStrategy::LevenbergMarquardt,
-          coolsolve::SolverStrategy::BisectionND,
-          coolsolve::SolverStrategy::Homotopy,
-          coolsolve::SolverStrategy::Partitioned},
-         true, false, true},
-
-        {"Default + Tearing + SymbolicReduction (with initials)",
-         {coolsolve::SolverStrategy::Newton,
-          coolsolve::SolverStrategy::TrustRegion,
-          coolsolve::SolverStrategy::LevenbergMarquardt,
-          coolsolve::SolverStrategy::BisectionND,
-          coolsolve::SolverStrategy::Homotopy,
-          coolsolve::SolverStrategy::Partitioned},
-         true, true, true},
+         true, true},
 
         {"Default + EquationScaling (with initials)",
          {coolsolve::SolverStrategy::Newton,
@@ -411,7 +316,7 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
           coolsolve::SolverStrategy::BisectionND,
           coolsolve::SolverStrategy::Homotopy,
           coolsolve::SolverStrategy::Partitioned},
-         true, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::LineSearch, true},
+         true, false, 0, false, coolsolve::KinsolGlobalStrategy::LineSearch, true},
 
         // -- Without initials --
         {"Default pipeline (NO initials)",
@@ -433,7 +338,7 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
 
         {"TrustRegion + Hybrd K=5 (NO initials)",
          {coolsolve::SolverStrategy::TrustRegion},
-         false, false, false, 5},
+         false, false, 5},
 
         {"LevenbergMarquardt only (NO initials)",
          {coolsolve::SolverStrategy::LevenbergMarquardt},
@@ -458,25 +363,7 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
           coolsolve::SolverStrategy::BisectionND,
           coolsolve::SolverStrategy::Homotopy,
           coolsolve::SolverStrategy::Partitioned},
-         false, true, false},
-
-        {"Default + SymbolicReduction (NO initials)",
-         {coolsolve::SolverStrategy::Newton,
-          coolsolve::SolverStrategy::TrustRegion,
-          coolsolve::SolverStrategy::LevenbergMarquardt,
-          coolsolve::SolverStrategy::BisectionND,
-          coolsolve::SolverStrategy::Homotopy,
-          coolsolve::SolverStrategy::Partitioned},
-         false, false, true},
-
-        {"Default + Tearing + SymbolicReduction (NO initials)",
-         {coolsolve::SolverStrategy::Newton,
-          coolsolve::SolverStrategy::TrustRegion,
-          coolsolve::SolverStrategy::LevenbergMarquardt,
-          coolsolve::SolverStrategy::BisectionND,
-          coolsolve::SolverStrategy::Homotopy,
-          coolsolve::SolverStrategy::Partitioned},
-         false, true, true},
+         false, true},
 
         {"Default + EquationScaling (NO initials)",
          {coolsolve::SolverStrategy::Newton,
@@ -485,30 +372,12 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
           coolsolve::SolverStrategy::BisectionND,
           coolsolve::SolverStrategy::Homotopy,
           coolsolve::SolverStrategy::Partitioned},
-         false, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::LineSearch, true},
+         false, false, 0, false, coolsolve::KinsolGlobalStrategy::LineSearch, true},
 
-        // -- Multi-start (parallel) without initials --
-        // Exercises the parallel multi-start path (roadmap §4.2). Candidates
-        // run concurrently (numCores = 0 → auto).  Compared against the plain
-        // "Default pipeline (NO initials)" config above to confirm parallel
-        // mode is non-regressive and rescues the same models.
-        {"Default + MultiStart parallel (NO initials)",
-         {coolsolve::SolverStrategy::Newton,
-          coolsolve::SolverStrategy::TrustRegion,
-          coolsolve::SolverStrategy::LevenbergMarquardt,
-          coolsolve::SolverStrategy::BisectionND,
-          coolsolve::SolverStrategy::Homotopy,
-          coolsolve::SolverStrategy::Partitioned},
-         false, false, false, 0, 0},
+        // -- The policy of the button: the ladder of attempts on a block that Newton does not solve --
+        {"Try Harder (with initials)", {coolsolve::SolverStrategy::Newton}, true, false, 0, true},
 
-        {"Default + MultiStart parallel (with initials)",
-         {coolsolve::SolverStrategy::Newton,
-          coolsolve::SolverStrategy::TrustRegion,
-          coolsolve::SolverStrategy::LevenbergMarquardt,
-          coolsolve::SolverStrategy::BisectionND,
-          coolsolve::SolverStrategy::Homotopy,
-          coolsolve::SolverStrategy::Partitioned},
-         true, false, false, 0, 0},
+        {"Try Harder (NO initials)", {coolsolve::SolverStrategy::Newton}, false, false, 0, true},
 
         // -- KINSOL (SUNDIALS-style), one config per globalisation strategy --
         // Exercises the in-tree KINSOL port (src/solver_kinsol.cpp): inexact
@@ -518,27 +387,27 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
         // existing single-solver configs above.
         {"KINSOL linesearch (with initials)",
          {coolsolve::SolverStrategy::Kinsol},
-         true, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::LineSearch},
+         true, false, 0, false, coolsolve::KinsolGlobalStrategy::LineSearch},
 
         {"KINSOL picard (with initials)",
          {coolsolve::SolverStrategy::Kinsol},
-         true, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::Picard},
+         true, false, 0, false, coolsolve::KinsolGlobalStrategy::Picard},
 
         {"KINSOL fp/Anderson (with initials)",
          {coolsolve::SolverStrategy::Kinsol},
-         true, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::FixedPoint},
+         true, false, 0, false, coolsolve::KinsolGlobalStrategy::FixedPoint},
 
         {"KINSOL linesearch (NO initials)",
          {coolsolve::SolverStrategy::Kinsol},
-         false, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::LineSearch},
+         false, false, 0, false, coolsolve::KinsolGlobalStrategy::LineSearch},
 
         {"KINSOL picard (NO initials)",
          {coolsolve::SolverStrategy::Kinsol},
-         false, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::Picard},
+         false, false, 0, false, coolsolve::KinsolGlobalStrategy::Picard},
 
         {"KINSOL fp/Anderson (NO initials)",
          {coolsolve::SolverStrategy::Kinsol},
-         false, false, false, 0, 1, coolsolve::KinsolGlobalStrategy::FixedPoint},
+         false, false, 0, false, coolsolve::KinsolGlobalStrategy::FixedPoint},
     };
 
     // Collect results: configs x files
@@ -591,8 +460,8 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
 
     // ---- Summary table ----
     report << "## Summary: Solve Success Rate by Configuration\n\n";
-    report << "| # | Configuration | Initials | Tearing | SymReduc | Solved | Total | Rate | Avg time (s) |\n";
-    report << "|---:|---|:---:|:---:|:---:|---:|---:|---:|---:|\n";
+    report << "| # | Configuration | Initials | Tearing | Solved | Total | Rate | Avg time (s) |\n";
+    report << "|---:|---|:---:|:---:|---:|---:|---:|---:|\n";
     for (size_t ci = 0; ci < configs.size(); ++ci) {
         int solved = 0, total = 0;
         double totalTime = 0;
@@ -608,43 +477,11 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
                << " | " << configs[ci].label
                << " | " << (configs[ci].useInitials ? "Yes" : "No")
                << " | " << (configs[ci].enableTearing ? "Yes" : "No")
-               << " | " << (configs[ci].enableSymbolicReduction ? "Yes" : "No")
                << " | " << solved
                << " | " << total
                << " | " << std::fixed << std::setprecision(1) << rate << "%"
                << " | " << std::setprecision(3) << avgTime
                << " |\n";
-    }
-
-    // ---- Symbolic Reduction Impact ----
-    // Show block count changes for configs that have symbolic reduction enabled
-    bool anyReductionConfig = false;
-    for (const auto& cfg : configs) {
-        if (cfg.enableSymbolicReduction) { anyReductionConfig = true; break; }
-    }
-    if (anyReductionConfig) {
-        report << "\n## Symbolic Reduction Impact\n\n";
-        report << "For configurations with symbolic reduction enabled, shows how multi-variable blocks were reduced.\n\n";
-        report << "| File | Config | Blocks | MultiVar Blocks (orig→eff) | Variables (orig→reduced) | Reductions Applied | Re-decomposition |\n";
-        report << "|---|---|---:|---|---|---:|---|\n";
-
-        for (size_t ci = 0; ci < configs.size(); ++ci) {
-            if (!configs[ci].enableSymbolicReduction) continue;
-            for (size_t fi = 0; fi < files.size(); ++fi) {
-                if (fi >= allResults[ci].size()) continue;
-                const auto& r = allResults[ci][fi];
-                if (!r.analysisOk) continue;
-                if (r.reductionAppliedCount == 0 && r.originalMultiVarBlocks == 0) continue;
-                report << "| " << r.filename
-                       << " | " << configs[ci].label
-                       << " | " << r.totalBlocks
-                       << " | " << r.originalMultiVarBlocks << " → " << r.effectiveMultiVarBlocks
-                       << " | " << r.totalOriginalVars << " → " << r.totalReducedVars
-                       << " | " << r.reductionAppliedCount
-                       << " | " << (r.redecompositionCount > 0 ? r.redecompDetail : "—")
-                       << " |\n";
-            }
-        }
     }
 
     // ---- Helper lambda for compact cell content ----
@@ -679,6 +516,7 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
                 else if (sn == "Kinsol") sn = "Kin";
                 shortLabel += sn;
             }
+            if (configs[ci].tryHarder) shortLabel = "Try Harder";
             if (configs[ci].enableTearing) shortLabel += "+Tear";
             if (configs[ci].enableEquationScaling) shortLabel += "+EqScale";
             // Distinguish the three KINSOL globalisation modes in column headers.
@@ -727,6 +565,7 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
                 else if (sn == "Kinsol") sn = "Kin";
                 shortLabel += sn;
             }
+            if (configs[ci].tryHarder) shortLabel = "Try Harder";
             if (configs[ci].enableTearing) shortLabel += "+Tear";
             if (configs[ci].enableEquationScaling) shortLabel += "+EqScale";
             // Distinguish the three KINSOL globalisation modes in column headers.

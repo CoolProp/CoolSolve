@@ -201,49 +201,6 @@ std::vector<std::vector<int>> StructuralAnalyzer::buildDependencyGraph(
         }
     }
     
-    // ---- CALL output consistency edges ----
-    // When a procedure CALL has an output variable that is matched to a
-    // different equation (e.g. CALL output DT_min is matched to the
-    // constraint equation "DELTAT_pp = DT_min" rather than to the CALL
-    // equation itself), the two equations must be in the same SCC so the
-    // solver can enforce that the CALL-computed output equals the
-    // constrained value.  Add an artificial back-edge from the non-CALL
-    // equation to the primary CALL equation to create this cycle.
-    for (int eq = 0; eq < numEq; ++eq) {
-        if (!equations[eq].procedureCall) continue;
-        
-        const auto& call = *equations[eq].procedureCall;
-        // Only process the primary CALL equation (the first one of this CALL — all
-        // sibling output equations share the same procedureCall and callId, so
-        // deduplicate by checking if the previous equation is the same CALL).
-        if (eq > 0 && equations[eq - 1].callId == equations[eq].callId) {
-            continue;  // Skip sibling CALL equations; only process the first
-        }
-        
-        // For each output variable of this CALL
-        for (const auto& outVar : call.outputVars) {
-            std::string outName = outVar.flattenedName();
-            auto it = varToEq.find(outName);
-            if (it == varToEq.end()) continue;
-            
-            int otherEq = it->second;
-            // If this output is matched to a different equation (not one of
-            // the sibling CALL equations of this same CALL), add a
-            // back-edge from that equation to this CALL equation.
-            if (otherEq != eq) {
-                bool isSiblingCall = false;
-                // Check if otherEq is a sibling CALL equation (same CALL)
-                if (equations[otherEq].callId == equations[eq].callId) {
-                    isSiblingCall = true;
-                }
-                if (!isSiblingCall) {
-                    // Add back-edge: otherEq depends on this CALL
-                    adj[otherEq].push_back(eq);
-                }
-            }
-        }
-    }
-    
     return adj;
 }
 
@@ -410,91 +367,6 @@ BlockTearSetResult computeBlockTearSet(const Block& block, const IR& ir) {
     return result;
 }
 
-// ============================================================================
-// Re-Decompose a Reduced Block into Sub-SCCs
-// ============================================================================
-
-std::vector<Block> StructuralAnalyzer::redecomposeBlock(
-    const std::vector<int>& reducedEquationIds,
-    const std::vector<std::string>& reducedVariables,
-    const IR& ir,
-    const StructuralAnalysisResult& analysis)
-{
-    const size_t k = reducedEquationIds.size();
-    if (k <= 1) {
-        // Trivial: size 0 or 1 — return a single block
-        Block b;
-        b.id = 0;
-        b.equationIds = reducedEquationIds;
-        b.variables = reducedVariables;
-        return {b};
-    }
-
-    const auto& equations = ir.getEquations();
-
-    // Build local output mapping: localIndex → output variable name
-    // using the global matching from the original structural analysis.
-    std::vector<std::string> localOutput(k);
-    for (size_t i = 0; i < k; ++i) {
-        int gid = reducedEquationIds[i];
-        if (gid >= 0 && gid < static_cast<int>(analysis.matching.size())) {
-            localOutput[i] = analysis.matching[gid];
-        }
-    }
-
-    // Build reverse map: variable name → local equation index
-    std::map<std::string, int, CaseInsensitiveLess> varToLocalIdx;
-    for (size_t i = 0; i < k; ++i) {
-        if (!localOutput[i].empty()) {
-            varToLocalIdx[localOutput[i]] = static_cast<int>(i);
-        }
-    }
-
-    // Build set of reduced variables for fast lookup
-    std::set<std::string, CaseInsensitiveLess> reducedVarSet(
-        reducedVariables.begin(), reducedVariables.end());
-
-    // Build local adjacency list: localEq i → localEq j
-    // if equation i references the output variable of equation j
-    std::vector<std::vector<int>> adj(k);
-    for (size_t i = 0; i < k; ++i) {
-        int gid = reducedEquationIds[i];
-        if (gid < 0 || gid >= static_cast<int>(equations.size())) continue;
-        const auto& vars = equations[gid].variables;
-        for (const auto& v : vars) {
-            // Skip if variable is not in the reduced block
-            if (!reducedVarSet.count(v)) continue;
-            // Skip if v is the output of equation i itself
-            if (CaseInsensitiveLess()(v, localOutput[i]) == false &&
-                CaseInsensitiveLess()(localOutput[i], v) == false) continue;
-            // Find which local equation produces v
-            auto it = varToLocalIdx.find(v);
-            if (it != varToLocalIdx.end() && it->second != static_cast<int>(i)) {
-                adj[i].push_back(it->second);
-            }
-        }
-    }
-
-    // Run Tarjan's SCC algorithm on the local graph
-    auto sccs = tarjanSCC(static_cast<int>(k), adj);
-
-    // Build sub-blocks in topological order
-    // tarjanSCC already returns SCCs in topological order (dependencies first)
-    std::vector<Block> subBlocks;
-    subBlocks.reserve(sccs.size());
-    for (size_t si = 0; si < sccs.size(); ++si) {
-        Block b;
-        b.id = static_cast<int>(si);
-        for (int localIdx : sccs[si]) {
-            b.equationIds.push_back(reducedEquationIds[localIdx]);
-            b.variables.push_back(localOutput[localIdx]);
-        }
-        subBlocks.push_back(std::move(b));
-    }
-
-    return subBlocks;
-}
-
 namespace {
 
 /// Sentence naming the string variables of `ir` that no equation sets (not the left side of an equation,
@@ -515,6 +387,81 @@ std::string stringsWithoutValue(const IR& ir) {
     if (names.empty()) return "";
     return ". String variable(s) with no value: " + names + " (a string gets its value from X$ = 'text', from "
            "another string variable or a string function, or from a CALL output)";
+}
+
+/**
+ * Why a system with as many equations as unknowns has no unique solution, from its matching (the coarse decomposition of
+ * Dulmage and Mendelsohn). The variables left without enough equations are those of the alternating paths from a variable
+ * without equation; the message names those that no equation gives (TO of `T = TO + 5`, not T). The equations that share too few
+ * unknowns are those of the paths from an equation without unknown.
+ */
+std::string singularityMessage(const IR& ir, const std::vector<std::string>& allVars,
+                               const std::map<std::string, int, CaseInsensitiveLess>& varNameToIndex,
+                               const std::vector<int>& matching, const std::vector<int>& unmatchedEquations) {
+    const auto& equations = ir.getEquations();
+    std::vector<int> equationOf(allVars.size(), -1);
+    std::vector<std::vector<int>> variablesOf(equations.size()), equationsWith(allVars.size());
+    for (size_t e = 0; e < equations.size(); ++e) {
+        if (matching[e] >= 0) equationOf[static_cast<size_t>(matching[e])] = static_cast<int>(e);
+        for (const auto& name : equations[e].variables)
+            if (const auto v = varNameToIndex.find(name); v != varNameToIndex.end()) {
+                variablesOf[e].push_back(v->second);
+                equationsWith[static_cast<size_t>(v->second)].push_back(static_cast<int>(e));
+            }
+    }
+
+    std::set<int> looseVariables, tightEquations;
+    std::vector<int> open;
+    for (size_t v = 0; v < allVars.size(); ++v)
+        if (equationOf[v] < 0) open.push_back(static_cast<int>(v));
+    while (!open.empty()) {
+        const int v = open.back();
+        open.pop_back();
+        if (!looseVariables.insert(v).second) continue;
+        for (const int e : equationsWith[static_cast<size_t>(v)])
+            if (matching[static_cast<size_t>(e)] >= 0) open.push_back(matching[static_cast<size_t>(e)]);
+    }
+    open = unmatchedEquations;
+    while (!open.empty()) {
+        const int e = open.back();
+        open.pop_back();
+        if (!tightEquations.insert(e).second) continue;
+        for (const int v : variablesOf[static_cast<size_t>(e)])
+            if (equationOf[static_cast<size_t>(v)] >= 0) open.push_back(equationOf[static_cast<size_t>(v)]);
+    }
+
+    std::set<std::string, CaseInsensitiveLess> given;   // on the left side of an equation, or by a CALL
+    for (const auto& equation : equations) {
+        if (equation.procedureCall)
+            for (const auto& out : equation.procedureCall->outputVars) given.insert(out.flattenedName());
+        else if (equation.lhs && equation.lhs->is<Variable>())
+            given.insert(equation.lhs->as<Variable>().flattenedName());
+    }
+    std::vector<std::string> loose, tight;
+    for (const bool all : {false, true})
+        for (const int v : looseVariables)
+            if (const std::string& name = allVars[static_cast<size_t>(v)]; loose.empty() || !all)
+                if (all || !given.count(name)) loose.push_back(name);
+    for (const bool data : {false, true})   // the data of the model (P = 1E5) after the relations
+        for (const int e : tightEquations) {
+            const EquationInfo& equation = equations[static_cast<size_t>(e)];
+            if ((equation.variables.size() < 2) == data && equation.sourceLine > 0)   // no line: added for an INTEGRAL
+                tight.push_back("\n  " + equation.originalText + " (line " + std::to_string(equation.sourceLine) + ")");
+        }
+
+    constexpr size_t kListed = 10;
+    const auto list = [&](const std::vector<std::string>& items, const char* separator, const char* more) {
+        std::string text;
+        for (size_t i = 0; i < std::min(items.size(), kListed); ++i) text += (i ? separator : "") + items[i];
+        return text + (items.size() > kListed ? more : "");
+    };
+    const size_t missing = unmatchedEquations.size();
+    std::ostringstream message;
+    message << "There are as many equations as unknowns, but no equation determines " << list(loose, ", ", ", ...")
+            << (loose.size() > missing ? " (" + std::to_string(missing) + (missing == 1 ? " equation" : " equations") + " missing)" : "")
+            << ": a name misspelt, or never given a value? And " << missing << (missing == 1 ? " equation is" : " equations are")
+            << " too many among:" << list(tight, "", "\n  ...");
+    return message.str();
 }
 
 }  // namespace
@@ -575,28 +522,16 @@ StructuralAnalysisResult StructuralAnalyzer::analyze(IR& ir) {
         }
     }
     
-    // Check for structural issues: unmatched equations indicate overdetermination
+    // As many equations as unknowns, but an equation without an unknown of its own leaves a variable that no equation
+    // determines: it would keep its guess value in a "solution" that meets every equation.
     if (!unmatchedEquations.empty()) {
-        std::ostringstream errMsg;
-        errMsg << "Structural singularity detected: " << unmatchedEquations.size() 
-               << " equation(s) could not be matched to any variable. ";
-        errMsg << "This typically means the system is overdetermined - ";
-        errMsg << "some variables are defined by multiple conflicting equations.\n";
-        errMsg << "Unmatched equations:\n";
-        
-        for (int eqId : unmatchedEquations) {
-            if (eqId < static_cast<int>(equations.size())) {
-                errMsg << "  - Equation " << eqId << ": " << equations[eqId].originalText << "\n";
-            }
-        }
-        
-        // Add warning but don't fail - let the solver catch the inconsistency
-        // This allows us to still attempt solving and report which equations fail
-        result.errorMessage = errMsg.str();
-        // Note: we don't set result.success = false here because the system might still
-        // be solvable if the redundant equations happen to be consistent
+        result.success = false;
+        const std::string strings = stringsWithoutValue(ir);
+        result.errorMessage = singularityMessage(ir, allVars, varNameToIndex, matchingIndices, unmatchedEquations) +
+                              (strings.empty() ? "" : "\n" + strings.substr(2));
+        return result;
     }
-    
+
     // Update IR with matching information
     auto& eqsMutable = const_cast<std::vector<EquationInfo>&>(ir.getEquations());
     for (int eq = 0; eq < numEq; ++eq) {

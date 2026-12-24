@@ -439,4 +439,101 @@ void initializeVariables(IR& ir) {
     }
 }
 
+namespace {
+
+/// The quantity keys of diagram::propertyCalls: CoolProp's code (of PropsSI, or of HAPropsSI for humid air) and the unit.
+std::optional<PropMapping> keyMapping(const std::string& key, bool humidAir) {
+    static const std::map<std::string, PropMapping> pure = {
+        {"T", {"T", UnitType::Temperature}},       {"p", {"P", UnitType::Pressure}},
+        {"h", {"H", UnitType::SpecificEnergy}},    {"s", {"S", UnitType::SpecificEntropy}},
+        {"u", {"U", UnitType::SpecificEnergy}},    {"v", {kVolumeCode, UnitType::SpecificVolume}},
+        {"rho", {"D", UnitType::Density}},         {"Q", {"Q", UnitType::Dimensionless}}};
+    static const std::map<std::string, PropMapping> air = {
+        {"T", {"T", UnitType::Temperature}},       {"p", {"P", UnitType::Pressure}},
+        {"W", {"W", UnitType::Dimensionless}},     {"RH", {"R", UnitType::Dimensionless}},
+        {"Twb", {"Twb", UnitType::Temperature}},   {"Tdp", {"Tdp", UnitType::Temperature}},
+        {"h", {"H", UnitType::SpecificEnergy}},    {"v", {"V", UnitType::SpecificVolume}}};
+    const auto& table = humidAir ? air : pure;
+    const auto found = table.find(key);
+    return found == table.end() ? std::nullopt : std::optional<PropMapping>(found->second);
+}
+
+std::string unitOr(const std::string& units, UnitType type) { return units.empty() ? getUnitString(type, UnitSystem{}) : units; }
+
+}  // namespace
+
+std::optional<double> computeStateValue(const std::string& fluidName, const std::string& key, double T_K, double P_Pa,
+                                        double third, const std::string& units) {
+    const auto fluid = FluidRegistry::getFluid(fluidName);
+    if (!fluid) return std::nullopt;
+    const bool humidAir = fluid->getType() == FluidType::HumidAir;
+    const auto mapping = keyMapping(key, humidAir);
+    if (!mapping) return std::nullopt;
+    double si = std::numeric_limits<double>::quiet_NaN();
+    if (mapping->code == "P") {
+        si = P_Pa;
+    } else if (humidAir) {
+        try {
+            si = mapping->code == "T" ? T_K : HumidAir::HAPropsSI(mapping->code, "T", T_K, "P", P_Pa, "R", std::isnan(third) ? 0.5 : third);
+        } catch (...) {
+        }
+    } else if (!std::isnan(third) && fluid->getType() == FluidType::Real) {
+        if (mapping->code == "Q") return third;
+        const bool volume = mapping->code == kVolumeCode;
+        try {
+            si = CoolProp::PropsSI(volume ? "D" : mapping->code, "P", P_Pa, "Q", third, fluid->getCoolPropName());
+            if (volume) si = 1.0 / si;
+        } catch (...) {
+        }
+        if (mapping->unitType == UnitType::SpecificEnergy) si += fluid->getReferenceState().h_offset;
+        if (mapping->unitType == UnitType::SpecificEntropy) si += fluid->getReferenceState().s_offset;
+    } else if (mapping->code == "T") {
+        si = T_K;
+    } else {
+        return computeThermoGuessAt(fluidName, mapping->code, T_K, P_Pa, units);
+    }
+    if (!std::isfinite(si)) return std::nullopt;
+    return UnitConverter::fromSI(si, mapping->unitType, unitOr(units, mapping->unitType));
+}
+
+std::optional<double> temperatureAt(const std::string& fluidName, double P_Pa, const std::string& key, double value,
+                                    const std::string& units) {
+    const auto fluid = FluidRegistry::getFluid(fluidName);
+    const auto mapping = keyMapping(key, false);
+    if (!fluid || fluid->getType() != FluidType::Real || !mapping) return std::nullopt;
+    double si = UnitConverter::toSI(value, mapping->unitType, unitOr(units, mapping->unitType));
+    if (mapping->unitType == UnitType::SpecificEnergy) si -= fluid->getReferenceState().h_offset;
+    if (mapping->unitType == UnitType::SpecificEntropy) si -= fluid->getReferenceState().s_offset;
+    try {
+        const double T = CoolProp::PropsSI("T", "P", P_Pa, mapping->code, si, fluid->getCoolPropName());
+        if (std::isfinite(T)) return T;
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
+std::optional<SaturationRange> saturationRange(const std::string& fluidName) {
+    const auto fluid = FluidRegistry::getFluid(fluidName);
+    if (!fluid || fluid->getType() != FluidType::Real) return std::nullopt;
+    try {
+        const std::string name = fluid->getCoolPropName();
+        const SaturationRange range{std::max(CoolProp::Props1SI(name, "Tmin"), CoolProp::Props1SI(name, "Ttriple")),
+                                    CoolProp::Props1SI(name, "Tcrit"), CoolProp::Props1SI(name, "pcrit")};
+        if (std::isfinite(range.Tmin_K) && std::isfinite(range.Tcrit_K) && std::isfinite(range.Pcrit_Pa)) return range;
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
+std::optional<double> saturationPressure(const std::string& fluidName, double T_K) {
+    const auto fluid = FluidRegistry::getFluid(fluidName);
+    if (!fluid || fluid->getType() != FluidType::Real) return std::nullopt;
+    try {
+        const double p = CoolProp::PropsSI("P", "T", T_K, "Q", 0.0, fluid->getCoolPropName());
+        if (std::isfinite(p) && p > 0.0) return p;
+    } catch (...) {
+    }
+    return std::nullopt;
+}
+
 } // namespace coolsolve

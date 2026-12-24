@@ -292,9 +292,9 @@ export default function Toolbar() {
           disabled={solving || !eescode.trim()}
           title={
             solving
-              ? (deepSearchRunning ? 'Deep search in progress...' : 'Solving...')
+              ? (deepSearchRunning ? 'Trying harder...' : 'Solving...')
               : tryHarderAvailable
-                ? 'Try Harder: re-run with the Deep Search pipeline (F2 or Ctrl+Enter)'
+                ? 'Try Harder: try other methods and other starting values (F2 or Ctrl+Enter)'
                 : 'Solve (F2 or Ctrl+Enter)'
           }
         >

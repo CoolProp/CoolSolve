@@ -31,28 +31,23 @@ This creates a folder `<input>_coolsolve/` (or `<input>_coolsolve/` next to the 
 | `solver_final_residuals.md` | After a failure: every equation of the block that did not converge at its solver's last iterate, with its residual F, its scale S and its weighted residual rho as the convergence test computes it (abs(F)/w, 0 within the rounding level 64 eps S), worst first; the variables of the block with their last change and their guess |
 | `equations.md` | Which equations are in each block |
 
-## Quick Win — "Try Harder" (GUI)
+## Quick Win — "Try Harder"
 
-Before diving into the diagnosis below, click the **Try Harder** button in the
-GUI (shortcut: `Ctrl+Enter` after a failed solve). It re-runs the model with
-the full **Deep Search** pipeline (`deepSearchPipeline`), forces structural
-**tearing**, **symbolic reduction** and **equation scaling**
-(`enableEquationScaling`) on, and engages multi-start according to
-`multiStartMode`. If the failure was due to a poor initial guess or an
-algebraic loop that tearing can crack, Try Harder recovers it in one click —
-no manual diagnosis required.
+Before the diagnosis below, click **Try Harder** in the GUI (`F2` or `Ctrl+Enter` after a failed solve), or run
+`coolsolve --try-harder model.eescode`. The blocks that *Solve* solves are solved the same way; one that fails is tried
 
-- **If Try Harder succeeds**, the model is fine; the default pipeline simply
-  needed more fire-power. To make Deep Search the default, set `solverPipeline`
-  to the full chain in `coolsolve.conf`.
-- **If Try Harder also fails**, proceed to Step 2 to interpret the error and
-  apply the structured workflow below.
-- Editing the model, the initials, or the configuration restores the normal
-  **Solve** button.
+1. reformulated: **tearing** and **equation scaling**;
+2. from other starting values, spread over the temperatures and pressures that the model gives (unless `multiStartMode = never`);
+3. with the other methods (`deepSearchPipeline`), from the same guess values.
 
-Outside the GUI, the equivalent is to send `{"deepSearch": true}` to the
-`POST /api/v1/solve` endpoint — see
-[GUI §6.2](gui.md#62-toolbar--toolbartsx).
+It takes 60 s at most (`timeoutSeconds` changes that). The result does not depend on the number of `threads`. The console
+says which attempt solved the block (`V006`), and the debug folder lists them all.
+
+- **If it succeeds**, the guess values were the problem: copy the solution to the initials (*Update Guesses*), and
+  *Solve* works from then on.
+- **If it fails**, look for an error in the model: go on with Step 2.
+
+A client of the server sends `{"deepSearch": true}` to `POST /api/v1/solve` ([GUI §6.2](gui.md#62-toolbar)).
 
 ## Step 2: Interpret the Error
 
@@ -264,14 +259,16 @@ option, sum the enthalpies of the products in a `FUNCTION` (the example of the L
 
 ## Step 7: Solver Options (Advanced)
 
-For difficult models, you can adjust `SolverOptions` in code (e.g. in `runner.cpp` or via a future CLI):
+The options go in a file `coolsolve.conf` next to the model, or in the Config tab of the GUI
+([Language Reference §10](language_reference.md#10-configuration); all the keys are in `examples/coolsolve.conf`):
 
-- `maxIterations` – increase for large blocks (e.g. 500).
-- `tolerance` – loosen if near-convergence is acceptable. It applies to the residual of each equation relative to the
-  size of its terms ([Language Reference §10](language_reference.md#convergence-tolerance)): the same absolute `1e-9`
-  for terms of order 1, relative to the terms in a block whose equations all have terms below 1, and not below the rounding level of the terms above `7·10⁴`.
-- `lsRelaxedTolerance` – accept convergence when line search fails (or a step stalls) but the residual is small:
-  below it in absolute value for terms of order 1, relative to its own terms for an equation of terms below 1.
+- `maxIterations`: more for a block that converges slowly (e.g. 500).
+- `solverPipeline`: when a block fails with Newton and a method of *Try Harder* solves it, name that method here after
+  `Newton`.
+- `enableEquationScaling`: for a block with terms of very different sizes.
+- `tolerance`: rarely the remedy. A solve that stalls at the rounding noise of the equations is accepted already
+  ([Convergence tolerance](language_reference.md#convergence-tolerance)); any other stall means that the values found are
+  not a solution, and a looser tolerance only hides it.
 
 **`warning: x = … is below the solver tolerance (…)` (`W002`).** A variable solved by an implicit block has a
 value between 0 and `tolerance` (1e-9) in magnitude. Its digits are right only if its block holds nothing but tiny
@@ -280,6 +277,23 @@ value is often a sign of a mistake: a quantity in the wrong unit (W instead of
 kW), a difference of two equal numbers (`Q1 − Q2` = 1e-16 is rounding noise, not a flow), or a variable that should
 be 0. Check its equation; to silence the warning for a value that is really that small, write the equation
 explicitly (`c = 2.33E-20`). It is reported once per variable.
+
+**`W003`: a value that no physical state has** (a temperature below 0 K, a negative pressure, a mass fraction above 1). The
+equations are met, but at another root than the physical one: give better guesses for the variables of its block. *Try
+Harder* looks for another root by itself, and says so (`V006`) when it finds only this one.
+
+**`W004`: variables that the equations do not determine.** The equations are met, but would be met with other values of the
+variables named: two equations say the same thing, or a variable appears only in a product with another one. The values
+shown are those next to the guesses. Add the missing equation.
+
+**`I003`: a variable without a value at a row of the integral table**, such as an efficiency `W/Q` when both are still 0 at
+the start. Its cell is empty; the integration does not use it.
+
+**`O001`: a line of `coolsolve.conf` that is ignored**, a retired key or a value that the key cannot take.
+
+**"There are as many equations as unknowns, but no equation determines …"** A variable has no equation of its own (a name
+misspelt, or never given a value) while another part of the model has an equation too many. The message names the variable,
+and lists the equations that share too few unknowns: one of them repeats, or contradicts, the others.
 
 ## Example: condenser_3zones
 
@@ -343,7 +357,7 @@ The debug folder gains two extra files for these models:
 
 | File | Use for diagnosis |
 |------|-------------------|
-| `integral.md` | Problem summary: state vs algebraic variables, integration variable, interval, chosen method, step count, min/avg/max accepted step, rejected-step count, evaluations of the right-hand side, and a trajectory preview |
+| `integral.md` | Problem summary: state vs algebraic variables, integration variable, interval, chosen method, step count, min/avg/max accepted step, rejected-step count, algebraic solves (for the integrator, of which for its Jacobians, and for the rows of the table), and a trajectory preview |
 | `integral_table.csv` | Full trajectory (integration variable first, then the `$IntegralTable` columns) |
 
 ### Common integration failures
@@ -401,6 +415,10 @@ state. Compute them from parameters only.
 **`$IntegralTable: '…' is not a variable of the model` warning.** A name of the
 directive matches no variable (check the spelling; separators are spaces, `,` and
 `;`, case is ignored). Its column stays empty.
+
+**"The step … is below the resolution of t".** The step of the model is smaller than the
+distance between two numbers around the value of the integration variable (1E-5 beside
+1E12): adding it changes nothing. Count the time from the start of the interval.
 
 **RK45 rejecting many steps.** The `rejectedSteps` count in `integral.md` is
 high. The error estimate exceeds the tolerance repeatedly, so the controller

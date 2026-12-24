@@ -54,13 +54,9 @@ SolverStatus HomotopySolver::solve(Problem& problem,
     };
 
     for (int step = 0; step < maxSteps; ++step) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "Homotopy: timed out";
-            break;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "Homotopy: cancelled";
-            break;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("Homotopy", *stop);
+            return *stop;   // x is the last point of the path
         }
 
         double t_new = std::min(t + dt, 1.0);
@@ -88,18 +84,11 @@ SolverStatus HomotopySolver::solve(Problem& problem,
         };
 
         // Solve H(x, t_new) = 0 using Newton with reduced iterations
-        SolverOptions correctorOpts;
+        // (the options of the solve, its deadline and its cancellation included)
+        SolverOptions correctorOpts = options;
         correctorOpts.maxIterations = correctorMaxIter;
         correctorOpts.tolerance = correctorTol(t_new);
-        correctorOpts.relativeTolerance = 1e-10;
-        correctorOpts.stepTolerance = options.stepTolerance;
-        correctorOpts.enableScaling = options.enableScaling;
-        correctorOpts.enableEquationScaling = options.enableEquationScaling;
-        correctorOpts.lsAlpha = options.lsAlpha;
-        correctorOpts.lsRho = options.lsRho;
-        correctorOpts.lsMaxIterations = options.lsMaxIterations;
-        correctorOpts.lsMinStep = options.lsMinStep;
-        correctorOpts.lsRelaxedTolerance = correctorTol(t_new) * 10.0;
+        correctorOpts.broydenRecomputeInterval = 0;
         correctorOpts.verbose = false;
 
         Eigen::VectorXd x_trial = x;  // warm-start from previous solution
