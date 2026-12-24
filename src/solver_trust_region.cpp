@@ -42,6 +42,11 @@
 
 namespace coolsolve {
 
+namespace {
+/// Relative change of the merit below which neither the model nor the actual step of an iteration lowers it.
+constexpr double kFlatMerit = 1e-14;
+}  // namespace
+
 // ============================================================================
 // Trust Region Dogleg Solver Implementation
 // ============================================================================
@@ -97,7 +102,7 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
         ? computeScalingFactors(x) : Eigen::VectorXd::Ones(n);
 
     Eigen::VectorXd y = x.cwiseQuotient(scale);
-    Eigen::VectorXd F(n);
+    Eigen::VectorXd F(n), S;   // residuals and residual scale at y
     Eigen::MatrixXd J(n, n), J_unscaled(n, n);
     double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
     double delta = options.trInitialRadius;
@@ -122,53 +127,81 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
                    << " rejects" << std::endl;
     }
 
-    for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "Solver timed out";
-            x = y.cwiseProduct(scale);
-            return SolverStatus::EvaluationError;
+    // Every return after this point gives back the iterate and its residuals (Problem::end).
+    auto finish = [&](SolverStatus status) {
+        x = y.cwiseProduct(scale);
+        problem.setEnd(x, F);
+        if (trace) {
+            trace->finalStatus = status;
+            trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
         }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "TrustRegion: cancelled";
-            x = y.cwiseProduct(scale);
-            return SolverStatus::MaxIterations;
+        return status;
+    };
+    auto atNoiseFloor = [&]() {
+        auto residuals = [&](const Eigen::VectorXd& yt, Eigen::VectorXd& Ft) {
+            Eigen::MatrixXd none;
+            problem.evaluate(yt.cwiseProduct(scale), Ft, none, false);
+        };
+        return isAtNoiseFloor(residuals, y, F, J, S, options.tolerance);
+    };
+    StallDetector stall;
+    // The iteration cannot go on from y: a solution if y is at the rounding noise of the equations, else a failure.
+    auto stalledAt = [&](const char* why) {
+        if (atNoiseFloor()) return finish(SolverStatus::Success);
+        if (detailedError) {
+            std::ostringstream ss;
+            ss << "Trust region: stalled at ||F|| = " << F.lpNorm<Eigen::Infinity>() << ", " << why << ".";
+            *detailedError = ss.str();
+        }
+        return finish(SolverStatus::LineSearchFailed);
+    };
+    // F and J stay those of y while its steps are rejected; without Broyden updates, a trial point is evaluated with its
+    // Jacobian and is the next iterate, F and J included, when its step is accepted.
+    bool haveF = false, haveJ = false;
+    // The Newton and Cauchy steps of the iterate: computed once, whatever the number of radii tried from it
+    Eigen::VectorXd dx_n, dx_c;
+    bool haveSteps = false;
+
+    for (int iter = 0; iter < options.maxIterations; ++iter) {
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("TrustRegion", *stop);
+            if (!haveF) return *stop;
+            return finish(*stop);
         }
 
         bool fullJacobianThisIter = !useBroyden || iter == 0 ||
                                     itersSinceFullJ >= broydenK ||
                                     forceFullJacobian;
 
-        try {
-            Eigen::VectorXd xu = y.cwiseProduct(scale);
-            if (fullJacobianThisIter) {
-                problem.evaluate(xu, F, J_unscaled, true);
+        if (fullJacobianThisIter) {
+            if (!haveJ) {
+                problem.evaluate(y.cwiseProduct(scale), F, J_unscaled, true);
                 J = J_unscaled * scale.asDiagonal();
-                if (useBroyden) {
-                    computeInitialQR(J, Q, R);
-                    itersSinceFullJ = 0;
-                    forceFullJacobian = false;
-                }
-            } else {
-                // Residual-only evaluation + Broyden rank-1 update via QR
-                Eigen::MatrixXd J_dummy;
-                problem.evaluate(xu, F, J_dummy, false);
-
-                Eigen::VectorXd dy_actual = y - y_prev;
-                double dy2 = dy_actual.squaredNorm();
-                if (dy2 > 1e-30) {
-                    // Broyden Type-I update B += (dF - B*dy)*dy^T/dy2, computed
-                    // via the QR factors: B*dy = Q*(R*dy).
-                    Eigen::VectorXd Bdy = Q * (R * dy_actual);
-                    Eigen::VectorXd u = (F - F_prev - Bdy) / dy2;
-                    rank1QRUpdate(Q, R, u, dy_actual);
-                }
-                J = Q * R;
-                itersSinceFullJ++;
+                S = problem.residualScale;
             }
-        } catch (const std::exception&) {
-            x = y.cwiseProduct(scale);
-            throw;
+            if (useBroyden) {
+                computeInitialQR(J, Q, R);
+                itersSinceFullJ = 0;
+                forceFullJacobian = false;
+            }
+        } else {
+            // Residual-only evaluation + Broyden rank-1 update via QR
+            Eigen::MatrixXd J_dummy;
+            if (!haveF) problem.evaluate(y.cwiseProduct(scale), F, J_dummy, false);
+
+            Eigen::VectorXd dy_actual = y - y_prev;
+            double dy2 = dy_actual.squaredNorm();
+            if (dy2 > 1e-30) {
+                // Broyden Type-I update B += (dF - B*dy)*dy^T/dy2, computed
+                // via the QR factors: B*dy = Q*(R*dy).
+                Eigen::VectorXd Bdy = Q * (R * dy_actual);
+                Eigen::VectorXd u = (F - F_prev - Bdy) / dy2;
+                rank1QRUpdate(Q, R, u, dy_actual);
+            }
+            J = Q * R;
+            itersSinceFullJ++;
         }
+        haveF = haveJ = true;
 
         if (useBroyden) {
             F_prev = F;
@@ -177,8 +210,8 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
 
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
-        const double rhoNorm = weightedResidualNorm(F, problem.residualScale);
-        const double distance = convergenceDistance(F, problem.residualScale, options.tolerance);
+        const double rhoNorm = weightedResidualNorm(F, S);
+        const double distance = convergenceDistance(F, S, options.tolerance);
         if (iter == 0) initialDistance = distance;
 
         if (options.verbose)
@@ -208,29 +241,16 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
             trace->iterations.push_back(ti);
         }
 
-        if (rhoNorm < options.tolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::Success;
-        }
-        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::Success;
-        }
+        if (rhoNorm < options.tolerance) return finish(SolverStatus::Success);
+        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) return finish(SolverStatus::Success);
+        if (stall.worthChecking(rhoNorm) && atNoiseFloor()) return finish(SolverStatus::Success);
 
         // Gradient g = J^T * F
         Eigen::VectorXd g = J.transpose() * F;
         double gNormSq = g.squaredNorm();
         if (gNormSq < 1e-30) {
-            if (relaxedResidualNorm(F, problem.residualScale, options.tolerance) < options.lsRelaxedTolerance) {
-                if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                x = y.cwiseProduct(scale);
-                return SolverStatus::Success;
-            }
+            if (atNoiseFloor()) return finish(SolverStatus::Success);
             if (trace) {
-                trace->finalStatus = SolverStatus::SingularJacobian;
-                trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
                 trace->singularJacobianF.assign(F.data(), F.data() + F.size());
                 trace->singularJacobianJ.resize(J.rows());
                 // Element-wise copy: J is column-major, so J.row(r).data() is not
@@ -241,14 +261,13 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
                         trace->singularJacobianJ[r][c] = J(r, c);
                 }
             }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::SingularJacobian;
+            return finish(SolverStatus::SingularJacobian);
         }
 
         // Cauchy step
         Eigen::VectorXd Jg = J * g;
         double alpha = gNormSq / Jg.squaredNorm();
-        Eigen::VectorXd dx_c = -alpha * g;
+        dx_c = -alpha * g;
 
         // Adaptive initial radius: set delta based on Cauchy step norm
         if (!deltaInitialized) {
@@ -262,12 +281,14 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
         }
 
         // Newton step (solveNewtonStep, solver_common.h: the equilibrated system when enableEquationScaling)
-        Eigen::VectorXd dx_n = solveNewtonStep(J, -F, options.enableEquationScaling);
+        if (!haveSteps) dx_n = solveNewtonStep(J, -F, options.enableEquationScaling);
+        haveSteps = !useBroyden;   // a Broyden update changes J at every iteration
         if (!dx_n.allFinite()) {
             // Broyden approximation produced an unusable step; retry this
             // iterate with a full Jacobian instead of the Cauchy fallback.
             if (useBroyden && !fullJacobianThisIter) {
                 forceFullJacobian = true;
+                haveJ = false;
                 continue;
             }
             dx_n = dx_c;
@@ -278,13 +299,14 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
 
         // Try step
         Eigen::VectorXd y_new = y + dy;
+        if (y_new == y) return stalledAt("the step no longer changes the variables");
         Eigen::VectorXd F_new(n);
-        Eigen::MatrixXd Jd;
 
         try {
-            problem.evaluate(y_new.cwiseProduct(scale), F_new, Jd, false);
+            problem.evaluate(y_new.cwiseProduct(scale), F_new, J_unscaled, !useBroyden);
         } catch (const std::exception&) {
             rethrowIfFatalEvaluationError();
+            problem.residualScale = S;
             // Evaluation failed — smoothly shrink delta
             delta *= options.trShrinkFactor;
             consecutiveRejects++;
@@ -292,11 +314,7 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
                 delta = std::max(delta, options.trInitialRadius * 0.1);
                 consecutiveRejects = 0;
             }
-            if (delta < 1e-12) {
-                if (trace) { trace->finalStatus = SolverStatus::LineSearchFailed; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                x = y.cwiseProduct(scale);
-                return SolverStatus::LineSearchFailed;
-            }
+            if (delta < 1e-12) return finish(SolverStatus::LineSearchFailed);
             continue;
         }
 
@@ -308,25 +326,26 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
         double predicted = model_old - model_new;
         double rho = (std::abs(predicted) > 1e-30) ? actual / predicted : 0.0;
 
+        // A minimum of the merit that is no root (J^T F = 0 with F != 0): neither the model nor the step lowers it
+        if (predicted <= kFlatMerit * phi_old && std::abs(actual) <= kFlatMerit * phi_old && std::isfinite(phi_new))
+            return stalledAt("a local minimum of the residual norm that is not a solution");
+
         // Non-monotone acceptance: accept if φ_new < max(recent history)
         // The gain ratio rho is still based on the current phi for radius management.
         if (phi_new < refPhi) {
-            // Accept step
+            // Accept step: the trial point is the next iterate
             y = y_new;
+            F = F_new;
+            haveSteps = false;
+            haveJ = !useBroyden;
+            if (haveJ) {
+                J = J_unscaled * scale.asDiagonal();
+                S = problem.residualScale;
+            }
             consecutiveRejects = 0;
             double stepNorm = dy.lpNorm<Eigen::Infinity>();
             if (trace && !trace->iterations.empty())
                 trace->iterations.back().stepNorm = stepNorm;
-
-            if (stepNorm < options.stepTolerance) {
-                double newNorm = weightedResidualNorm(F_new, problem.residualScale);
-                if (newNorm < options.tolerance * 100 ||
-                    relaxedResidualNorm(F_new, problem.residualScale, options.tolerance) < options.lsRelaxedTolerance) {
-                    if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                    x = y.cwiseProduct(scale);
-                    return SolverStatus::Success;
-                }
-            }
 
             // Smooth rho-based radius management (replaces binary grow/no-grow)
             if (rho > 0.75 && dy.norm() >= 0.9 * delta)
@@ -336,12 +355,14 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
             // Good rho but step well inside delta: leave delta unchanged
         } else {
             // Reject step — rho-based shrinking instead of fixed factor
+            problem.residualScale = S;   // the scale stays that of the iterate
             consecutiveRejects++;
             if (useBroyden && consecutiveRejects >= options.trBroydenRestartRejects) {
                 // Powell restart criterion: repeated rejections suggest the
                 // Broyden approximation has drifted; refresh from a full
                 // Jacobian on the next iteration.
                 forceFullJacobian = true;
+                haveJ = false;
             }
             if (rho < 0.0) {
                 // Very bad step: aggressive shrink
@@ -361,22 +382,18 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
                 }
                 consecutiveRejects = 0;
             }
-            if (delta < 1e-12) {
-                if (trace) { trace->finalStatus = SolverStatus::LineSearchFailed; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                x = y.cwiseProduct(scale);
-                return SolverStatus::LineSearchFailed;
-            }
+            if (delta < 1e-12) return stalledAt("the trust region has shrunk to nothing");
         }
     }
 
-    if (trace) { trace->finalStatus = SolverStatus::MaxIterations; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
+    // The iteration limit: the last accepted step may be the solution
+    if (haveF && weightedResidualNorm(F, S) < options.tolerance) return finish(SolverStatus::Success);
     if (detailedError) {
         std::ostringstream ss;
         ss << "Trust region: Max iterations (" << options.maxIterations << ") reached.";
         *detailedError = ss.str();
     }
-    x = y.cwiseProduct(scale);
-    return SolverStatus::MaxIterations;
+    return finish(SolverStatus::MaxIterations);
 }
 
 }  // namespace coolsolve

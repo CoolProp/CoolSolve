@@ -24363,7 +24363,7 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: the weighted residual (relative in a block of t
     CHECK(weightedResidual(1e-23, 1e-23, 1.5e6) == 1e-23);
     CHECK_THAT(weightedResidual(1e-23, 1e-23, 0.5), WithinRel(1e-11, 1e-12));
     // the floor is not multiplied by the threshold: S = 5E7 (the CGAM balance, 64 eps S = 7.1E-7)
-    CHECK_FALSE(weightedResidual(0.5, 5e7, 5e7) < 1e-2);                      // lsRelaxedTolerance stays absolute
+    CHECK_FALSE(weightedResidual(0.5, 5e7, 5e7) < 1e-2);                      // a loose threshold stays absolute
     CHECK(weightedResidual(5e-7, 5e7, 5e7) < 1e-9);                           // within the rounding level: every test
     CHECK(weightedResidual(1e-6, 5e7, 5e7) == 1e-6);                          // beyond it: the residual itself
     // equivalence with |F| < max(thr * w, 64 eps S) for every threshold
@@ -24609,29 +24609,19 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: an energy balance of terms ~5E7 converges at th
     CHECK(run.iterations <= 20);
 }
 
-TEST_CASE("GitHub #8: the relaxed acceptance weighs an unmet equation by its own terms", "[library-gaps][tiny-implicit]") {
-    const double tol = 1e-9;
+TEST_CASE("GitHub #8: an equation of tiny terms is weighed by its own terms", "[library-gaps][tiny-implicit]") {
     Eigen::VectorXd F(2), S(2);
     // the stall of the issue: 1e-5*(y + x^2 + 1) = 0 at its minimum (terms ~2.5E-5, residual 7.5E-6) beside y = x
-    // (terms ~2): absolute weight, 7.5E-6 < lsRelaxedTolerance; with its own terms, 0.3
+    // (terms ~2): 7.5E-6 with the weight of the block, 0.3 with its own terms
     F << 7.5e-6, 7.5e-11;
     S << 2.5e-5, 2.0;
     CHECK_THAT(weightedResidualNorm(F, S), WithinRel(7.5e-6, 1e-12));
-    CHECK_THAT(relaxedResidualNorm(F, S, tol), WithinRel(0.3, 1e-12));
-    // an equation of tiny terms met by the absolute test of its block (rounding noise of the block) keeps that weight
-    F << 3e-10, 2e-4;
-    S << 1e-13, 1e6;
-    CHECK(relaxedResidualNorm(F, S, tol) == weightedResidualNorm(F, S));
-    // terms of order 1 or more, and a block of tiny terms, as weightedResidualNorm
-    F << 5e-3, 1e-12;
-    S << 2.0, 1e-3;
-    CHECK(relaxedResidualNorm(F, S, tol) == weightedResidualNorm(F, S));
-    S << 0.5, 1e-3;
-    CHECK(relaxedResidualNorm(F, S, tol) == weightedResidualNorm(F, S));
-    // no scale: the plain norm; NaN stays NaN
-    CHECK(relaxedResidualNorm(F, Eigen::VectorXd(), tol) == 5e-3);
-    F[0] = std::numeric_limits<double>::quiet_NaN();
-    CHECK(std::isnan(relaxedResidualNorm(F, S, tol)));
+    CHECK_THAT(relativeEquationError(F, S), WithinRel(0.3, 1e-12));
+    // within the rounding level of its terms an equation is met; without a scale nothing is known
+    F << 1e-9, 0.0;
+    S << 1e6, 1.0;
+    CHECK(relativeEquationError(F, S) == 0.0);
+    CHECK(relativeEquationError(F, Eigen::VectorXd()) == 0.0);
 
     // the reproducer: no real root, so every pipeline fails (TrustRegion reported SUCCESS and the check passed)
     const std::string noRoot = "1e-5*(y + x^2 + 1) = 0\ny = x\n";
@@ -25151,15 +25141,14 @@ TEST_CASE("CS-BUG-NEWTON1D-BRACKET-COLLAPSE: Newton1D does not report a jump of 
         double x = -3.0;
         CHECK(Newton1DSolver::solve(eval, x, {}, options) != SolverStatus::Success);
     }
-    SECTION("a jump below lsRelaxedTolerance is still accepted, as in Phase 4") {
-        Newton1DSolver::Eval1D eval = [](double x) { return stepWithoutRoot(x, 0.0); };
-        auto small = [](double x) { return std::make_pair((x > 1.0 ? 1.0 : -1.0) * 1e-4, 0.0); };
-        Newton1DSolver::Eval1D evalSmall = small;
-        double x = 5.0;
-        CHECK(Newton1DSolver::solve(evalSmall, x, {}, options) == SolverStatus::Success);
-        CHECK_THAT(x, WithinAbs(1.0, 1e-9));
-        double y = 5.0;
-        CHECK(Newton1DSolver::solve(eval, y, {}, options) != SolverStatus::Success);   // |F| = 1 > 1E-2
+    SECTION("the size of a jump does not make it a root: only the rounding noise of the terms does") {
+        // +-1E-4 around x = 1 was accepted by lsRelaxedTolerance (1E-2): no x meets this equation
+        for (const double jump : {1.0, 1e-4}) {
+            INFO("jump " << jump);
+            Newton1DSolver::Eval1D eval = [jump](double x) { return std::make_pair((x > 1.0 ? 1.0 : -1.0) * jump, 0.0); };
+            double x = 5.0;
+            CHECK(Newton1DSolver::solve(eval, x, {}, options) != SolverStatus::Success);
+        }
     }
     SECTION("the bracket of Phase 1 is a jump, the root is elsewhere: Phase 2 finds it") {
         // F = 1E4 for x < 0 (the evaluator's penalty), x - 1000 beyond: from -5 the first sign change is the edge
@@ -25195,7 +25184,7 @@ TEST_CASE("CS-BUG-NEWTON1D-BRACKET-COLLAPSE: Newton1D still converges inside a b
         SolverTrace trace;
         REQUIRE(Newton1DSolver::solve(eval, x, {}, options, &trace) == SolverStatus::Success);
         CHECK_THAT(x, WithinAbs(7.0, 1e-8));
-        CHECK(evals <= 52);
+        CHECK(evals <= 54);   // the last two tell this root from a jump of F
         bool bisected = false;
         for (const auto& it : trace.iterations) bisected = bisected || it.iter >= 1000;
         CHECK(bisected);   // Phase 3 was used
@@ -25677,26 +25666,27 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: Newton1D stops at a CALL ERROR of its iter
         CHECK(fatalStops >= 10);
     }
 
-    // Phase 4 (the polish from the best probe): F = x^2 + 1 has no root, the probes (56 of them, from x = 0.0) are
-    // explorations, every other evaluation is an iterate
+    // Phase 4 (the polish from the best probe): F = x^2 + 1 has no root, the probes (55 different values, from x = 0.0)
+    // are explorations, every other evaluation is an iterate
+    constexpr int kProbes = 55;
     const Fn noRoot = [](double x) { return std::make_pair(x * x + 1.0, 2.0 * x); };
     std::vector<double> visited;
     const auto baseline = runNewton1D(noRoot, 0, "", &visited);
     REQUIRE(baseline.status != SolverStatus::Success);
     size_t firstProbe = 0;
     while (firstProbe < visited.size() && visited[firstProbe] != 0.0) ++firstProbe;
-    REQUIRE(firstProbe + 56 < visited.size());   // and the polish follows the probes
+    REQUIRE(firstProbe + kProbes < visited.size());   // and the polish follows the probes
     int polishStops = 0;
     for (int k = 1; k <= baseline.evaluations; ++k) {
         INFO("evaluation " << k);
         const auto fatal = runNewton1D(noRoot, k, "CALL ERROR: stop at the iterate");
-        const bool probe = k > static_cast<int>(firstProbe) && k <= static_cast<int>(firstProbe) + 56;
+        const bool probe = k > static_cast<int>(firstProbe) && k <= static_cast<int>(firstProbe) + kProbes;
         if (probe) {
             CHECK_FALSE(fatal.stoppedFatal());   // Phase 2: the probe is invalid, the exploration goes on
         } else {
             CHECK(fatal.evaluations == k);
             CHECK(fatal.stoppedFatal());
-            if (k > static_cast<int>(firstProbe) + 56) polishStops += fatal.stoppedFatal();
+            if (k > static_cast<int>(firstProbe) + kProbes) polishStops += fatal.stoppedFatal();
         }
     }
     CHECK(polishStops >= 1);   // Phase 4 was reached

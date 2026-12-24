@@ -28,6 +28,11 @@
 
 namespace coolsolve {
 
+namespace {
+/// Relative change of the merit below which neither the model nor the actual step of an iteration lowers it.
+constexpr double kFlatMerit = 1e-14;
+}  // namespace
+
 // ============================================================================
 // Levenberg-Marquardt Solver Implementation
 // ============================================================================
@@ -57,8 +62,9 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
         ? computeScalingFactors(x) : Eigen::VectorXd::Ones(n);
 
     Eigen::VectorXd y = x.cwiseQuotient(scale);
-    Eigen::VectorXd F(n), x_unscaled(n);
-    Eigen::MatrixXd J(n, n), J_unscaled(n, n);
+    Eigen::VectorXd F(n), S;   // residuals and residual scale at y
+    Eigen::MatrixXd J(n, n), J_unscaled(n, n), JtJ;
+    Eigen::VectorXd JtF;
     double lambda = options.lmInitialLambda;
     double nu = 2.0;   // Nielsen's rejection multiplier (doubles on consecutive rejects)
     double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
@@ -69,28 +75,57 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
     // Non-monotone merit history (Grippo et al. 1986)
     NonMonotoneHistory meritHistory(options.lsNonMonotoneMemory);
 
-    for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "LM solver timed out";
-            x = y.cwiseProduct(scale);
-            return SolverStatus::EvaluationError;
+    // Every return after this point gives back the iterate and its residuals (Problem::end).
+    auto finish = [&](SolverStatus status) {
+        x = y.cwiseProduct(scale);
+        problem.setEnd(x, F);
+        if (trace) {
+            trace->finalStatus = status;
+            trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
         }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "LevenbergMarquardt: cancelled";
-            x = y.cwiseProduct(scale);
-            return SolverStatus::MaxIterations;
+        return status;
+    };
+    auto atNoiseFloor = [&]() {
+        auto residuals = [&](const Eigen::VectorXd& yt, Eigen::VectorXd& Ft) {
+            Eigen::MatrixXd none;
+            problem.evaluate(yt.cwiseProduct(scale), Ft, none, false);
+        };
+        return isAtNoiseFloor(residuals, y, F, J, S, options.tolerance);
+    };
+    StallDetector stall;
+    // The iteration cannot go on from y: a solution if y is at the rounding noise of the equations, else a failure.
+    auto stalledAt = [&](const char* why) {
+        if (atNoiseFloor()) return finish(SolverStatus::Success);
+        if (detailedError) {
+            std::ostringstream ss;
+            ss << "Levenberg-Marquardt: stalled at ||F|| = " << F.lpNorm<Eigen::Infinity>() << ", " << why << ".";
+            *detailedError = ss.str();
+        }
+        return finish(SolverStatus::LineSearchFailed);
+    };
+    // F, J and the normal equations stay those of y while its steps are rejected, and those of an accepted trial point
+    // (evaluated with its Jacobian) are those of the next iterate.
+    bool havePoint = false;
+    int acceptedSteps = 0, normalOf = -1;   // the iterate that JtJ and JtF belong to
+
+    for (int iter = 0; iter < options.maxIterations; ++iter) {
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("LevenbergMarquardt", *stop);
+            if (!havePoint) return *stop;
+            return finish(*stop);
         }
 
-        try {
-            x_unscaled = y.cwiseProduct(scale);
-            problem.evaluate(x_unscaled, F, J_unscaled, true);
+        if (!havePoint) {
+            problem.evaluate(y.cwiseProduct(scale), F, J_unscaled, true);
             J = J_unscaled * scale.asDiagonal();
-        } catch (const std::exception&) { throw; }
+            S = problem.residualScale;
+            havePoint = true;
+        }
 
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
-        const double rhoNorm = weightedResidualNorm(F, problem.residualScale);
-        const double distance = convergenceDistance(F, problem.residualScale, options.tolerance);
+        const double rhoNorm = weightedResidualNorm(F, S);
+        const double distance = convergenceDistance(F, S, options.tolerance);
         if (iter == 0) initialDistance = distance;
 
         if (options.verbose)
@@ -121,24 +156,19 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
         }
 
         // Convergence checks
-        if (rhoNorm < options.tolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::Success;
-        }
-        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::Success;
-        }
+        if (rhoNorm < options.tolerance) return finish(SolverStatus::Success);
+        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) return finish(SolverStatus::Success);
+        if (stall.worthChecking(rhoNorm) && atNoiseFloor()) return finish(SolverStatus::Success);
 
-        // Normal equations: (J^T J + lambda * D) dy = -J^T F
-        Eigen::MatrixXd JtJ = J.transpose() * J;
-        Eigen::VectorXd JtF = J.transpose() * F;
-
-        // Cumulative Marquardt diagonal scaling (Nielsen): D_k = max(D_{k-1}, diag(J^T J))
-        for (int i = 0; i < n; ++i)
-            D_cumulative(i) = std::max(D_cumulative(i), JtJ(i, i));
+        // Normal equations: (J^T J + lambda * D) dy = -J^T F, formed once per iterate
+        if (normalOf != acceptedSteps) {
+            JtJ = J.transpose() * J;
+            JtF = J.transpose() * F;
+            normalOf = acceptedSteps;
+            // Cumulative Marquardt diagonal scaling (Nielsen): D_k = max(D_{k-1}, diag(J^T J))
+            for (int i = 0; i < n; ++i)
+                D_cumulative(i) = std::max(D_cumulative(i), JtJ(i, i));
+        }
 
         // Build damped system
         Eigen::MatrixXd A = JtJ;
@@ -151,11 +181,7 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
         if (!v.allFinite()) {
             lambda *= options.lmLambdaIncrease;
             nu = 2.0;
-            if (lambda > options.lmMaxLambda) {
-                if (trace) { trace->finalStatus = SolverStatus::SingularJacobian; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                x = y.cwiseProduct(scale);
-                return SolverStatus::SingularJacobian;
-            }
+            if (lambda > options.lmMaxLambda) return finish(SolverStatus::SingularJacobian);
             continue;
         }
 
@@ -191,24 +217,21 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
             }
         }
 
-        // Trial point
+        // Trial point, evaluated with its Jacobian: that of the next iterate if the step is accepted
         Eigen::VectorXd y_new = y + dy;
+        if (y_new == y) return stalledAt("the step no longer changes the variables");
         Eigen::VectorXd F_new(n);
-        Eigen::MatrixXd Jd;
         double phi_old = 0.5 * F.squaredNorm();
         double phi_new;
         try {
-            problem.evaluate(y_new.cwiseProduct(scale), F_new, Jd, false);
+            problem.evaluate(y_new.cwiseProduct(scale), F_new, J_unscaled, true);
             phi_new = 0.5 * F_new.squaredNorm();
         } catch (...) {
             rethrowIfFatalEvaluationError();
+            problem.residualScale = S;
             lambda *= options.lmLambdaIncrease;
             nu = 2.0;
-            if (lambda > options.lmMaxLambda) {
-                if (trace) { trace->finalStatus = SolverStatus::EvaluationError; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                x = y.cwiseProduct(scale);
-                return SolverStatus::EvaluationError;
-            }
+            if (lambda > options.lmMaxLambda) return finish(SolverStatus::EvaluationError);
             continue;
         }
 
@@ -218,10 +241,18 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
         double actual = phi_old - phi_new;
         double rho = (std::abs(predicted) > 1e-30) ? actual / predicted : 0.0;
 
+        // A minimum of the merit that is no root (J^T F = 0 with F != 0): neither the model nor the step lowers it
+        if (predicted <= kFlatMerit * phi_old && std::abs(actual) <= kFlatMerit * phi_old && std::isfinite(phi_new))
+            return stalledAt("a local minimum of the residual norm that is not a solution");
+
         // Non-monotone acceptance: accept if φ_new < max(recent history)
         if (phi_new < refPhi) {
-            // Accept step
+            // Accept step: the trial point is the next iterate
             y = y_new;
+            F = F_new;
+            J = J_unscaled * scale.asDiagonal();
+            S = problem.residualScale;
+            ++acceptedSteps;
             double stepNorm = dy.lpNorm<Eigen::Infinity>();
             if (trace && !trace->iterations.empty())
                 trace->iterations.back().stepNorm = stepNorm;
@@ -240,18 +271,9 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
                 else if (rho < 0.25)
                     lambda = std::min(lambda * options.lmLambdaIncrease, options.lmMaxLambda);
             }
-
-            if (stepNorm < options.stepTolerance) {
-                double nn = weightedResidualNorm(F_new, problem.residualScale);
-                if (nn < options.tolerance * 100 ||
-                    relaxedResidualNorm(F_new, problem.residualScale, options.tolerance) < options.lsRelaxedTolerance) {
-                    if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                    x = y.cwiseProduct(scale);
-                    return SolverStatus::Success;
-                }
-            }
         } else {
             // Reject step — Nielsen's exponential increase: λ *= ν, ν *= 2
+            problem.residualScale = S;   // the scale stays that of the iterate
             if (options.lmNielsenUpdate) {
                 lambda = std::min(lambda * nu, options.lmMaxLambda);
                 nu *= 2.0;
@@ -261,14 +283,14 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
         }
     }
 
-    if (trace) { trace->finalStatus = SolverStatus::MaxIterations; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
+    // The iteration limit: the last accepted step may be the solution
+    if (havePoint && weightedResidualNorm(F, S) < options.tolerance) return finish(SolverStatus::Success);
     if (detailedError) {
         std::ostringstream ss;
         ss << "Levenberg-Marquardt: Max iterations (" << options.maxIterations << ") reached.";
         *detailedError = ss.str();
     }
-    x = y.cwiseProduct(scale);
-    return SolverStatus::MaxIterations;
+    return finish(SolverStatus::MaxIterations);
 }
 
 }  // namespace coolsolve

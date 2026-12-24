@@ -15,6 +15,10 @@
  * update (Broyden 1965), saving O(n) CoolProp evaluations per iteration.
  * If a Broyden step fails the line search, the full Jacobian is
  * automatically recomputed and the step retried.
+ *
+ * Success means that every equation is met to the tolerance, or that the
+ * iteration stalled where no representable point does better
+ * (isAtNoiseFloor, solver_common.h). Any other stall is a failure.
  */
 #include "coolsolve/solver.h"
 #include "coolsolve/solver_common.h"
@@ -36,41 +40,6 @@ constexpr double kDivergenceFactor = 1e6;
 
 Eigen::VectorXd NewtonSolver::computeScalingFactors(const Eigen::VectorXd& x) const {
     return coolsolve::computeScalingFactors(x);
-}
-
-double NewtonSolver::lineSearch(Problem& problem,
-                                const Eigen::VectorXd& x,
-                                const Eigen::VectorXd& dx,
-                                const Eigen::VectorXd& F,
-                                const SolverOptions& options,
-                                double refPhi) {
-    double phi0 = 0.5 * F.squaredNorm();
-
-    double lambda = 1.0;
-    Eigen::VectorXd x_new(x.size());
-    Eigen::VectorXd F_new(x.size());
-    Eigen::MatrixXd J_dummy;
-
-    for (int lsIter = 0; lsIter < options.lsMaxIterations; ++lsIter) {
-        x_new = x + lambda * dx;
-        try {
-            problem.evaluate(x_new, F_new, J_dummy, false);
-        } catch (const std::exception&) {
-            rethrowIfFatalEvaluationError();
-            lambda *= options.lsRho;
-            continue;
-        }
-
-        double phi_new = 0.5 * F_new.squaredNorm();
-
-        // Non-monotone Armijo condition (Grippo et al. 1986), refPhi =
-        // max(φ_{k-M+1}, ..., φ_k) from the outer iteration (M=1: monotone).
-        if (lineSearchAccepts(phi_new, phi0, refPhi, lambda, options.lsAlpha)) return lambda;
-
-        lambda *= options.lsRho;
-        if (lambda < options.lsMinStep) return 0.0;
-    }
-    return 0.0;
 }
 
 SolverStatus NewtonSolver::solve(Problem& problem,
@@ -98,9 +67,11 @@ SolverStatus NewtonSolver::solve(Problem& problem,
                   << ", max=" << scale.maxCoeff() << std::endl;
     }
 
+    // The iterate, in scaled coordinates: y, its residuals F, its Jacobian J (or the Broyden approximation) and the
+    // residual scale S of its equations. They always belong together.
     Eigen::VectorXd y = x.cwiseQuotient(scale);
-    Eigen::VectorXd F(n), dy(n), x_unscaled(n);
-    Eigen::MatrixXd J(n, n), J_unscaled(n, n);
+    Eigen::VectorXd F(n), dy(n), S;
+    Eigen::MatrixXd J(n, n);
     double initialResidualNorm = 0.0;
     double initialDistance = 0.0;   // convergenceDistance at the start (relativeTolerance)
     const double startMagnitude = std::max(x.lpNorm<Eigen::Infinity>(), 1.0);
@@ -121,50 +92,74 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         std::cout << "Newton: Broyden recompute interval K=" << broydenK << std::endl;
     }
 
-    for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "Solver timed out";
-            return SolverStatus::EvaluationError;
+    // Every return after this point gives back the iterate and its residuals (Problem::end).
+    auto finish = [&](SolverStatus status) {
+        x = y.cwiseProduct(scale);
+        problem.setEnd(x, F);
+        if (trace) {
+            trace->finalStatus = status;
+            trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
         }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "Newton: cancelled";
-            return SolverStatus::MaxIterations;
+        return status;
+    };
+    auto residualNormOf = [&](const Eigen::VectorXd& f, const Eigen::VectorXd& s) {
+        // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
+        return options.ownRowWeights ? ownWeightedResidualNorm(f, s) : weightedResidualNorm(f, s);
+    };
+    auto atNoiseFloor = [&]() {
+        auto residuals = [&](const Eigen::VectorXd& yt, Eigen::VectorXd& Ft) {
+            Eigen::MatrixXd none;
+            problem.evaluate(yt.cwiseProduct(scale), Ft, none, false);
+        };
+        const bool atFloor = isAtNoiseFloor(residuals, y, F, J, S, options.tolerance, options.ownRowWeights);
+        if (atFloor && options.verbose) std::cout << "Newton: accepted at the rounding noise of the equations" << std::endl;
+        return atFloor;
+    };
+
+    // A full step is nearly always accepted, and the next iteration needs the Jacobian there: the trial point of a full
+    // step is evaluated with its Jacobian, and becomes the next iterate without another evaluation.
+    bool haveF = false, haveJ = false;   // F, J of the iterate y are known
+    Eigen::VectorXd yTrial(n), FTrial(n);
+    Eigen::MatrixXd JTrial, JUnscaled(n, n);
+    StallDetector stall;
+
+    for (int iter = 0; iter < options.maxIterations; ++iter) {
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("Newton", *stop);
+            if (!haveF) return *stop;   // nothing evaluated yet: x is the start
+            return finish(*stop);
         }
 
         // --- Evaluate F and J (full or Broyden update) ---
         bool fullJacobianThisIter = !useBroyden || iter == 0 ||
                                     itersSinceFullJ >= broydenK ||
                                     forceFullJacobian;
-
-        try {
-            x_unscaled = y.cwiseProduct(scale);
-            if (fullJacobianThisIter) {
-                // Full Jacobian evaluation
-                problem.evaluate(x_unscaled, F, J_unscaled, true);
-                J = J_unscaled * scale.asDiagonal();
-                if (useBroyden) {
-                    B = J;
-                    itersSinceFullJ = 0;
-                    forceFullJacobian = false;
-                }
-            } else {
-                // Residual-only evaluation + Broyden rank-1 update
-                Eigen::MatrixXd J_dummy;
-                problem.evaluate(x_unscaled, F, J_dummy, false);
-
-                // Broyden Type-I update: B += (dF - B*dy) * dy^T / (dy^T * dy)
-                Eigen::VectorXd dF = F - F_prev;
-                Eigen::VectorXd dy_actual = y - y_prev;
-                double dy2 = dy_actual.squaredNorm();
-                if (dy2 > 1e-30) {
-                    B += ((dF - B * dy_actual) * dy_actual.transpose()) / dy2;
-                }
-                J = B;
-                itersSinceFullJ++;
+        if (fullJacobianThisIter) {
+            if (!haveJ) {
+                problem.evaluate(y.cwiseProduct(scale), F, JUnscaled, true);
+                J = JUnscaled * scale.asDiagonal();
+                S = problem.residualScale;
             }
-        } catch (const std::exception&) {
-            throw;
+            if (useBroyden) {
+                B = J;
+                itersSinceFullJ = 0;
+                forceFullJacobian = false;
+            }
+        } else {
+            // Residual-only evaluation + Broyden rank-1 update
+            if (!haveF) problem.evaluate(y.cwiseProduct(scale), F, JTrial, false);
+
+            // Broyden Type-I update: B += (dF - B*dy) * dy^T / (dy^T * dy)
+            Eigen::VectorXd dF = F - F_prev;
+            Eigen::VectorXd dy_actual = y - y_prev;
+            double dy2 = dy_actual.squaredNorm();
+            if (dy2 > 1e-30) {
+                B += ((dF - B * dy_actual) * dy_actual.transpose()) / dy2;
+            }
+            J = B;
+            itersSinceFullJ++;
         }
+        haveF = haveJ = true;
 
         // Save state for Broyden update on next iteration
         if (useBroyden) {
@@ -173,9 +168,8 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         }
 
         double residualNorm = F.lpNorm<Eigen::Infinity>();
-        // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
-        const double rhoNorm = weightedResidualNorm(F, problem.residualScale);
-        const double distance = convergenceDistance(F, problem.residualScale, options.tolerance);
+        const double rhoNorm = residualNormOf(F, S);
+        const double distance = convergenceDistance(F, S, options.tolerance);
         if (iter == 0) { initialResidualNorm = residualNorm; initialDistance = distance; }
 
         // Track merit for non-monotone line search
@@ -206,17 +200,12 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         }
 
         // Convergence: absolute
-        if (rhoNorm < options.tolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::Success;
-        }
+        if (rhoNorm < options.tolerance) return finish(SolverStatus::Success);
         // Convergence: relative
-        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) {
-            if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::Success;
-        }
+        if (!options.ownRowWeights && initialDistance > 0 && distance / initialDistance < options.relativeTolerance)
+            return finish(SolverStatus::Success);
+        // An iteration that no longer lowers a small residual may have reached the rounding noise of the equations
+        if (stall.worthChecking(rhoNorm) && atNoiseFloor()) return finish(SolverStatus::Success);
 
         // Solve J*dy = -F (solveNewtonStep, solver_common.h: the equilibrated system when enableEquationScaling)
         dy = solveNewtonStep(J, -F, options.enableEquationScaling);
@@ -225,13 +214,13 @@ SolverStatus NewtonSolver::solve(Problem& problem,
             // If using Broyden approximation, retry with full Jacobian
             if (useBroyden && !fullJacobianThisIter) {
                 forceFullJacobian = true;
+                haveJ = false;
                 continue;
             }
             // A step that is not finite because the iterate has run away (its derivatives
             // underflow or overflow) is a diverged iteration, not a singular Jacobian.
-            const double magnitude = x_unscaled.lpNorm<Eigen::Infinity>();
+            const double magnitude = y.cwiseProduct(scale).lpNorm<Eigen::Infinity>();
             if (iter > 0 && !(magnitude <= kDivergenceFactor * startMagnitude)) {
-                if (trace) { trace->finalStatus = SolverStatus::Diverged; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
                 if (detailedError) {
                     std::ostringstream ss;
                     ss << "Diverged at iteration " << iter << ": ||x||_inf = " << magnitude
@@ -239,11 +228,9 @@ SolverStatus NewtonSolver::solve(Problem& problem,
                        << " (initial " << initialResidualNorm << ").\n";
                     *detailedError = ss.str();
                 }
-                return SolverStatus::Diverged;
+                return finish(SolverStatus::Diverged);
             }
             if (trace) {
-                trace->finalStatus = SolverStatus::SingularJacobian;
-                trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
                 trace->singularJacobianF.assign(F.data(), F.data() + F.size());
                 trace->singularJacobianJ.resize(J.rows());
                 // Element-wise copy: J is column-major, so J.row(r).data() is not
@@ -254,43 +241,53 @@ SolverStatus NewtonSolver::solve(Problem& problem,
                         trace->singularJacobianJ[r][c] = J(r, c);
                 }
             }
-            return SolverStatus::SingularJacobian;
+            return finish(SolverStatus::SingularJacobian);
         }
 
-        // Line search in scaled coordinates with non-monotone reference
-        Problem lsProblem;
-        lsProblem.size = n;
-        lsProblem.evaluate = [&](const Eigen::VectorXd& yt, Eigen::VectorXd& Fo, Eigen::MatrixXd& Jdummy, bool) {
-            problem.evaluate(yt.cwiseProduct(scale), Fo, Jdummy, false);
-        };
-        double lambda = lineSearch(lsProblem, y, dy, F, options, refPhi);
+        // Backtracking line search in scaled coordinates: non-monotone Armijo condition (Grippo et al. 1986) with
+        // refPhi = max(φ_{k-M+1}, ..., φ_k) (M=1: monotone). lambda = 0: no step is accepted.
+        double lambda = 0.0;
+        bool trialHasJ = false;
+        double step = 1.0;
+        for (int lsIter = 0; lsIter < options.lsMaxIterations; ++lsIter) {
+            yTrial = y + step * dy;
+            trialHasJ = lsIter == 0 && !useBroyden;
+            bool evaluated = true;
+            try {
+                problem.evaluate(yTrial.cwiseProduct(scale), FTrial, trialHasJ ? JUnscaled : JTrial, trialHasJ);
+            } catch (const std::exception&) {
+                rethrowIfFatalEvaluationError();
+                evaluated = false;
+            }
+            if (evaluated && lineSearchAccepts(0.5 * FTrial.squaredNorm(), phi, refPhi, step, options.lsAlpha)) {
+                lambda = step;
+                break;
+            }
+            if (trialHasJ) problem.residualScale = S;   // the scale stays that of the iterate
+            step *= options.lsRho;
+            if (evaluated && step < options.lsMinStep) break;
+            if ((lsIter & 7) == 7 && options.interruption()) break;   // the top of the loop returns the reason
+        }
 
         if (lambda == 0.0) {
             // If Broyden step failed line search, retry with full Jacobian
             if (useBroyden && !fullJacobianThisIter) {
                 forceFullJacobian = true;
-                // Restore F_prev/y_prev so next Broyden update is correct
-                if (!F_prev.size()) { F_prev = F; y_prev = y; }
+                haveJ = false;
                 continue;
             }
+            if (options.interruption()) continue;
 
-            if (relaxedResidualNorm(F, problem.residualScale, options.tolerance) < options.lsRelaxedTolerance) {
-                if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-                x = y.cwiseProduct(scale);
-                return SolverStatus::Success;
-            }
+            if (atNoiseFloor()) return finish(SolverStatus::Success);
             // Fallback: tiny step
             for (double fb : {0.1, 0.01, 0.001}) {
-                Eigen::VectorXd yt = y + fb * dy;
-                Eigen::VectorXd Ft(n);
-                Eigen::MatrixXd Jd;
+                yTrial = y + fb * dy;
                 try {
-                    problem.evaluate(yt.cwiseProduct(scale), Ft, Jd, false);
-                    if (0.5 * Ft.squaredNorm() < 0.5 * F.squaredNorm()) { lambda = fb; break; }
+                    problem.evaluate(yTrial.cwiseProduct(scale), FTrial, JTrial, false);
+                    if (0.5 * FTrial.squaredNorm() < phi) { lambda = fb; trialHasJ = false; break; }
                 } catch (...) { rethrowIfFatalEvaluationError(); continue; }
             }
             if (lambda == 0.0) {
-                if (trace) { trace->finalStatus = SolverStatus::LineSearchFailed; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
                 if (detailedError) {
                     std::ostringstream ss;
                     ss << "Line search failed at iteration " << iter << ".\n"
@@ -298,33 +295,45 @@ SolverStatus NewtonSolver::solve(Problem& problem,
                        << "Newton step norm ||dy|| = " << dy.norm() << "\n";
                     *detailedError = ss.str();
                 }
-                x = y.cwiseProduct(scale);
-                return SolverStatus::LineSearchFailed;
+                return finish(SolverStatus::LineSearchFailed);
             }
         }
 
-        double stepNorm = (lambda * dy).lpNorm<Eigen::Infinity>();
-        y += lambda * dy;
+        if (yTrial == y) {   // the step is below the resolution of the variables: no later iteration can differ
+            if (atNoiseFloor()) return finish(SolverStatus::Success);
+            if (detailedError) {
+                std::ostringstream ss;
+                ss << "Line search failed at iteration " << iter << ": the step no longer changes the variables.\n"
+                   << "Residual norm ||F|| = " << residualNorm << "\n";
+                *detailedError = ss.str();
+            }
+            return finish(SolverStatus::LineSearchFailed);
+        }
+
+        // The trial point is the next iterate
+        const double stepNorm = (lambda * dy).lpNorm<Eigen::Infinity>();
+        y.swap(yTrial);
+        F.swap(FTrial);
+        haveF = true;
+        haveJ = trialHasJ;
+        if (trialHasJ) {
+            J = JUnscaled * scale.asDiagonal();
+            S = problem.residualScale;
+        }
         if (trace && !trace->iterations.empty()) {
             trace->iterations.back().stepNorm = stepNorm;
             trace->iterations.back().lambda = lambda;
         }
-
-        if (stepNorm < options.stepTolerance && rhoNorm < options.tolerance * 100) {
-            if (trace) { trace->finalStatus = SolverStatus::Success; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            x = y.cwiseProduct(scale);
-            return SolverStatus::Success;
-        }
     }
 
-    if (trace) { trace->finalStatus = SolverStatus::MaxIterations; trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
+    // The iteration limit: the last accepted step has its residuals, and may be the solution
+    if (haveF && residualNormOf(F, S) < options.tolerance) return finish(SolverStatus::Success);
     if (detailedError) {
         std::ostringstream ss;
         ss << "Max iterations (" << options.maxIterations << ") reached. Last ||F|| = " << F.lpNorm<Eigen::Infinity>();
         *detailedError = ss.str();
     }
-    x = y.cwiseProduct(scale);
-    return SolverStatus::MaxIterations;
+    return finish(SolverStatus::MaxIterations);
 }
 
 }  // namespace coolsolve

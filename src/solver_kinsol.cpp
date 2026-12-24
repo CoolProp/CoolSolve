@@ -199,13 +199,9 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
     auto startTime = std::chrono::high_resolution_clock::now();
 
     for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "KINSOL: timed out";
-            return SolverStatus::EvaluationError;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "KINSOL: cancelled";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("KINSOL", *stop);
+            return *stop;
         }
 
         Eigen::VectorXd xu = y.cwiseProduct(scale);
@@ -281,7 +277,11 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
 
         if (lambda == 0.0) {
             // Line search could not find sufficient decrease.
-            if (relaxedResidualNorm(F, problem.residualScale, options.tolerance) < options.lsRelaxedTolerance) {
+            auto residuals = [&](const Eigen::VectorXd& yt, Eigen::VectorXd& Ft) {
+                Eigen::MatrixXd none;
+                problem.evaluate(yt.cwiseProduct(scale), Ft, none, false);
+            };
+            if (isAtNoiseFloor(residuals, y, F, J, problem.residualScale, options.tolerance)) {
                 if (trace) { trace->finalStatus = SolverStatus::Success;
                              trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
                 return SolverStatus::Success;
@@ -303,12 +303,6 @@ SolverStatus KINSOLSolver::solveLineSearch(Problem& problem, Eigen::VectorXd& y,
         if (trace && !trace->iterations.empty()) {
             trace->iterations.back().stepNorm = stepNorm;
             trace->iterations.back().lambda = lambda;
-        }
-
-        if (stepNorm < options.stepTolerance && rhoNorm < options.tolerance * 100) {
-            if (trace) { trace->finalStatus = SolverStatus::Success;
-                         trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            return SolverStatus::Success;
         }
     }
 
@@ -340,13 +334,9 @@ SolverStatus KINSOLSolver::solvePicard(Problem& problem, Eigen::VectorXd& y,
     ensureResidualScale(problem, y.cwiseProduct(scale));   // its iterations evaluate no Jacobian
 
     for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "KINSOL(Picard): timed out";
-            return SolverStatus::EvaluationError;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "KINSOL(Picard): cancelled";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("KINSOL(Picard)", *stop);
+            return *stop;
         }
 
         Eigen::VectorXd xu = y.cwiseProduct(scale);
@@ -403,12 +393,6 @@ SolverStatus KINSOLSolver::solvePicard(Problem& problem, Eigen::VectorXd& y,
         y += step;
         if (trace && !trace->iterations.empty()) {
             trace->iterations.back().stepNorm = stepNorm;
-        }
-
-        if (stepNorm < options.stepTolerance && rhoNorm < options.tolerance * 100) {
-            if (trace) { trace->finalStatus = SolverStatus::Success;
-                         trace->totalTime = std::chrono::high_resolution_clock::now() - startTime; }
-            return SolverStatus::Success;
         }
     }
 
@@ -478,13 +462,9 @@ SolverStatus KINSOLSolver::solveFixedPoint(Problem& problem, Eigen::VectorXd& y,
     Gs.push_back(G0);
 
     for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (TimeoutGuard::hasTimedOut()) {
-            if (detailedError) *detailedError = "KINSOL(FP): timed out";
-            return SolverStatus::EvaluationError;
-        }
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (detailedError) *detailedError = "KINSOL(FP): cancelled";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = options.interruption()) {
+            if (detailedError) *detailedError = interruptionMessage("KINSOL(FP)", *stop);
+            return *stop;
         }
 
         int k = static_cast<int>(Ys.size()) - 1;     // index of the current iterate

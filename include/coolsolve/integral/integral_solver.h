@@ -32,6 +32,8 @@ namespace coolsolve {
  */
 struct IntegralSolveResult {
     bool success = false;
+    /// Cancelled or TimedOut when the march was interrupted; otherwise the status of the solve that failed, if any.
+    SolverStatus status = SolverStatus::Success;
     std::string errorMessage;
 
     IntegralProblem problem;                ///< Extracted dynamic structure.

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cctype>
+#include <limits>
 
 namespace coolsolve {
 
@@ -41,6 +42,15 @@ bool containsIntegralCall(const ExprPtr& expr) {
         }
     }, expr->node);
     return found;
+}
+
+/// |lhs - rhs|, and in \p relative the same over max(|lhs|, |rhs|, 1). A side that is infinite or undefined is an
+/// infinite error (a NaN would compare false with everything and hide the equation from the maxima of the report).
+double equationError(double lhs, double rhs, double& relative) {
+    if (!std::isfinite(lhs) || !std::isfinite(rhs)) return relative = std::numeric_limits<double>::infinity();
+    const double error = std::abs(lhs - rhs);
+    relative = error / std::max({std::abs(lhs), std::abs(rhs), 1.0});
+    return error;
 }
 }  // namespace
 
@@ -133,9 +143,8 @@ SolutionCheckResult checkSolution(
                 std::string name = exprEval.resolveVariableName(var);
                 double oldVal = oldOutputs[name];
                 double newVal = exprEval.getVariable(name).value;
-                double absResidual = std::abs(oldVal - newVal);
-                double scale = std::max({std::abs(oldVal), std::abs(newVal), 1.0});
-                double relError = absResidual / scale;
+                double relError = 0.0;
+                const double absResidual = equationError(oldVal, newVal, relError);
 
                 EquationCheckResult check;
                 check.equationId = eqInfo.id;
@@ -230,9 +239,8 @@ SolutionCheckResult checkSolution(
             continue;
         }
 
-        double absResidual = std::abs(lhsVal - rhsVal);
-        double scale = std::max({std::abs(lhsVal), std::abs(rhsVal), 1.0});
-        double relError = absResidual / scale;
+        double relError = 0.0;
+        const double absResidual = equationError(lhsVal, rhsVal, relError);
 
         EquationCheckResult check;
         check.equationId = eqInfo.id;

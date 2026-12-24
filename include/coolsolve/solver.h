@@ -15,6 +15,7 @@
 #include <mutex>
 #include <atomic>
 #include <future>
+#include <optional>
 
 namespace coolsolve {
 
@@ -33,8 +34,19 @@ enum class SolverStatus {
     InvalidInput,      // Invalid input (e.g., wrong dimensions)
     EvaluationError,   // Error during function evaluation
     Diverged,          // Solution diverged (residual increasing)
-    ParseFailed        // Input failed to parse
+    ParseFailed,       // Input failed to parse
+    Cancelled,         // Stopped by the user, or by another attempt that solved the block: never retried
+    TimedOut,          // The deadline of the solve passed: never retried
+    CheckFailed        // The solver converged but the verification of the original equations refused the result
 };
+
+/// The message of an interrupted strategy: "<who>: cancelled", or that the time budget of the solve is used up.
+std::string interruptionMessage(const std::string& who, SolverStatus status);
+
+/// True for the statuses that end a solve from outside (Cancelled, TimedOut): no other strategy is tried.
+inline bool isInterruption(SolverStatus status) {
+    return status == SolverStatus::Cancelled || status == SolverStatus::TimedOut;
+}
 
 /**
  * @brief Convert SolverStatus to string for logging.
@@ -136,7 +148,6 @@ struct SolverOptions {
     double lsRho = 0.5;              // Step reduction factor
     int lsMaxIterations = 100;        // Max line search iterations
     double lsMinStep = 1e-10;         // Minimum step size in line search
-    double lsRelaxedTolerance = 1e-2; // Accept as converged when ||F|| < this (line search fail or max iter)
 
     // Non-monotone line search (Grippo, Lampariello, Lucidi 1986).
     // Instead of requiring strict decrease at every step (monotone Armijo),
@@ -347,7 +358,7 @@ struct SolverOptions {
     bool deepSearch = false;
 
     // Performance and safety
-    int timeoutSeconds = 0;           // Timeout in seconds (0 = none)
+    int timeoutSeconds = 0;           // Budget of a whole solve (one point of a parametric study), in s (0 = none)
 
     // Progress callback (optional, for GUI/SSE reporting)
     // Called at the start/end of each block solve.
@@ -360,8 +371,34 @@ struct SolverOptions {
     ProgressCallback progressCallback = nullptr;
 
     // Cancellation token (optional, for GUI stop button)
-    // When set, the solver checks this between blocks and aborts if cancelled.
+    // Every strategy checks it at each iteration and ends with SolverStatus::Cancelled.
     std::atomic<bool>* cancelToken = nullptr;
+
+    // --- Interruption (internal: set by the solver, never read from coolsolve.conf) ---
+    // One absolute deadline for the whole solve: startClock() derives it from timeoutSeconds, and every copy of the
+    // options (a strategy, a corrector, a worker thread) carries it.
+    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+    // Newton weighs every equation by its own terms, however large those of the rest of the block are, and skips the
+    // relative test: the polish of a point where an equation of tiny terms is not met (Solver::confirmConvergence).
+    bool ownRowWeights = false;
+    // Raised by another attempt at the same block whose success makes this one useless (parallel attempts).
+    const std::atomic<bool>* stopFlag = nullptr;
+
+    /// Set the deadline `timeoutSeconds` from now, unless there is none to set or an earlier one already runs.
+    void startClock() {
+        if (timeoutSeconds > 0)
+            deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds));
+    }
+
+    /// Why the solve must stop now: Cancelled (the user, or a parallel attempt that won) or TimedOut; nothing to go on.
+    std::optional<SolverStatus> interruption() const {
+        if ((cancelToken && cancelToken->load(std::memory_order_relaxed)) ||
+            (stopFlag && stopFlag->load(std::memory_order_relaxed)))
+            return SolverStatus::Cancelled;
+        if (deadline != std::chrono::steady_clock::time_point::max() && std::chrono::steady_clock::now() >= deadline)
+            return SolverStatus::TimedOut;
+        return std::nullopt;
+    }
     
     // CoolProp integration options
     CoolPropConfig coolpropConfig;
@@ -568,6 +605,11 @@ public:
          * or a problem that does not give a scale): weight 1, the absolute tests.
          */
         Eigen::VectorXd residualScale;
+
+        /// The point a strategy returned and its residuals, set by the strategy (setEnd): its caller reads them
+        /// there instead of evaluating the block once more (`Solver::residualsAtEnd`).
+        Eigen::VectorXd endX, endF;
+        void setEnd(const Eigen::VectorXd& x, const Eigen::VectorXd& F) { endX = x; endF = F; }
     };
 
     virtual ~NonLinearSolver() = default;
@@ -622,28 +664,6 @@ private:
      * @return Vector of scaling factors (one per variable)
      */
     Eigen::VectorXd computeScalingFactors(const Eigen::VectorXd& x) const;
-    
-    /**
-     * @brief Perform backtracking line search with non-monotone Armijo condition.
-     *
-     * Finds lambda such that φ(x + λ dx) ≤ refPhi + α λ ∇φ·dx,
-     * where refPhi is the non-monotone reference (max of recent merit values).
-     * When refPhi == φ(x), this is the standard monotone Armijo condition.
-     *
-     * @param problem Problem definition
-     * @param x Current point
-     * @param dx Newton direction
-     * @param F Current residuals F(x)
-     * @param options Solver options
-     * @param refPhi Non-monotone reference merit value (max of recent history)
-     * @return Step size lambda, or 0 if line search failed
-     */
-    double lineSearch(Problem& problem,
-                      const Eigen::VectorXd& x,
-                      const Eigen::VectorXd& dx,
-                      const Eigen::VectorXd& F,
-                      const SolverOptions& options,
-                      double refPhi);
 };
 
 // ============================================================================
@@ -958,27 +978,9 @@ private:
  */
 std::unique_ptr<NonLinearSolver> createSolver(SolverStrategy strategy);
 
-// ============================================================================
-// Cancellation Token (for parallel solver execution)
-// ============================================================================
-
-/**
- * @brief Thread-safe cancellation token used to stop parallel solvers
- *        once one of them has converged.
- */
-class CancellationToken {
-public:
-    CancellationToken() : cancelled_(false) {}
-
-    /// Request cancellation (thread-safe).
-    void cancel() { cancelled_.store(true, std::memory_order_release); }
-
-    /// Check whether cancellation has been requested (thread-safe).
-    bool isCancelled() const { return cancelled_.load(std::memory_order_acquire); }
-
-private:
-    std::atomic<bool> cancelled_;
-};
+/// The iteration limit of \p strategy on a block of \p blockSize unknowns: `maxIterations`, raised to a minimum for the
+/// strategies that take many cheap or conservative steps (the one table of these budgets).
+int strategyIterationLimit(SolverStrategy strategy, size_t blockSize, const SolverOptions& options);
 
 // ============================================================================
 // Main Solver (Orchestrator)
@@ -1310,9 +1312,27 @@ private:
      * For size-1 blocks where the equation can be rearranged to x = expr(other_vars): x is set to the
      * value of expr, exactly (not to x - residual, which loses the digits of expr below ulp(x)).
      *
+     * @param notFinite  receives the message of a value that is infinite or undefined (nothing is stored, false is
+     *                   returned): the model gives it, no iteration can change it
      * @return true if solved directly, false if Newton iteration needed
      */
-    bool tryExplicitSolve(size_t blockIndex);
+    bool tryExplicitSolve(size_t blockIndex, std::string* notFinite = nullptr);
+    /// "x is not a finite number (infinite): <equation> with <the values it reads>", for the explicit block \p blockIndex.
+    std::string nonFiniteMessage(size_t blockIndex, double value) const;
+
+    /// The residuals at \p x: those of the point the last strategy returned (Problem::endF) when it is \p x, else one
+    /// evaluation; empty when the block cannot be evaluated there.
+    static Eigen::VectorXd residualsAtEnd(NonLinearSolver::Problem& problem, const Eigen::VectorXd& x);
+
+    /**
+     * @brief The last word on a point \p x that a strategy reports as converged: every equation must be met relative to
+     *        its own terms too (`relativeEquationError`, solver_common.h), however large the rest of the block is.
+     *
+     * An equation of tiny terms that is not is iterated further, weighed by its own terms (`x` is then the better point).
+     * @return Success, LineSearchFailed when an equation has no solution there, or an interruption
+     */
+    static SolverStatus confirmConvergence(NonLinearSolver::Problem& problem, Eigen::VectorXd& x,
+                                           const SolverOptions& options, std::string* outErrorMessage);
 
     /**
      * @brief Solve a block using structural tearing (feedback vertex set + acyclic solve + Newton on tears).
@@ -1345,20 +1365,5 @@ private:
  * @brief Generate a summary report of the solve process.
  */
 std::string generateSolveReport(const SolveResult& result);
-
-/**
- * @brief RAII class to handle timeouts.
- *
- * Uses a thread-local chrono deadline so that multiple threads can each
- * have independent timeouts (needed for parallel robustness testing).
- */
-class TimeoutGuard {
-public:
-    TimeoutGuard(int seconds);
-    ~TimeoutGuard();
-    static bool hasTimedOut();
-private:
-    int seconds_;
-};
 
 }  // namespace coolsolve

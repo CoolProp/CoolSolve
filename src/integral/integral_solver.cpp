@@ -764,12 +764,14 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     try {
         while (t < tf - tolT && attempts < maxAttempts) {
             ++attempts;
-            // Honour the Stop button promptly between steps (mirrors the
-            // parametric study's per-point cancel check in server.cpp).
-            if (solverOpts_.cancelToken &&
-                solverOpts_.cancelToken->load(std::memory_order_relaxed)) {
+            // Honour the Stop button and the time budget of the solve promptly between steps
+            if (const auto stop = solverOpts_.interruption()) {
                 result.success = false;
-                result.errorMessage = "Integration cancelled by user";
+                result.status = *stop;
+                result.errorMessage = *stop == SolverStatus::Cancelled
+                    ? "Integration cancelled by user"
+                    : "Integration stopped at " + problem_.integrationVar + " = " + std::to_string(t) +
+                      ": timeout, the time budget is used up (timeoutSeconds = " + std::to_string(solverOpts_.timeoutSeconds) + ")";
                 result.totalSteps = taken;
                 result.rejectedSteps = rejected;
                 return result;

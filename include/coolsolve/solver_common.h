@@ -42,8 +42,7 @@ inline double residualRoundingLevel(double scale) {
  * @brief Weighted residual rho of an equation of residual \p f and scale S = \p scale (`EvaluationResult::scale`)
  *        in a block whose largest finite scale is \p blockScale (`blockResidualScale`; S itself for one equation).
  *
- * A convergence test `rho < thr` (thr = `tolerance`, `100 * tolerance`, `lsRelaxedTolerance`...) is exactly
- * |F| < max(thr * w, 64 eps S), with
+ * A convergence test `rho < thr` (thr = `tolerance`) is exactly |F| < max(thr * w, 64 eps S), with
  *   - w = max(S, 1E-12) in a block in which every equation has terms below 1 (blockScale < 1): the test is relative
  *     to the terms (an equation of terms 1E-20 is met at 1E-21, not at 1E-9, which any value below 1E-9 satisfies);
  *   - w = 1 otherwise, the absolute test for every equation of the block (an equation of tiny terms beside
@@ -89,33 +88,25 @@ double weightedResidualNorm(const Eigen::VectorXd& F, const Scale& scale) {
     return norm;
 }
 
-/**
- * @brief The norm that the looser acceptance threshold `lsRelaxedTolerance` compares (a stalled step, a failed line
- *        search): ||rho||_inf with rho_i the weighted residual of equation i (`weightedResidual`), except that an
- *        equation the convergence test of its block does not meet (rho_i >= \p tolerance) is weighted by its own
- *        scale S, as if it were alone in its block: relative to its terms when they are below 1.
- *
- * In a block that also holds terms of order 1 or more, `weightedResidual` gives an equation of tiny terms the absolute
- * test, so that the rounding noise of the block meets it. The relaxed threshold (1E-2 by default) with that weight
- * accepted a residual as large as the terms themselves: `1e-5*(y + x^2 + 1) = 0` with `y = x`, which has no real root,
- * stalled at 7.5E-6 and was reported solved (GitHub #8). An equation of terms of order 1 or more, and every equation of
- * a block of tiny terms, has the same weight as in `weightedResidualNorm`. An empty or mismatching \p scale means
- * `weightedResidualNorm`.
- */
-template <class Scale>   // Eigen::VectorXd or std::vector<double>
-double relaxedResidualNorm(const Eigen::VectorXd& F, const Scale& scale, double tolerance) {
-    if (static_cast<Eigen::Index>(scale.size()) != F.size()) return weightedResidualNorm(F, scale);
-    const double blockScale = blockResidualScale(scale);
+/// ||rho||_inf with every equation weighted by its own terms (`weightedResidual` with blockScale = S): the test of a
+/// block of one equation applied to each.
+inline double ownWeightedResidualNorm(const Eigen::VectorXd& F, const Eigen::VectorXd& scale) {
+    if (scale.size() != F.size()) return F.lpNorm<Eigen::Infinity>();
     double norm = 0.0;
     for (Eigen::Index i = 0; i < F.size(); ++i) {
-        double rho = weightedResidual(F[i], scale[i], blockScale);
-        if (rho >= tolerance) rho = weightedResidual(F[i], scale[i], scale[i]);
+        const double rho = weightedResidual(F[i], scale[i], scale[i]);
         if (!(rho <= norm)) {
             if (std::isnan(rho)) return rho;
             norm = rho;
         }
     }
     return norm;
+}
+
+/// Residual at which an equation of finite scale S is met: max(tolerance * w, 64 eps S) (`weightedResidual`).
+inline double allowedResidual(double scale, double blockScale, double tolerance) {
+    if (!std::isfinite(scale)) return tolerance;
+    return std::max(tolerance * relativeResidualWeight(scale, blockScale), residualRoundingLevel(scale));
 }
 
 /**
@@ -131,9 +122,7 @@ double convergenceDistance(const Eigen::VectorXd& F, const Scale& scale, double 
     const double blockScale = weighted ? blockResidualScale(scale) : 0.0;
     double norm = 0.0;
     for (Eigen::Index i = 0; i < F.size(); ++i) {
-        double allowed = tolerance;
-        if (weighted && std::isfinite(scale[i]))
-            allowed = std::max(tolerance * relativeResidualWeight(scale[i], blockScale), residualRoundingLevel(scale[i]));
+        const double allowed = weighted ? allowedResidual(scale[i], blockScale, tolerance) : tolerance;
         const double d = std::abs(F[i]) / allowed;
         if (!(d <= norm)) {
             if (std::isnan(d)) return d;
@@ -364,6 +353,117 @@ inline void rethrowIfFatalEvaluationError() {
     } catch (...) {
     }
 }
+
+// ============================================================================
+// Rounding noise: the only reason to accept a point that misses the tolerance
+// ============================================================================
+
+/**
+ * @brief The smallest residual of each equation that can be told from noise at the point \p v, the sum of
+ *  - the resolution of the variables: the change of F when any of them moves by one ulp, sum_j |J_ij| ulp(v_j); and
+ *  - the jitter of the evaluation of F (a sum that cancels, a property call that iterates): the largest deviation of F
+ *    from its linearisation over a few perturbations of the variables by 1 to 3 ulp.
+ * The rule of the ammonia-water flash (`nh3h2o_flash.cpp`), for any system. It costs kNoiseSamples residual evaluations:
+ * call it on a stall only.
+ * @param evaluate  `evaluate(v, F)`: the residuals at v; an exception (other than a fatal one) skips the sample
+ * @param F, J      residuals and Jacobian at \p v, in the same coordinates
+ */
+template <class Evaluate>
+Eigen::VectorXd residualNoiseFloor(const Evaluate& evaluate, const Eigen::VectorXd& v, const Eigen::VectorXd& F,
+                                   const Eigen::MatrixXd& J) {
+    constexpr int kNoiseSamples = 4;
+    constexpr double eps = std::numeric_limits<double>::epsilon();
+    static constexpr double pattern[kNoiseSamples][5] = {{1, -1, 2, -2, 3}, {-1, 2, -3, 1, -2}, {2, 3, 1, -1, -3}, {-3, 1, -2, 2, 1}};
+    const Eigen::VectorXd ulp = v.cwiseAbs() * eps;
+    Eigen::VectorXd floor = J.cwiseAbs() * ulp;
+    Eigen::VectorXd jitter = Eigen::VectorXd::Zero(F.size());
+    Eigen::VectorXd moved(v.size()), Fm(F.size());
+    for (const auto& row : pattern) {
+        for (Eigen::Index j = 0; j < v.size(); ++j) moved[j] = v[j] * (1.0 + row[j % 5] * eps);
+        try {
+            evaluate(moved, Fm);
+        } catch (...) {
+            rethrowIfFatalEvaluationError();
+            continue;
+        }
+        const Eigen::VectorXd linear = F + J * (moved - v);
+        for (Eigen::Index i = 0; i < F.size(); ++i) {
+            const double d = std::abs(Fm[i] - linear[i]);
+            if (d > jitter[i]) jitter[i] = d;   // false for a NaN
+        }
+    }
+    return floor + jitter;
+}
+
+/// Noise an equation can claim at most, relative to the scale S of its terms: a larger deviation over a few ulp is a
+/// jump of F (a pole, the penalty value of a failed property call), which is no root.
+constexpr double kMaxRelativeNoise = 1e-6;
+
+/**
+ * @brief True when no representable point does better than \p v: every equation is within what the convergence test
+ *        allows plus two units of its noise floor (`residualNoiseFloor`, at most `kMaxRelativeNoise` of its terms). A
+ *        stalled iteration is a solution then, and only then: any other stall is a failure, however small its residual looks (`1 + 0.001*(x-1)^2 = 0.9995` has no
+ *        root and stalls at 5E-4).
+ * @param scale  the residual scale S at the point (empty: the absolute test)
+ * @param ownRowWeights  every equation weighted by its own terms (`SolverOptions::ownRowWeights`)
+ */
+template <class Evaluate>
+bool isAtNoiseFloor(const Evaluate& evaluate, const Eigen::VectorXd& v, const Eigen::VectorXd& F, const Eigen::MatrixXd& J,
+                    const Eigen::VectorXd& scale, double tolerance, bool ownRowWeights = false) {
+    if (!F.allFinite() || !J.allFinite()) return false;
+    const bool weighted = scale.size() == F.size();
+    const double blockScale = weighted ? blockResidualScale(scale) : 0.0;
+    const Eigen::VectorXd floor = residualNoiseFloor(evaluate, v, F, J);
+    for (Eigen::Index i = 0; i < F.size(); ++i) {
+        const double allowed = weighted ? allowedResidual(scale[i], ownRowWeights ? scale[i] : blockScale, tolerance) : tolerance;
+        const double terms = weighted && std::isfinite(scale[i]) ? scale[i] : 1.0;
+        if (!(std::abs(F[i]) <= allowed + 2.0 * std::min(floor[i], kMaxRelativeNoise * terms))) return false;
+    }
+    return true;
+}
+
+/**
+ * @brief Tells an iteration when to look whether it has reached the rounding noise (`isAtNoiseFloor`): its weighted
+ *        residual is small and has not halved over 2, 4, 8, ... successive iterations. The test costs a few evaluations,
+ *        and an iteration that converges never asks for it.
+ */
+struct StallDetector {
+    /// Weighted residual above which a slow iteration is not taken for one that reached the noise.
+    static constexpr double kSmallResidual = 1e-3;
+    double best = std::numeric_limits<double>::infinity();
+    int stalled = 0;
+
+    bool worthChecking(double rho) {
+        stalled = rho < 0.5 * best ? 0 : stalled + 1;
+        best = std::min(best, rho);
+        return rho < kSmallResidual && stalled >= 2 && (stalled & (stalled - 1)) == 0;
+    }
+};
+
+/**
+ * @brief Largest error of an equation relative to its own terms, max_i |F_i| / S_i (0 for a residual within the rounding
+ *        level of its equation; 0 without a scale).
+ *
+ * The convergence test is absolute for every equation of a block that holds terms of order 1 or more (`weightedResidual`),
+ * and a `relativeTolerance` exit scales with the start. An equation of tiny terms can then pass while it is not met at all:
+ * `1e-12*(y+x^2-1) = 0` with `y = x` passes at x = y = 1, where it is off by a third of its terms. Such a point is not the
+ * end of the iteration (`Solver::confirmConvergence`).
+ */
+inline double relativeEquationError(const Eigen::VectorXd& F, const Eigen::VectorXd& scale) {
+    if (scale.size() != F.size()) return 0.0;
+    double worst = 0.0;
+    for (Eigen::Index i = 0; i < F.size(); ++i) {
+        const double r = std::abs(F[i]);
+        if (!std::isfinite(scale[i]) || r <= residualRoundingLevel(scale[i])) continue;
+        worst = std::max(worst, r / std::max(scale[i], kMinResidualWeight));
+    }
+    return worst;
+}
+
+/// Error relative to its own terms that an equation may keep where the convergence test of its block passes.
+constexpr double kMetEquation = 1e-6;
+/// Error relative to its own terms from which an equation is not met: the tolerance of the final verification (`checkSolution`).
+constexpr double kUnmetEquation = 1e-3;
 
 /**
  * @brief Give \p problem (a `NonLinearSolver::Problem`) its residual scale when it has none yet, by one

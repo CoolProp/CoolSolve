@@ -38,8 +38,16 @@ std::string statusToString(SolverStatus status) {
         case SolverStatus::EvaluationError: return "EvaluationError";
         case SolverStatus::Diverged: return "Diverged";
         case SolverStatus::ParseFailed: return "ParseFailed";
+        case SolverStatus::Cancelled: return "Cancelled";
+        case SolverStatus::TimedOut: return "TimedOut";
+        case SolverStatus::CheckFailed: return "SolutionCheckFailed";
         default: return "Unknown";
     }
+}
+
+std::string interruptionMessage(const std::string& who, SolverStatus status) {
+    return who + (status == SolverStatus::TimedOut ? ": timeout, the time budget of the solve (timeoutSeconds) is used up"
+                                                   : ": cancelled");
 }
 
 std::string SolverTrace::toString() const {
@@ -282,7 +290,9 @@ bool loadSolverOptionsFromFile(const std::string& path, SolverOptions& options) 
             else if (key == "lsRho") options.lsRho = std::stod(val);
             else if (key == "lsMaxIterations") options.lsMaxIterations = std::stoi(val);
             else if (key == "lsMinStep") options.lsMinStep = std::stod(val);
-            else if (key == "lsRelaxedTolerance") options.lsRelaxedTolerance = std::stod(val);
+            else if (key == "lsRelaxedTolerance")
+                std::cerr << "[Warning] lsRelaxedTolerance is deprecated and ignored: a stalled iteration is a solution only "
+                             "at the rounding noise of the equations.\n";
             else if (key == "lsNonMonotoneMemory") options.lsNonMonotoneMemory = std::stoi(val);
             else if (key == "enableScaling") options.enableScaling = parseBool(val);
             else if (key == "enableEquationScaling") options.enableEquationScaling = parseBool(val);
@@ -473,36 +483,6 @@ bool loadSolverOptionsFromFile(const std::string& path, SolverOptions& options) 
     return true;
 }
 
-// ============================================================================
-// Timeout Handling
-// ============================================================================
-
-// Thread-local chrono-based timeout: each thread maintains its own deadline.
-// This allows parallel solver invocations (e.g. robustness testing) where
-// each thread has an independent timeout.
-static thread_local std::chrono::steady_clock::time_point tl_deadline{};
-static thread_local bool tl_has_deadline{false};
-
-TimeoutGuard::TimeoutGuard(int seconds) : seconds_(seconds) {
-    if (seconds > 0) {
-        tl_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-        tl_has_deadline = true;
-    } else {
-        tl_has_deadline = false;
-    }
-}
-
-TimeoutGuard::~TimeoutGuard() {
-    tl_has_deadline = false;
-}
-
-bool TimeoutGuard::hasTimedOut() {
-    if (tl_has_deadline) {
-        return std::chrono::steady_clock::now() >= tl_deadline;
-    }
-    return false;
-}
-
 // Newton, TrustRegion, and LM solver implementations are in separate files:
 
 // Newton, TrustRegion, and LevenbergMarquardt implementations moved to:
@@ -558,6 +538,20 @@ void setBlockEvaluate(NonLinearSolver::Problem& problem, BlockEvaluator& blockEv
     };
 }
 
+/// `isAtNoiseFloor` (solver_common.h) at the point \p x of a block, evaluated there: residuals \p F, \p at.
+bool blockAtNoiseFloor(BlockEvaluator& blockEval, const Eigen::VectorXd& x, const Eigen::VectorXd& F, const EvaluationResult& at,
+                       const VariableValues& externalVars, const StringValues& externalStringVars, double tolerance) {
+    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(F.size(), x.size());
+    for (size_t i = 0; i < at.jacobian.size(); ++i)
+        for (size_t j = 0; j < at.jacobian[i].size(); ++j) J(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) = at.jacobian[i][j];
+    auto residuals = [&](const Eigen::VectorXd& v, Eigen::VectorXd& Fv) {
+        const EvaluationResult r = blockEval.evaluate(std::vector<double>(v.data(), v.data() + v.size()), externalVars, externalStringVars, false);
+        Fv = Eigen::Map<const Eigen::VectorXd>(r.residuals.data(), static_cast<Eigen::Index>(r.residuals.size()));
+    };
+    const Eigen::VectorXd scale = Eigen::Map<const Eigen::VectorXd>(at.scale.data(), static_cast<Eigen::Index>(at.scale.size()));
+    return isAtNoiseFloor(residuals, x, F, J, scale, tolerance);
+}
+
 /// The 1D evaluation of a block of one unknown \p blockEval for Newton1D: residual, derivative and residual scale
 /// (1, the absolute tests, when the evaluation gives none).
 Newton1DSolver::Eval1D makeEval1D(BlockEvaluator& blockEval, const VariableValues& externalVars,
@@ -571,7 +565,7 @@ Newton1DSolver::Eval1D makeEval1D(BlockEvaluator& blockEval, const VariableValue
 
 }  // namespace
 
-bool Solver::tryExplicitSolve(size_t blockIndex) {
+bool Solver::tryExplicitSolve(size_t blockIndex, std::string* notFinite) {
     // Structurally explicit: the equation is "x = expr(others)", so x = value(RHS).
     BlockEvaluator& blockEval = evaluator_.getBlock(blockIndex);
     if (!blockEval.isExplicitAssignment())
@@ -585,11 +579,37 @@ bool Solver::tryExplicitSolve(size_t blockIndex) {
         EvaluationResult result = blockEval.evaluate({0.0}, evaluator_.getAllVariables(),
                                                      evaluator_.getAllStringVariables(), false);
         if (result.residuals.empty()) return false;
-        evaluator_.setBlockVariableValue(blockIndex, 0.0 - result.residuals[0]);   // 0.0 - r: a zero stays +0
+        const double value = 0.0 - result.residuals[0];   // 0.0 - r: a zero stays +0
+        if (!std::isfinite(value)) {
+            if (notFinite) *notFinite = nonFiniteMessage(blockIndex, value);
+            return false;
+        }
+        evaluator_.setBlockVariableValue(blockIndex, value);
         return true;
     } catch (const std::exception&) {
         return false;
     }
+}
+
+std::string Solver::nonFiniteMessage(size_t blockIndex, double value) const {
+    const BlockEvaluator& block = evaluator_.getBlock(blockIndex);
+    const EquationInfo& equation = ir_.getEquations()[block.getEquationIds()[0]];
+    std::ostringstream ss;
+    ss << block.getVariables()[0] << " is not a finite number (" << (std::isnan(value) ? "undefined" : value > 0 ? "infinite" : "-infinite")
+       << "): " << equation.originalText;
+    // The values the equation reads: one of them is often the cause (an exponent, a denominator)
+    std::string inputs;
+    int listed = 0;
+    for (const std::string& name : equation.variables) {
+        if (name == block.getVariables()[0] || listed == 6) continue;
+        const auto it = evaluator_.getAllVariables().find(name);
+        if (it == evaluator_.getAllVariables().end()) continue;
+        std::ostringstream item;
+        item << name << " = " << it->second;
+        inputs += (listed++ ? ", " : "") + item.str();
+    }
+    if (!inputs.empty()) ss << " with " << inputs;
+    return ss.str();
 }
 
 SolverStatus Solver::solveBlock(size_t blockIndex, 
@@ -601,12 +621,17 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
     const size_t n = varNames.size();
 
     // An explicit block `x = expr` (most blocks of a model) is evaluated before anything else
-    if (n == 1 && tryExplicitSolve(blockIndex)) {
+    std::string notFinite;
+    if (n == 1 && tryExplicitSolve(blockIndex, &notFinite)) {
         if (trace) {
             trace->solverType = "Explicit";
             trace->finalStatus = SolverStatus::Success;
         }
         return SolverStatus::Success;
+    }
+    if (!notFinite.empty()) {   // evaluated, to an infinite or undefined value: no iteration can change it
+        if (outErrorMessage) *outErrorMessage = notFinite;
+        return SolverStatus::EvaluationError;
     }
 
     // The values of the other variables: the state itself, read by reference (BlockEvaluator::evaluate binds
@@ -734,10 +759,10 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
             return SolverStatus::Success;
         }
         
-        if (status1D == SolverStatus::EvaluationError) {
-            // Fatal evaluation error — propagate immediately
+        if (status1D == SolverStatus::EvaluationError || isInterruption(status1D)) {
+            // Fatal evaluation error, or the solve is interrupted — propagate immediately
             if (outErrorMessage) *outErrorMessage = errorMsg;
-            return SolverStatus::EvaluationError;
+            return status1D;
         }
         
         // Newton1D failed — reset x and fall through to standard pipeline
@@ -1154,6 +1179,7 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
         SolverStatus tearStatus = solveBlockTearing(blockIndex, blockEval, varNames,
                                                     externalVars, externalStringVars,
                                                     x, options, trace, outErrorMessage);
+        if (isInterruption(tearStatus)) return tearStatus;
         if (tearStatus == SolverStatus::Success) {
             for (size_t i = 0; i < n; ++i) {
                 evaluator_.setVariableValue(varNames[i], x[i]);
@@ -1199,7 +1225,7 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
 
     // Update state with solution
     if (status == SolverStatus::Success ||
-        status == SolverStatus::MaxIterations) {
+        status == SolverStatus::MaxIterations || isInterruption(status)) {
         for (size_t i = 0; i < n; ++i) {
             evaluator_.setVariableValue(varNames[i], x[i]);
             if (options.verbose) {
@@ -1220,6 +1246,25 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
 // ----------------------------------------------------------------------------
 // runSolverStrategy – run a single solver on a block
 // ----------------------------------------------------------------------------
+
+int strategyIterationLimit(SolverStrategy strategy, size_t blockSize, const SolverOptions& options) {
+    int least = 0;
+    switch (strategy) {
+        case SolverStrategy::TrustRegion:          // conservative steps
+        case SolverStrategy::LevenbergMarquardt:   // damped steps; a rejected one counts
+        case SolverStrategy::Kinsol:               // its fixed-point modes converge slowly
+            least = blockSize > 10 ? 500 : 300;
+            break;
+        case SolverStrategy::Homotopy:             // steps along the path, each with its own corrector
+            least = 200;
+            break;
+        case SolverStrategy::Newton:
+        case SolverStrategy::Partitioned:          // its own key: partitionedMaxIterations
+        case SolverStrategy::BisectionND:          // its own key: bisectionNDIterFactor
+            break;
+    }
+    return std::max(options.maxIterations, least);
+}
 
 SolverStatus Solver::runSolverStrategy(SolverStrategy strategy,
                                        size_t blockIndex,
@@ -1258,29 +1303,8 @@ SolverStatus Solver::runSolverStrategy(SolverStrategy strategy,
         return SolverStatus::InvalidInput;
     }
 
-    // For trust-region and LM, allow more iterations
     SolverOptions solverOpts = options;
-    if (strategy == SolverStrategy::TrustRegion) {
-        // Allow more iterations for TR which takes conservative steps
-        int minIter = (n > 10) ? 500 : 300;
-        if (solverOpts.maxIterations < minIter) solverOpts.maxIterations = minIter;
-    }
-    if (strategy == SolverStrategy::LevenbergMarquardt) {
-        int minIter = (n > 10) ? 500 : 300;
-        if (solverOpts.maxIterations < minIter) solverOpts.maxIterations = minIter;
-    }
-    if (strategy == SolverStrategy::Homotopy) {
-        // Homotopy uses internal Newton corrector steps; allow generous budget
-        int minIter = 200;
-        if (solverOpts.maxIterations < minIter) solverOpts.maxIterations = minIter;
-    }
-    if (strategy == SolverStrategy::Kinsol) {
-        // KINSOL (esp. Picard / fixed-point modes) can be slow to converge;
-        // allow a generous budget like TrustRegion/LM.
-        int minIter = (n > 10) ? 500 : 300;
-        if (solverOpts.maxIterations < minIter) solverOpts.maxIterations = minIter;
-    }
-
+    solverOpts.maxIterations = strategyIterationLimit(strategy, n, options);
     return solver->solve(problem, x, solverOpts, trace, outErrorMessage);
 } catch (const std::exception& e) {
     if (outErrorMessage) {
@@ -1292,6 +1316,62 @@ SolverStatus Solver::runSolverStrategy(SolverStrategy strategy,
 // ----------------------------------------------------------------------------
 // solveBlockSequential – fallback chain
 // ----------------------------------------------------------------------------
+
+Eigen::VectorXd Solver::residualsAtEnd(NonLinearSolver::Problem& problem, const Eigen::VectorXd& x) {
+    if (problem.endF.size() && problem.endX.size() == x.size() && problem.endX == x) return problem.endF;
+    Eigen::VectorXd F(x.size());
+    Eigen::MatrixXd none;
+    try {
+        problem.evaluate(x, F, none, false);
+        return F;
+    } catch (...) {
+        rethrowIfFatalEvaluationError();
+        return {};
+    }
+}
+
+SolverStatus Solver::confirmConvergence(NonLinearSolver::Problem& problem, Eigen::VectorXd& x,
+                                        const SolverOptions& options, std::string* outErrorMessage) {
+    const Eigen::VectorXd F = residualsAtEnd(problem, x);
+    const double error0 = F.size() ? relativeEquationError(F, problem.residualScale) : 0.0;
+    if (error0 <= kMetEquation) return SolverStatus::Success;
+
+    // An equation of tiny terms passed the convergence test of its block although it is not met: go on with every
+    // equation weighed by its own terms, down to its tolerance or its rounding noise.
+    SolverOptions polish = options;
+    polish.ownRowWeights = true;
+    const Eigen::VectorXd scaleBefore = problem.residualScale;
+    Eigen::VectorXd xPolished = x;
+    std::string error;
+    SolverStatus status;
+    try {
+        status = NewtonSolver().solve(problem, xPolished, polish, nullptr, &error);
+    } catch (const std::exception&) {
+        rethrowIfFatalEvaluationError();
+        status = SolverStatus::EvaluationError;
+    }
+    if (status == SolverStatus::Success) {
+        x = xPolished;
+        return status;
+    }
+    if (isInterruption(status)) return status;
+    // The polish stalled above the noise. The point stands if every equation is met to the accuracy of the final
+    // verification (checkSolution), relative to its own terms; otherwise one of them has no solution here.
+    const Eigen::VectorXd polishedF = residualsAtEnd(problem, xPolished);
+    const double left = polishedF.size() ? std::min(error0, relativeEquationError(polishedF, problem.residualScale)) : error0;
+    if (left < kUnmetEquation) {
+        problem.residualScale = scaleBefore;
+        problem.setEnd(x, F);
+        return SolverStatus::Success;
+    }
+    if (outErrorMessage) {
+        std::ostringstream ss;
+        ss << "the block converges to the tolerance except for an equation of tiny terms, off by " << std::setprecision(2)
+           << 100.0 * left << " % of them";
+        *outErrorMessage = ss.str();
+    }
+    return SolverStatus::LineSearchFailed;
+}
 
 SolverStatus Solver::solveBlockSequential(size_t blockIndex,
                                           NonLinearSolver::Problem& problem,
@@ -1308,33 +1388,23 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
     SolverStatus status = SolverStatus::InvalidInput;
     std::string lastError;
 
-    // Track the best (lowest-residual) solution found across all solvers so
-    // that subsequent solvers can start from a better point instead of always
-    // resetting to the original initial guess.
-    Eigen::VectorXd bestX = x;
-    // The residual norms of this function are weighted residuals (weightedResidual, solver_common.h), the
-    // quantity that the tolerance is compared with, with the scale of the last Jacobian evaluation. That scale
-    // changes as the solvers run (there is none before the first): the residual vectors are kept and two points
-    // are always compared with the scale of the moment. An empty vector is a point that could not be evaluated.
+    // The strategies are chained: each starts from the best point known, the start or the end of a strategy that
+    // failed. The residual norms of this function are weighted residuals (weightedResidual, solver_common.h), the
+    // quantity that the tolerance is compared with, with the scale of the last Jacobian evaluation. That scale changes
+    // as the solvers run (there is none before the first): the residual vectors are kept and two points are always
+    // compared with the scale of the moment. An empty vector is a point that could not be evaluated.
     auto weighted = [&](const Eigen::VectorXd& F) {
         return F.size() == 0 ? std::numeric_limits<double>::max() : weightedResidualNorm(F, problem.residualScale);
     };
-    Eigen::VectorXd bestF;      // residuals at bestX
-    Eigen::VectorXd initialF;   // residuals at the initial guess
-
-    // Evaluate residual at the initial guess for comparison
-    {
-        Eigen::VectorXd F0(n);
-        Eigen::MatrixXd J0;
-        try {
-            problem.evaluate(x, F0, J0, false);
-            bestF = F0;
-            initialF = F0;
-        } catch (...) {
-            rethrowIfFatalEvaluationError();
-            // If even the initial eval fails, keep max residual
-        }
-    }
+    const Eigen::VectorXd start = warmStartGuess ? *warmStartGuess : x;
+    Eigen::VectorXd initialF;            // residuals at the start: evaluated at the first failure only
+    bool haveInitialF = false;
+    Eigen::VectorXd bestX = start, bestF;
+    auto needInitialF = [&]() {
+        if (haveInitialF) return;
+        haveInitialF = true;
+        initialF = bestF = residualsAtEnd(problem, start);
+    };
 
     // ── Multi-round pipeline ────────────────────────────────────────
     // If a full pass through the pipeline reduced the residual
@@ -1345,18 +1415,16 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
     constexpr int    MAX_ROUNDS             = 10;
     constexpr double RESTART_MIN_IMPROVEMENT = 0.05; // restart if residual dropped by at least 5%
     bool skipPartitioned = false; // set if Partitioned worsens the solution
+    std::optional<SolverStatus> stop;   // the solve is interrupted (cancelled, or its time budget used up)
 
-    for (int round = 0; round < MAX_ROUNDS; ++round) {
-        const Eigen::VectorXd roundStartF = bestF;
-
-        // Check timeout before each pipeline round
-        if (TimeoutGuard::hasTimedOut()) break;
+    for (int round = 0; round < MAX_ROUNDS && !stop; ++round) {
+        Eigen::VectorXd roundStartF = bestF;
 
     for (size_t idx = 0; idx < options.solverPipeline.size(); ++idx) {
         SolverStrategy strategy = options.solverPipeline[idx];
 
-        // Check timeout before each solver attempt
-        if (TimeoutGuard::hasTimedOut()) break;
+        // No strategy starts once the solve is interrupted
+        if ((stop = options.interruption())) break;
 
         // Skip Partitioned if it previously worsened the solution
         if (strategy == SolverStrategy::Partitioned && skipPartitioned) {
@@ -1371,53 +1439,33 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
                       << std::endl;
         }
 
-        // Start from whichever is better: initial evaluator state or best
-        // solution found so far by a previous solver.
+        // Start from whichever is better: the start or the best point found by a previous strategy
         if (idx > 0 || round > 0) {
-            Eigen::VectorXd x_init(n);
-            if (warmStartGuess) {
-                // Thread-local warm-start context (e.g. a multi-start candidate):
-                // chain solvers against THIS starting point rather than the shared
-                // evaluator state, which may hold an unrelated guess when several
-                // candidates run concurrently.
-                x_init = *warmStartGuess;
-            } else {
-                for (size_t i = 0; i < n; ++i) {
-                    x_init[i] = evaluator_.getVariableValue(varNames[i]);
-                }
-            }
-            // Evaluate residual at initial guess
-            double initResidualNorm = std::numeric_limits<double>::max();
-            try {
-                Eigen::VectorXd F_init(n);
-                Eigen::MatrixXd J_dummy;
-                problem.evaluate(x_init, F_init, J_dummy, false);
-                initResidualNorm = weighted(F_init);
-            } catch (...) { rethrowIfFatalEvaluationError(); }
-
-            // Use whichever starting point has the smaller residual
-            const double bestResidualNorm = weighted(bestF);
-            if (bestResidualNorm < initResidualNorm) {
-                x = bestX;
-                if (options.verbose) {
-                    std::cout << "Block " << blockIndex
-                              << ": Warm-starting from best previous solution"
-                              << " (||F|| = " << bestResidualNorm
-                              << " vs initial " << initResidualNorm << ")"
-                              << std::endl;
-                }
-            } else {
-                x = x_init;
+            const double initResidualNorm = weighted(initialF), bestResidualNorm = weighted(bestF);
+            x = bestResidualNorm < initResidualNorm ? bestX : start;
+            if (options.verbose && bestResidualNorm < initResidualNorm) {
+                std::cout << "Block " << blockIndex
+                          << ": Warm-starting from best previous solution"
+                          << " (||F|| = " << bestResidualNorm
+                          << " vs initial " << initResidualNorm << ")"
+                          << std::endl;
             }
         }
 
         std::string solverError;
+        const size_t iterationsBefore = trace ? trace->iterations.size() : 0;
         auto attemptStart = std::chrono::high_resolution_clock::now();
         status = runSolverStrategy(strategy, blockIndex, problem, blockEval,
                                    varNames, externalVars, externalStringVars,
                                    x, options, trace, &solverError);
+        if (status == SolverStatus::Success)
+            status = confirmConvergence(problem, x, options, &solverError);
         auto attemptEnd = std::chrono::high_resolution_clock::now();
         double attemptMs = std::chrono::duration<double, std::milli>(attemptEnd - attemptStart).count();
+
+        // The residuals of the point the strategy returned (empty when it cannot be evaluated)
+        const bool fatal = status != SolverStatus::Success && isFatalEvaluationError(solverError);
+        const Eigen::VectorXd endF = fatal ? Eigen::VectorXd() : residualsAtEnd(problem, x);
 
         // Record this attempt in the trace (if tracing is enabled)
         if (trace) {
@@ -1425,19 +1473,8 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
             attempt.strategy = strategy;
             attempt.status = status;
             attempt.elapsedMs = attemptMs;
-            // Evaluate residual at current x for the attempt record
-            try {
-                Eigen::VectorXd F_att(n);
-                Eigen::MatrixXd J_att;
-                problem.evaluate(x, F_att, J_att, false);
-                attempt.finalResidual = F_att.lpNorm<Eigen::Infinity>();
-            } catch (...) {
-                rethrowIfFatalEvaluationError();
-                attempt.finalResidual = std::numeric_limits<double>::max();
-            }
-            if (trace && !trace->iterations.empty()) {
-                attempt.iterations = static_cast<int>(trace->iterations.size());
-            }
+            attempt.finalResidual = endF.size() ? endF.lpNorm<Eigen::Infinity>() : std::numeric_limits<double>::max();
+            attempt.iterations = static_cast<int>(trace->iterations.size() - iterationsBefore);
             trace->solverAttempts.push_back(attempt);
         }
 
@@ -1446,36 +1483,30 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
         }
 
         // Fatal evaluation error (unsupported function/fluid) — stop pipeline immediately
-        if (isFatalEvaluationError(solverError)) {
+        if (fatal) {
             if (outErrorMessage) {
                 *outErrorMessage = solverError;
             }
             return SolverStatus::EvaluationError;
         }
 
-        // Even on failure, check whether this solver found a better point
-        {
-            Eigen::VectorXd F_curr(n);
-            Eigen::MatrixXd J_dummy;
-            try {
-                problem.evaluate(x, F_curr, J_dummy, false);
-                const double currResidualNorm = weighted(F_curr);
-                const double bestResidualNorm = weighted(bestF);
-                if (currResidualNorm < bestResidualNorm) {
-                    bestF = F_curr;
-                    bestX = x;
-                } else if (strategy == SolverStrategy::Partitioned &&
-                           currResidualNorm > bestResidualNorm * 10.0) {
-                    // Partitioned solver worsened solution dramatically — skip it in future rounds
-                    skipPartitioned = true;
-                }
-            } catch (...) {
-                rethrowIfFatalEvaluationError();
-                if (strategy == SolverStrategy::Partitioned) {
-                    skipPartitioned = true;
-                }
-                // Current x is infeasible, ignore it
+        // Even on failure, check whether this solver found a better point (a diverged one ran away: its last iterate is
+        // no start for anything, however small its residuals)
+        needInitialF();
+        if (round == 0 && idx == 0) roundStartF = initialF;
+        if (endF.size() && status != SolverStatus::Diverged) {
+            const double currResidualNorm = weighted(endF);
+            const double bestResidualNorm = weighted(bestF);
+            if (currResidualNorm < bestResidualNorm) {
+                bestF = endF;
+                bestX = x;
+            } else if (strategy == SolverStrategy::Partitioned &&
+                       currResidualNorm > bestResidualNorm * 10.0) {
+                // Partitioned solver worsened solution dramatically — skip it in future rounds
+                skipPartitioned = true;
             }
+        } else if (strategy == SolverStrategy::Partitioned) {
+            skipPartitioned = true;   // its end point cannot be evaluated
         }
 
         // Accumulate error messages
@@ -1489,7 +1520,9 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
                       << strategyToString(strategy) << " failed ("
                       << statusToString(status) << ")" << std::endl;
         }
+        if (isInterruption(status)) { stop = status; break; }
     } // end of pipeline loop
+    if (stop) break;
 
     // Check if this round made sufficient progress to justify restarting
     const double bestResidualNorm = weighted(bestF);
@@ -1509,8 +1542,13 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
     }
     break; // no significant progress, stop
     } // end of round loop
+    if (stop) {
+        status = *stop;
+        if (lastError.empty()) lastError = interruptionMessage("Pipeline", *stop);
+    }
 
     // Restore best solution found across all solvers and rounds
+    needInitialF();
     x = bestX;
 
     // All solvers failed — build informative error message
@@ -1580,22 +1618,9 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
     std::vector<std::future<ThreadResult>> futures;
     futures.reserve(pipeline.size());
 
-    // Shared stop flag: fires when any thread wins OR user cancels
+    // Raised by the first thread that wins (or meets a fatal error): the others stop at their next iteration. The
+    // user's cancellation and the deadline reach every thread through its copy of the options.
     auto parallelStop = std::make_shared<std::atomic<bool>>(false);
-
-    // Monitor thread: propagate external cancel → parallelStop
-    std::thread cancelMonitor;
-    if (options.cancelToken) {
-        cancelMonitor = std::thread([cancelToken = options.cancelToken, parallelStop]() {
-            while (!parallelStop->load(std::memory_order_relaxed)) {
-                if (cancelToken->load(std::memory_order_relaxed)) {
-                    parallelStop->store(true, std::memory_order_release);
-                    return;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            }
-        });
-    }
 
     for (const auto& strategy : pipeline) {
         // Each thread gets its own copy of x
@@ -1611,9 +1636,8 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
                 result.strategy = strategy;
                 result.solution = x_copy;
 
-                // Thread-local options with combined cancel token
                 SolverOptions threadOptions = options;
-                threadOptions.cancelToken = parallelStop.get();
+                threadOptions.stopFlag = parallelStop.get();
 
                 // Create a thread-local problem lambda
                 NonLinearSolver::Problem localProblem;
@@ -1625,6 +1649,8 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
                                                   externalVars, externalStringVars,
                                                   result.solution, threadOptions,
                                                   &result.trace, &result.error);
+                if (result.status == SolverStatus::Success)
+                    result.status = confirmConvergence(localProblem, result.solution, threadOptions, &result.error);
 
                 // A winner, or a fatal evaluation error (CALL ERROR): the other threads stop
                 if (result.status == SolverStatus::Success ||
@@ -1658,7 +1684,7 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
             }
         } else if (bestStatus != SolverStatus::Success) {
             // Keep the "best" failure (prefer MaxIterations over others)
-            if (result.status == SolverStatus::MaxIterations ||
+            if (result.status == SolverStatus::MaxIterations || isInterruption(result.status) ||
                 bestStatus == SolverStatus::InvalidInput) {
                 bestStatus = result.status;
                 x = result.solution;
@@ -1676,10 +1702,6 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
         if (!outErrorMessage->empty()) *outErrorMessage += "\n";
         *outErrorMessage += allErrors;
     }
-
-    // Shut down monitor thread
-    parallelStop->store(true, std::memory_order_release);
-    if (cancelMonitor.joinable()) cancelMonitor.join();
 
     // A fatal evaluation error is the result, even when another thread converged: an iterate of the pipeline
     // reached the CALL ERROR (the first fatal error stopped the threads that were still running)
@@ -1768,9 +1790,9 @@ SolverStatus Solver::solveBlockPartitioned(size_t blockIndex,
     double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
 
     for (int iter = 0; iter < options.partitionedMaxIterations; ++iter) {
-        if (options.cancelToken && options.cancelToken->load(std::memory_order_relaxed)) {
-            if (outErrorMessage) *outErrorMessage = "Partitioned: cancelled";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = options.interruption()) {
+            if (outErrorMessage) *outErrorMessage = interruptionMessage("Partitioned", *stop);
+            return *stop;
         }
         EvaluationResult evalResult;
         try {
@@ -1854,8 +1876,9 @@ SolverStatus Solver::solveBlockPartitioned(size_t blockIndex,
         }
 
         if (stepNorm < options.stepTolerance) {
-            if (rhoNorm < options.tolerance * 100 ||
-                relaxedResidualNorm(F, evalResult.scale, options.tolerance) < options.lsRelaxedTolerance) {
+            // The updates no longer change the variables: a solution only at the rounding noise of the equations
+            if (blockAtNoiseFloor(blockEval, x - dx, F, evalResult, externalVars, externalStringVars, options.tolerance)) {
+                x -= dx;
                 if (trace) {
                     trace->finalStatus = SolverStatus::Success;
                     trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
@@ -2009,14 +2032,13 @@ SolverStatus Solver::solveBlockTearing(size_t blockIndex,
     };
 
     for (int outer = 0; outer < maxOuter; ++outer) {
-        // Check timeout at each outer iteration
-        if (TimeoutGuard::hasTimedOut()) {
-            if (outErrorMessage) *outErrorMessage = "Tearing: TIMEOUT";
+        if (const auto stop = options.interruption()) {
+            if (outErrorMessage) *outErrorMessage = interruptionMessage("Tearing", *stop);
             if (trace) {
-                trace->finalStatus = SolverStatus::MaxIterations;
+                trace->finalStatus = *stop;
                 trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
             }
-            return SolverStatus::MaxIterations;
+            return *stop;
         }
 
         std::vector<double> x_std(x.data(), x.data() + x.size());
@@ -2204,9 +2226,9 @@ SolverStatus Solver::solveBlockTearing(size_t blockIndex,
         Eigen::FullPivLU<Eigen::MatrixXd> lu(S);
         if (!lu.isInvertible()) {
             // Schur complement is singular — tear Newton step impossible.
-            // However, if the acyclic forward sweep already brought the
-            // full residual close to tolerance, accept the current x.
-            if (relaxedResidualNorm(F, evalResult.scale, options.tolerance) < std::max(options.tolerance * 1000.0, 1e-3)) {
+            // The point the forward sweep reached is a solution only at the
+            // rounding noise of the equations.
+            if (blockAtNoiseFloor(blockEval, x, F, evalResult, externalVars, externalStringVars, options.tolerance)) {
                 if (trace) {
                     trace->finalStatus = SolverStatus::Success;
                     trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
@@ -2421,7 +2443,7 @@ SolverStatus Solver::solveBlockWithMultiStart(size_t blockIndex,
     //  - multi-variable block (size-1 has its own multi-probe in Newton1D),
     //  - a non-fatal failure (EvaluationError/InvalidInput/ParseFailed are not
     //    starting-point problems and would just waste time retrying).
-    bool fatal = (status == SolverStatus::EvaluationError ||
+    bool fatal = (status == SolverStatus::EvaluationError || isInterruption(status) ||
                   status == SolverStatus::InvalidInput ||
                   status == SolverStatus::ParseFailed);
     if (status == SolverStatus::Success || !options.isMultiStartActive() || fatal) {
@@ -2487,7 +2509,7 @@ SolverStatus Solver::solveBlockWithMultiStart(size_t blockIndex,
 
     std::string candidateFatal;   // the CALL ERROR of the first candidate that raised one
     for (size_t k = 0; k < candidates.size(); ++k) {
-        if (TimeoutGuard::hasTimedOut()) break;
+        if (options.interruption()) break;
 
         const std::string& candLabel = candidates[k].second;
 
@@ -2680,7 +2702,7 @@ SolverStatus Solver::solveBlockMultiStartParallel(
     std::string candidateFatal;   // the CALL ERROR of the first candidate that raised one
 
     while (launched < candidates.size()) {
-        if (TimeoutGuard::hasTimedOut()) break;
+        if (options.interruption()) break;
 
         // Launch one wave of up to waveSize candidates.
         std::vector<std::future<MSTaskResult>> futures;
@@ -2699,7 +2721,7 @@ SolverStatus Solver::solveBlockMultiStartParallel(
                     r.finalX = x0;
 
                     SolverOptions threadOpts = options;
-                    threadOpts.cancelToken = parallelStop.get();
+                    threadOpts.stopFlag = parallelStop.get();
 
                     Eigen::VectorXd x = x0;
                     SolverTrace tlocal;
@@ -2745,12 +2767,6 @@ SolverStatus Solver::solveBlockMultiStartParallel(
         // Collect the wave, polling so the block timeout / cancel can fire.
         for (auto& fut : futures) {
             if (!fut.valid()) continue;
-            while (true) {
-                auto st = fut.wait_for(std::chrono::milliseconds(50));
-                if (st == std::future_status::ready) break;
-                if (TimeoutGuard::hasTimedOut())
-                    parallelStop->store(true, std::memory_order_release);
-            }
             MSTaskResult r = fut.get();
 
             // A candidate is an exploratory start of CoolSolve alone: one whose iterates raise a CALL ERROR is
@@ -2849,9 +2865,6 @@ SolverOptions Solver::effectiveOptions(const SolverOptions& options) {
 SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts, SolverTrace* trace,
                                       DiagnosticCollector& blockDiag, std::string& blockError,
                                       std::string& multistartInfo) {
-    // Setup timeout protection
-    TimeoutGuard timeout(opts.timeoutSeconds);
-
     // Set up per-block diagnostic collection for CoolProp errors
     evaluator_.getBlock(blockIdx).setDiagnostics(&blockDiag);
 
@@ -2882,6 +2895,13 @@ SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts
     return blockStatus;
 }
 
+namespace {
+std::string interruptedSolveMessage(SolverStatus status, const SolverOptions& options) {
+    if (status == SolverStatus::Cancelled) return "Solve cancelled by user";
+    return "Solve stopped: timeout, the time budget is used up (timeoutSeconds = " + std::to_string(options.timeoutSeconds) + ")";
+}
+}  // namespace
+
 std::string Solver::blockFailureMessage(size_t blockIdx, SolverStatus status, const std::string& blockError) const {
     const auto& block = evaluator_.getBlock(blockIdx);
     std::ostringstream ss;
@@ -2905,9 +2925,9 @@ SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const Solver
     SolverOptions deepSearchOpts;
     const SolverOptions& opts = options.deepSearch ? (deepSearchOpts = effectiveOptions(options)) : options;
     for (size_t blockIdx : blocks) {
-        if (opts.cancelToken && opts.cancelToken->load()) {
-            if (errorMessage) *errorMessage = "Solve cancelled by user";
-            return SolverStatus::MaxIterations;
+        if (const auto stop = opts.interruption()) {
+            if (errorMessage) *errorMessage = interruptedSolveMessage(*stop, opts);
+            return *stop;
         }
         // An explicit block with nothing to report at its solution (no string it sets, no CALL WARNING, no unit
         // hint to check) is evaluated directly, without the trace, the diagnostics and the timeout guard of
@@ -2941,7 +2961,8 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
     auto startTime = std::chrono::high_resolution_clock::now();
 
     // A local copy so the rest of solve() reads a single, consistent options struct (effectiveOptions)
-    const SolverOptions effOpts = effectiveOptions(options);
+    SolverOptions effOpts = effectiveOptions(options);
+    effOpts.startClock();
     const SolverOptions& opts = effOpts;
 
     SolveResult result;
@@ -2955,11 +2976,11 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
     // Solve blocks in topological order
     int totalBlocks = static_cast<int>(evaluator_.getNumBlocks());
     for (size_t blockIdx = 0; blockIdx < evaluator_.getNumBlocks(); ++blockIdx) {
-        // Check cancellation before each block
-        if (opts.cancelToken && opts.cancelToken->load()) {
+        // Check the cancellation and the deadline before each block
+        if (const auto stop = opts.interruption()) {
             result.success = false;
-            result.status = SolverStatus::MaxIterations;
-            result.errorMessage = "Solve cancelled by user";
+            result.status = *stop;
+            result.errorMessage = interruptedSolveMessage(*stop, opts);
             result.variables = evaluator_.getAllVariables();
             result.stringVariables = evaluator_.getAllStringVariables();
             result.totalTime = std::chrono::high_resolution_clock::now() - startTime;
@@ -3062,7 +3083,9 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
             result.success = false;
             result.status = blockStatus;
             result.detailedError = blockError;
-            result.errorMessage = blockFailureMessage(blockIdx, blockStatus, blockError);
+            result.errorMessage = isInterruption(blockStatus)
+                ? interruptedSolveMessage(blockStatus, opts) + " in block " + std::to_string(blockIdx)
+                : blockFailureMessage(blockIdx, blockStatus, blockError);
 
             // Copy partial solution anyway
             result.variables = evaluator_.getAllVariables();
