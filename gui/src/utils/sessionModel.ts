@@ -11,6 +11,7 @@ import { api } from '../api/client';
 import { useModelStore } from '../stores/modelStore';
 import { useUIStore } from '../stores/uiStore';
 import { emptyDiagramsDocument, normalizeDiagramsDocument } from './diagrams';
+import { broadcastSessionMessage, WINDOW_ID } from './sessionChannel';
 
 /**
  * Load the session's model into the store: its files, name and library ID, its lookup tables,
@@ -63,4 +64,6 @@ export async function showSessionModel(): Promise<void> {
   if (result) store.setSolveResult(result);
   store.setIntegralTable(integral?.integralTable ?? null);
   store.setIntegralCSV(integralCSV ?? '');
+  // Popped-out dashboards still show the previous model
+  broadcastSessionMessage(useModelStore.getState().sessionId, { type: 'model-changed', from: WINDOW_ID });
 }

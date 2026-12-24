@@ -21,6 +21,7 @@ import {
   stopSolve,
   updateGuesses,
 } from '../utils/sessionActions';
+import { broadcastSessionMessage, WINDOW_ID } from '../utils/sessionChannel';
 import LibraryMenu from './LibraryMenu';
 import DashboardMenu from './DashboardMenu';
 
@@ -97,6 +98,9 @@ export default function Toolbar() {
       await flushDiagramsPut();  // the diagrams of the model left go into the Back snapshot
       const res = await api.newModel();
       clearModel();
+      broadcastSessionMessage(useModelStore.getState().sessionId, { type: 'model-changed', from: WINDOW_ID });
+      // The dashboard, diagram and plot tabs (`kind:name`) went with the model
+      if (useUIStore.getState().bottomTab.includes(':')) useUIStore.getState().setBottomTab('console');
       setCanGoBack(res.hadContent);
       addConsoleLine('>>> New model');
     } catch (err: unknown) {

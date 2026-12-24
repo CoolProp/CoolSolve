@@ -26,7 +26,7 @@ interface DashboardTabProps {
   name: string;
 }
 
-/** Update `<cs-dashboard open="...">` in HTML source (mirrors C++ `setDashboardOpenMode`). */
+/** Update `<cs-dashboard open="...">` in HTML source. */
 function setHtmlOpenMode(html: string, mode: 'tab' | 'window'): string {
   const tagRe = /<cs-dashboard\b([^>]*)>/i;
   const m = html.match(tagRe);
@@ -48,6 +48,9 @@ export default function DashboardTab({ name }: DashboardTabProps) {
   const sessionId = useModelStore((s) => s.sessionId);
   const dashboards = useModelStore((s) => s.dashboards);
   const setDashboards = useModelStore((s) => s.setDashboards);
+  const setDirty = useModelStore((s) => s.setDirty);
+  const resultCode = useModelStore((s) => s.resultCode);
+  const actionError = useModelStore((s) => s.actionError);
   const dashboardsRevision = useModelStore((s) => s.dashboardsRevision);
   const bumpDashboardsRevision = useModelStore((s) => s.bumpDashboardsRevision);
   const solveRevision = useModelStore((s) => s.solveRevision);
@@ -63,7 +66,6 @@ export default function DashboardTab({ name }: DashboardTabProps) {
   const poppedOut = useUIStore((s) => Boolean(s.poppedOutDashboards[name]));
   const setDashboardPoppedOut = useUIStore((s) => s.setDashboardPoppedOut);
 
-  const [localRev, setLocalRev] = useState(0);
   const [notice, setNotice] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -72,7 +74,7 @@ export default function DashboardTab({ name }: DashboardTabProps) {
   const status = useMemo(
     () => buildHostStatus('open'),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [solving, tryHarderAvailable, deepSearchRunning, lastResult, eescode, sol],
+    [solving, tryHarderAvailable, deepSearchRunning, lastResult, eescode, sol, resultCode, actionError],
   );
 
   const handleAction = useCallback(
@@ -107,13 +109,14 @@ export default function DashboardTab({ name }: DashboardTabProps) {
       const html = await api.getDashboardHtml(name);
       const updated = setHtmlOpenMode(html, nextMode);
       await api.putDashboard(name, updated);
+      setDirty(true);
       const list = await api.getDashboards();
       setDashboards(list.dashboards);
       addConsoleLine(`>>> Dashboard ${name}: open mode set to "${nextMode}"`);
     } catch (err: unknown) {
       addConsoleLine(`>>> ERROR updating dashboard ${name}: ${toErrMsg(err)}`);
     }
-  }, [info, name, setDashboards, addConsoleLine]);
+  }, [info, name, setDashboards, setDirty, addConsoleLine]);
 
   const handlePresentation = useCallback(() => {
     const el = containerRef.current;
@@ -126,15 +129,17 @@ export default function DashboardTab({ name }: DashboardTabProps) {
   }, []);
 
   const handleReload = useCallback(async () => {
+    setNotice('');
     try {
-      await api.getDashboardHtml(name, true);
+      await api.reloadDashboard(name);
       const list = await api.getDashboards();
       setDashboards(list.dashboards);
-      bumpDashboardsRevision();
-      setLocalRev((r) => r + 1);
     } catch (err: unknown) {
+      setNotice(`Not re-read from disk: ${toErrMsg(err)}`);
       addConsoleLine(`>>> ERROR reloading dashboard ${name}: ${toErrMsg(err)}`);
     }
+    // The page restarts even when there is no file to read
+    bumpDashboardsRevision();
   }, [name, setDashboards, bumpDashboardsRevision, addConsoleLine]);
 
   const handleExportStandalone = useCallback(async () => {
@@ -234,7 +239,7 @@ export default function DashboardTab({ name }: DashboardTabProps) {
           <DashboardHost
             sessionId={sessionId}
             name={name}
-            revision={dashboardsRevision + localRev}
+            revision={dashboardsRevision}
             dataVersion={solveRevision}
             theme={theme}
             status={status}

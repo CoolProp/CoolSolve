@@ -9,6 +9,8 @@ import { useEffect, useRef, useCallback } from 'react';
 import { api } from '../api/client';
 import type { DashboardPlotRequest } from '../api/types';
 import type { HostStatusPayload } from '../utils/sessionChannel';
+import { syncEditorCode } from '../utils/sessionActions';
+import { toErrMsg } from '../utils/errors';
 
 export interface DashboardHostProps {
   sessionId: string;
@@ -34,7 +36,6 @@ export default function DashboardHost({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
   const plotsRef = useRef<DashboardPlotRequest[]>([]);
-  const initialInputsRef = useRef<Record<string, number | string> | null>(null);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
   const statusRef = useRef(status);
   const themeRef = useRef(theme);
@@ -52,24 +53,17 @@ export default function DashboardHost({
     win.postMessage({ source: 'coolsolve-host', ...msg }, '*');
   }, []);
 
-  const pushData = useCallback(async () => {
+  /** `first`: the dashboard just loaded, and the session may not have the editor's code yet. */
+  const pushData = useCallback(async (first = false) => {
     if (!readyRef.current || !sessionId) return;
     try {
+      if (first) await syncEditorCode();
       const data = await api.getDashboardData(plotsRef.current, themeRef.current);
-      // Record the opening input values once per dashboard load for `reset-inputs` (§7.3)
-      if (initialInputsRef.current === null && data && typeof data === 'object' && data.variables && typeof data.variables === 'object') {
-        const snap: Record<string, number | string> = {};
-        for (const [k, rec] of Object.entries(data.variables as Record<string, Record<string, unknown>>)) {
-          if (rec && rec.input === true && (typeof rec.value === 'number' || typeof rec.value === 'string')) {
-            snap[k] = rec.value;
-          }
-        }
-        initialInputsRef.current = snap;
-      }
       postToIframe({ type: 'data', data, theme: themeRef.current });
       postToIframe({ type: 'status', status: statusRef.current });
-    } catch {
-      // Ignore transient fetch errors while model reloads
+    } catch (err: unknown) {
+      const message = `could not read the model: ${toErrMsg(err)}`;
+      postToIframe({ type: 'status', status: { ...statusRef.current, state: 'failed', message } });
     }
   }, [sessionId, postToIframe]);
 
@@ -77,7 +71,6 @@ export default function DashboardHost({
   useEffect(() => {
     readyRef.current = false;
     plotsRef.current = [];
-    initialInputsRef.current = null;
   }, [sessionId, name, revision]);
 
   // Listen to messages from THIS iframe only (`event.source === iframe.contentWindow`)
@@ -98,24 +91,21 @@ export default function DashboardHost({
             width: typeof p.width === 'number' && Number.isFinite(p.width) ? p.width : 640,
             height: typeof p.height === 'number' && Number.isFinite(p.height) ? p.height : 440,
           }));
-        void pushData();
+        // The data can take a while: a first message keeps the runtime from going standalone
+        postToIframe({ type: 'status', status: statusRef.current });
+        void pushData(true);
         return;
       }
 
       if (msg.type === 'action' && typeof msg.action === 'string') {
         const act = msg.action;
+        // Queued behind the running solve, a stop would arrive after its end
+        if (act === 'stop') {
+          void onActionRef.current(act);
+          return;
+        }
         queueRef.current = queueRef.current
-          .then(async () => {
-            if (act === 'reset-inputs') {
-              const init = initialInputsRef.current;
-              if (init && Object.keys(init).length > 0 && onSetInputRef.current) {
-                await onSetInputRef.current(init);
-                await pushData();
-              }
-              return;
-            }
-            await onActionRef.current(act);
-          })
+          .then(() => onActionRef.current(act))
           .catch(() => {});
         return;
       }
@@ -132,7 +122,7 @@ export default function DashboardHost({
 
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
-  }, [pushData]);
+  }, [pushData, postToIframe]);
 
   // Re-fetch and push fresh data after each solve or theme change
   useEffect(() => {

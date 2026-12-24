@@ -21,6 +21,7 @@ import { sanitizeRefName, suggestUniqueRefName } from '../utils/diagrams';
 import { downloadBlob } from '../utils/download';
 import { toErrMsg } from '../utils/errors';
 import { copyToClipboard } from '../utils/includes';
+import { syncEditorCode } from '../utils/sessionActions';
 
 interface AddDashboardModalProps {
   onClose: () => void;
@@ -84,6 +85,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
     setPromptLoading(true);
     setErrorMsg('');
     try {
+      await syncEditorCode();
       const res = await api.getDashboardPrompt({
         request: userRequest,
         dashboardName: sanitizeRefName(dashName, 'main'),
@@ -115,7 +117,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
       return;
     }
     const t = window.setTimeout(() => {
-      api.checkDashboard(html).then(setCheckReport).catch(() => {});
+      syncEditorCode().then(() => api.checkDashboard(html)).then(setCheckReport).catch(() => {});
     }, 300);
     return () => window.clearTimeout(t);
   }, [pastedHtml]);
@@ -141,9 +143,11 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
       return;
     }
     const cleanName = sanitizeRefName(dashName, 'main');
+    if (dashboards.some((d) => d.name === cleanName) && !window.confirm(`Replace the dashboard "${cleanName}"?`)) return;
     setSaving(true);
     setErrorMsg('');
     try {
+      await syncEditorCode();
       for (const af of assets) {
         await api.putDashboardAsset(af.name, af);
       }
@@ -195,7 +199,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
       setImportHtml(txt);
       const stem = sanitizeRefName(htmlFile.name.replace(/\.html?$/i, ''), dashName);
       setDashName(stem);
-      const rep = await api.checkDashboard(txt).catch(() => null);
+      const rep = await syncEditorCode().then(() => api.checkDashboard(txt)).catch(() => null);
       setImportCheck(rep);
     }
   };

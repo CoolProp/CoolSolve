@@ -33,6 +33,7 @@ export type SessionChannelMessage =
   | { type: 'status'; from: string; status: HostStatusPayload }
   | { type: 'solved'; from: string }
   | { type: 'code-changed'; from: string }
+  | { type: 'model-changed'; from: string }
   | { type: 'popup-opened'; from: string; dashboard: string }
   | { type: 'popup-closed'; from: string; dashboard: string }
   | { type: 'show-in-main'; from: string; dashboard: string };

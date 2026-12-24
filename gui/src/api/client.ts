@@ -162,7 +162,7 @@ export const api = {
     }),
 
   // Subscribe to solve progress via SSE
-  subscribeSolveProgress: (onEvent: (event: SSEEvent) => void): EventSource => {
+  subscribeSolveProgress: (onEvent: (event: SSEEvent) => void, onError: () => void): EventSource => {
     const es = new EventSource(withSession(`${API_BASE}/solve/stream`));
     es.onmessage = (msg) => {
       try {
@@ -174,6 +174,7 @@ export const api = {
     };
     es.onerror = () => {
       es.close();
+      onError();
     };
     return es;
   },
@@ -365,12 +366,15 @@ export const api = {
   // Dashboards (docs/dashboards.md)
   getDashboards: () => request<DashboardsListResponse>('/dashboards'),
 
-  getDashboardHtml: async (name: string, reload = false): Promise<string> => {
-    const q = reload ? '?reload=1' : '';
-    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}${q}`);
+  getDashboardHtml: async (name: string): Promise<string> => {
+    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}`);
     if (!res.ok) throw await responseError(res);
     return res.text();
   },
+
+  /** Read the dashboard and its assets again from the folder of the model opened from disk. */
+  reloadDashboard: (name: string) =>
+    request<{ success: boolean }>(`/dashboards/${encodeURIComponent(name)}/reload`, { method: 'POST' }),
 
   putDashboard: async (name: string, html: string): Promise<DashboardPutResponse> => {
     const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}`, {
@@ -397,12 +401,6 @@ export const api = {
     if (!res.ok) throw await responseError(res);
     return res.json();
   },
-
-  deleteDashboardAsset: (file: string) =>
-    request<{ success: boolean; file: string }>(
-      `/dashboards/assets/${encodeURIComponent(file)}`,
-      { method: 'DELETE' },
-    ),
 
   checkDashboard: (html: string) =>
     request<DashboardCheckReport>('/dashboards/check', {
@@ -449,12 +447,6 @@ export const api = {
 
   // Saved plots (`plots.json`, docs/plans/dashboards.md §4.1)
   getSavedPlots: () => request<SavedPlotsDocument>('/plots'),
-
-  putSavedPlots: (doc: SavedPlotsDocument) =>
-    request<{ success: boolean }>('/plots', {
-      method: 'PUT',
-      body: JSON.stringify(doc),
-    }),
 
   putSavedPlot: (id: string, spec: SavedPlotSpec) =>
     request<{ success: boolean; id: string }>(`/plots/${encodeURIComponent(id)}`, {

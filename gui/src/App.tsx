@@ -19,7 +19,7 @@ import SplitPane from './components/SplitPane';
 import { useModelStore } from './stores/modelStore';
 import { useUIStore } from './stores/uiStore';
 import { api } from './api/client';
-import { adoptTabSession, enableTabSession, getTabSessionId } from './api/session';
+import { enableTabSession, getTabSessionId } from './api/session';
 import { openLibraryModel } from './utils/library';
 import { showSessionModel } from './utils/sessionModel';
 import { openIncludeInThisWindow } from './utils/includes';
@@ -45,8 +45,8 @@ function resolvePopupDashboardName(): string | null {
   const params = new URLSearchParams(window.location.search);
   const direct = params.get('dashboard');
   if (direct) return direct;
-  // Opening the editor explicitly (`/?sid=...`, `/?library=...`, `/?include=...`) clears popup mode
-  if (params.has('sid') || params.has('library') || params.has('include')) {
+  // Opening the editor explicitly (`/?reconnect`, `/?library=...`, `/?include=...`) clears popup mode
+  if (params.has('reconnect') || params.has('library') || params.has('include')) {
     try { sessionStorage.removeItem('coolsolve_popup_dashboard'); } catch { /* ignore */ }
     return null;
   }
@@ -98,15 +98,14 @@ function MainApp() {
 
   // Initialize: warmup CoolProp, then open what was asked for: a library model
   // (`/?library=CSL-0012`), an included file (`/?include=<name>`), a reconnected session
-  // (`/?sid=<session>` from a dashboard pop-up), or the file passed on the command line.
+  // (`/?reconnect` from a dashboard pop-up), or the file passed on the command line.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const libraryParam = params.get('library');
     const includeParam = params.get('include');
-    const sidParam = params.get('sid');
+    const reconnect = params.has('reconnect');
     // A library link opens in its own instance, so it never replaces the model of another tab
     if (libraryParam) enableTabSession();
-    if (sidParam) adoptTabSession(sidParam);
 
     api.warmup()
       .catch(() => {})
@@ -118,7 +117,7 @@ function MainApp() {
           } else if (includeParam) {
             await openIncludeInThisWindow(includeParam);
             window.history.replaceState(null, '', window.location.pathname);
-          } else if (sidParam) {
+          } else if (reconnect) {
             await showSessionModel();
             window.history.replaceState(null, '', window.location.pathname);
           } else if (getTabSessionId()) {
@@ -129,13 +128,10 @@ function MainApp() {
               await api.openFile(initial.path);
               await showSessionModel();
             } else {
-              // Ensure sessionId & any existing session dashboards are known right away
+              // The session ID is needed right away. Its dashboards are not: the editor starts
+              // empty, and they would show a model it does not hold
               const dashResp = await api.getDashboards().catch(() => null);
-              if (dashResp) {
-                const st = useModelStore.getState();
-                if (dashResp.sessionId) st.setSessionId(dashResp.sessionId);
-                st.setDashboards(dashResp.dashboards);
-              }
+              if (dashResp?.sessionId) useModelStore.getState().setSessionId(dashResp.sessionId);
             }
           }
         } catch {
@@ -157,6 +153,7 @@ function MainApp() {
     const ch = getSessionChannel(sessionId);
     if (!ch) return;
 
+    let claimTimer: number | undefined;
     const claimOwnership = () => {
       isOwnerRef.current = true;
       broadcastSessionMessage(sessionId, { type: 'owner', from: WINDOW_ID });
@@ -169,11 +166,13 @@ function MainApp() {
       switch (m.type) {
         case 'owner':
           // Another editor window focused later claimed ownership
+          window.clearTimeout(claimTimer);
           isOwnerRef.current = false;
           break;
         case 'owner-gone':
-          // Previous owner closed/reloaded: reclaim ownership for this open editor window
-          claimOwnership();
+          // Previous owner closed/reloaded: another editor window takes over. After a random delay,
+          // so that two of them do not claim at once and then both yield
+          claimTimer = window.setTimeout(claimOwnership, Math.random() * 150);
           break;
         case 'who-owns':
           if (isOwnerRef.current) {
@@ -184,6 +183,11 @@ function MainApp() {
         case 'action':
           if (!isOwnerRef.current) break;
           broadcastSessionMessage(sessionId, { type: 'ack', id: m.id, from: WINDOW_ID });
+          // Queued behind the running solve, a stop would arrive after its end
+          if (m.action === 'stop') {
+            void executeEditorDashboardAction(m.action, m.dashboard);
+            break;
+          }
           channelQueueRef.current = channelQueueRef.current
             .then(() => executeEditorDashboardAction(m.action, m.dashboard))
             .catch(() => {});
@@ -194,6 +198,10 @@ function MainApp() {
           channelQueueRef.current = channelQueueRef.current
             .then(() => applyEditorInputChanges(m.values, m.dashboard).then(() => {}))
             .catch(() => {});
+          break;
+        case 'solved':
+          // Another window solved or ran a parametric study on this session
+          useModelStore.getState().bumpSolveRevision();
           break;
         case 'popup-opened':
           setDashboardPoppedOut(m.dashboard, true);
@@ -221,6 +229,7 @@ function MainApp() {
     claimOwnership();
 
     return () => {
+      window.clearTimeout(claimTimer);
       ch.removeEventListener('message', onMessage);
       window.removeEventListener('focus', claimOwnership);
       window.removeEventListener('pagehide', onPageHide);
@@ -356,77 +365,72 @@ function MainApp() {
       {/* Toolbar */}
       <Toolbar />
 
-      {/* Main content: split vertically (top: editor+panel, bottom: console/dashboards) */}
-      {bottomPanelMaximized ? (
-        <div className="main-vertical-split bottom-maximized-wrap">
-          {bottomPanelElement}
-        </div>
-      ) : (
+      {/* Main content: split vertically (top: editor+panel, bottom: console/dashboards). Maximising
+          only hides the top half (CSS): remounting it would lose the editor's undo history */}
+      <SplitPane
+        direction="vertical"
+        defaultSize={bottomPanelOpen ? 70 : 96}
+        minSize={28}
+        className={`main-vertical-split${bottomPanelMaximized ? ' bottom-maximized' : ''}`}
+      >
+        {/* Top half: editor + right panel, split horizontally */}
         <SplitPane
-          direction="vertical"
-          defaultSize={bottomPanelOpen ? 70 : 96}
-          minSize={28}
-          className="main-vertical-split"
+          direction="horizontal"
+          defaultSize={60}
+          minSize={300}
         >
-          {/* Top half: editor + right panel, split horizontally */}
-          <SplitPane
-            direction="horizontal"
-            defaultSize={60}
-            minSize={300}
-          >
-            {/* Left: Code editor */}
-            <CodeEditor />
+          {/* Left: Code editor */}
+          <CodeEditor />
 
-            {/* Right: Panel with tabs */}
-            <div className="right-panel">
-              <div className="tab-bar">
-                <button
-                  className={`tab-btn ${rightTab === 'variables' ? 'active' : ''}`}
-                  onClick={() => setRightTab('variables')}
-                >
-                  Variables
-                </button>
-                <button
-                  className={`tab-btn ${rightTab === 'arrays' ? 'active' : ''}`}
-                  onClick={() => setRightTab('arrays')}
-                >
-                  Arrays
-                </button>
-                <button
-                  className={`tab-btn ${rightTab === 'config' ? 'active' : ''}`}
-                  onClick={() => setRightTab('config')}
-                >
-                  Config
-                </button>
-                <button
-                  className={`tab-btn ${rightTab === 'debug' ? 'active' : ''}`}
-                  onClick={() => setRightTab('debug')}
-                >
-                  Debug
-                </button>
-                <button
-                  className={`tab-btn ${rightTab === 'diagrams' ? 'active' : ''}`}
-                  onClick={() => setRightTab('diagrams')}
-                >
-                  Diagrams
-                </button>
-              </div>
-              <div className="tab-content">
-                {rightTab === 'variables' && <VariableTable />}
-                {rightTab === 'arrays' && <ArrayTable />}
-                {rightTab === 'config' && <ConfigEditor />}
-                {rightTab === 'debug' && <DebugViewer />}
-                {/* Always mounted: the chart is kept while another tab is shown (exportPlots.ts finds it here) */}
-                <div className="thermo-diagram" style={{ display: rightTab === 'diagrams' ? 'contents' : 'none' }}>
-                  <DiagramTab />
-                </div>
+          {/* Right: Panel with tabs */}
+          <div className="right-panel">
+            <div className="tab-bar">
+              <button
+                className={`tab-btn ${rightTab === 'variables' ? 'active' : ''}`}
+                onClick={() => setRightTab('variables')}
+              >
+                Variables
+              </button>
+              <button
+                className={`tab-btn ${rightTab === 'arrays' ? 'active' : ''}`}
+                onClick={() => setRightTab('arrays')}
+              >
+                Arrays
+              </button>
+              <button
+                className={`tab-btn ${rightTab === 'config' ? 'active' : ''}`}
+                onClick={() => setRightTab('config')}
+              >
+                Config
+              </button>
+              <button
+                className={`tab-btn ${rightTab === 'debug' ? 'active' : ''}`}
+                onClick={() => setRightTab('debug')}
+              >
+                Debug
+              </button>
+              <button
+                className={`tab-btn ${rightTab === 'diagrams' ? 'active' : ''}`}
+                onClick={() => setRightTab('diagrams')}
+              >
+                Diagrams
+              </button>
+            </div>
+            <div className="tab-content">
+              {rightTab === 'variables' && <VariableTable />}
+              {rightTab === 'arrays' && <ArrayTable />}
+              {rightTab === 'config' && <ConfigEditor />}
+              {rightTab === 'debug' && <DebugViewer />}
+              {/* Always mounted: the chart is kept while another tab is shown (exportPlots.ts finds it here) */}
+              <div className="thermo-diagram" style={{ display: rightTab === 'diagrams' ? 'contents' : 'none' }}>
+                <DiagramTab />
               </div>
             </div>
-          </SplitPane>
-
-          {bottomPanelElement}
+          </div>
         </SplitPane>
-      )}
+
+        {bottomPanelElement}
+      </SplitPane>
 
       {/* Status bar */}
       <div className="status-bar">

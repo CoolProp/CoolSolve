@@ -26,6 +26,19 @@ export function closeActiveSolveStream(): void {
   }
 }
 
+const STALE_MESSAGE = 'inputs changed, not solved yet';
+const LOST_STREAM_MESSAGE = 'Lost the connection to the server during the solve';
+
+/**
+ * Send the editor's code to the session, which otherwise gets it only at a solve or a save:
+ * the dashboard prompt, checker and data are built from the session. An empty editor is not sent:
+ * a reloaded page has one while its session still holds the model.
+ */
+export async function syncEditorCode(): Promise<void> {
+  const { eescode } = useModelStore.getState();
+  if (eescode.trim()) await api.putEescode(eescode);
+}
+
 /** Compute the current dashboard host status snapshot from `modelStore`. */
 export function buildHostStatus(editor: 'open' | 'closed' = 'open', messageOverride?: string): HostStatusPayload {
   const s = useModelStore.getState();
@@ -35,6 +48,12 @@ export function buildHostStatus(editor: 'open' | 'closed' = 'open', messageOverr
   if (s.solving) {
     state = 'solving';
     if (!message) message = s.deepSearchRunning ? 'Deep search in progress...' : 'Solving...';
+  } else if (s.actionError) {
+    state = 'failed';
+    message = s.actionError;
+  } else if ((s.lastResult || s.sol.trim().length > 0) && s.eescode !== s.resultCode) {
+    state = 'stale';
+    message = STALE_MESSAGE;
   } else if (s.lastResult) {
     state = s.lastResult.success ? 'solved' : 'failed';
     if (!message) {
@@ -70,20 +89,30 @@ function pushStatusBroadcast(messageOverride?: string): void {
   });
 }
 
+/** The solve that is running, for a dashboard action that has to wait for its end. */
+let solveInFlight: Promise<void> = Promise.resolve();
+
 /**
  * Run a solve from the editor window (uploads editor's current eescode & initials,
  * starts async solve, streams SSE progress to Console and BroadcastChannel).
  */
-export async function runSolve(
+export function runSolve(
   debug = false,
   deepSearch = false,
   requestedBy?: string,
 ): Promise<void> {
+  const { eescode, solving } = useModelStore.getState();
+  if (solving || !eescode.trim()) return Promise.resolve();
+  solveInFlight = solveEditorCode(debug, deepSearch, requestedBy);
+  return solveInFlight;
+}
+
+async function solveEditorCode(debug: boolean, deepSearch: boolean, requestedBy?: string): Promise<void> {
   const store = useModelStore.getState();
-  const { eescode, initials, solving } = store;
-  if (solving || !eescode.trim()) return;
+  const { eescode, initials } = store;
 
   store.setSolving(true);
+  store.setActionError('');
   store.setDeepSearchRunning(deepSearch);
   store.setTryHarderAvailable(false);
   store.clearConsole();
@@ -110,7 +139,7 @@ export async function runSolve(
     await api.solve({ debug, deepSearch });
 
     closeActiveSolveStream();
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
       const es = api.subscribeSolveProgress((event: SSEEvent) => {
         const st = useModelStore.getState();
         switch (event.type) {
@@ -132,7 +161,7 @@ export async function runSolve(
             st.addConsoleLine('>>> Solve SUCCESS');
             const result = event.result as SolveResponse;
             if (result) {
-              st.setSolveResult(result);
+              st.setSolveResult(result, eescode);
               st.addConsoleLine(`    Equations: ${result.equationCount}, Variables: ${result.variableCount}`);
               st.addConsoleLine(`    Blocks: ${result.totalBlocks}, Largest: ${result.largestBlock}`);
               st.addConsoleLine(`    Total iterations: ${result.totalIterations}`);
@@ -168,7 +197,7 @@ export async function runSolve(
           case 'error': {
             const result = event.result as SolveResponse | undefined;
             if (result) {
-              st.setSolveResult(result);
+              st.setSolveResult(result, eescode);
               if (result.isSquare === false) {
                 st.addConsoleLine(`>>> Solve FAILED: System is not square (${result.equationCount} equations, ${result.variableCount} variables)`);
               } else if (result.status === 'ParseFailed') {
@@ -201,6 +230,7 @@ export async function runSolve(
               if (rescueable) st.setTryHarderAvailable(true);
             } else {
               st.addConsoleLine(`>>> ERROR: ${event.message}`);
+              st.setActionError(event.message);
             }
             st.setSolving(false);
             st.setDeepSearchRunning(false);
@@ -212,7 +242,7 @@ export async function runSolve(
             break;
           }
         }
-      });
+      }, () => reject(new Error(LOST_STREAM_MESSAGE)));
       activeSolveES = es;
     });
   } catch (err: unknown) {
@@ -220,7 +250,8 @@ export async function runSolve(
     st.addConsoleLine(`>>> ERROR: ${toErrMsg(err)}`);
     st.setSolving(false);
     st.setDeepSearchRunning(false);
-    pushStatusBroadcast(toErrMsg(err));
+    st.setActionError(toErrMsg(err));
+    pushStatusBroadcast();
   }
 }
 
@@ -254,6 +285,9 @@ export async function updateGuesses(requestedBy?: string): Promise<void> {
   }
 }
 
+/** How often an input change is redone when the editor was typed in while the server rewrote it. */
+const REWRITE_ATTEMPTS = 3;
+
 /**
  * Rewrite one or more directly defined inputs in the editor as a single undoable
  * edit (`Ctrl+Z` reverts all inputs of a slider move or preset button at once).
@@ -265,30 +299,50 @@ export async function applyEditorInputChanges(
   const st = useModelStore.getState();
   if (!st.eescode.trim() || Object.keys(values).length === 0) return false;
   try {
-    const res = await api.rewriteInputs(values, st.eescode, true);
-    const lines = res.changed.map((c) => c.line);
-    const appliedInMonaco = applyUndoableEditorEdit(res.eescode, lines);
-    if (!appliedInMonaco) {
-      st.setEescode(res.eescode);
-    } else if (useModelStore.getState().eescode !== res.eescode) {
-      // Ensure store reflects the rewritten code immediately before any chained `solve`
-      useModelStore.getState().setEescode(res.eescode);
-    }
-    if (res.changed.length > 0) {
-      const summary = res.changed.map((c) => `${c.name} = ${c.new}`).join(', ');
-      useModelStore.getState().addConsoleLine(
-        `>>> Inputs updated by dashboard ${dashboardName}: ${summary}`,
-      );
-      if (st.sessionId) {
-        broadcastSessionMessage(st.sessionId, { type: 'code-changed', from: WINDOW_ID });
+    for (let attempt = 1; ; attempt++) {
+      const sent = useModelStore.getState().eescode;
+      const res = await api.rewriteInputs(values, sent, true);
+      if (useModelStore.getState().eescode !== sent) {
+        // Text typed meanwhile would be overwritten by the answer
+        if (attempt < REWRITE_ATTEMPTS) continue;
+        throw new Error('the code kept changing, input not applied');
       }
+      // The Monaco edit updates the store through the editor's onChange
+      if (!applyUndoableEditorEdit(res.eescode, res.changed.map((c) => c.line))) {
+        st.setEescode(res.eescode);
+      }
+      st.setActionError('');
+      if (res.changed.length > 0) {
+        st.recordInputOriginals(dashboardName, res.changed);
+        const summary = res.changed.map((c) => `${c.name} = ${c.new}`).join(', ');
+        st.addConsoleLine(`>>> Inputs updated by dashboard ${dashboardName}: ${summary}`);
+        if (st.sessionId) {
+          broadcastSessionMessage(st.sessionId, { type: 'code-changed', from: WINDOW_ID });
+          pushStatusBroadcast();
+        }
+      }
+      return true;
     }
-    return true;
   } catch (err: unknown) {
-    useModelStore.getState().addConsoleLine(
-      `>>> ERROR updating input from dashboard ${dashboardName}: ${toErrMsg(err)}`,
-    );
+    st.addConsoleLine(`>>> ERROR updating input from dashboard ${dashboardName}: ${toErrMsg(err)}`);
+    st.setActionError(toErrMsg(err));
+    // The widgets show the refused value: have them read the model's again
+    st.bumpSolveRevision();
+    if (st.sessionId) {
+      broadcastSessionMessage(st.sessionId, { type: 'code-changed', from: WINDOW_ID });
+      pushStatusBroadcast();
+    }
     return false;
+  }
+}
+
+/** Give the inputs this dashboard changed their earlier values back; other lines are not touched. */
+async function resetEditorInputs(dashboardName: string): Promise<void> {
+  const originals = useModelStore.getState().inputOriginals[dashboardName] ?? {};
+  if (Object.keys(originals).length === 0) return;
+  if (await applyEditorInputChanges(originals, dashboardName)) {
+    useModelStore.getState().clearInputOriginals(dashboardName);
+    useModelStore.getState().bumpSolveRevision();
   }
 }
 
@@ -296,15 +350,12 @@ export async function applyEditorInputChanges(
  * Execute a dashboard action (`solve`, `stop`, `update-guesses`, `reset-inputs`)
  * in the editor window.
  */
-export async function executeEditorDashboardAction(
-  action: string,
-  dashboardName: string,
-  onResetInputs?: () => Promise<void>,
-): Promise<void> {
-  const st = useModelStore.getState();
+export async function executeEditorDashboardAction(action: string, dashboardName: string): Promise<void> {
   switch (action) {
     case 'solve':
-      await runSolve(false, st.tryHarderAvailable, dashboardName);
+      // A solve started elsewhere (toolbar) would make runSolve drop this one
+      await solveInFlight;
+      await runSolve(false, useModelStore.getState().tryHarderAvailable, dashboardName);
       break;
     case 'stop':
       await stopSolve(dashboardName);
@@ -313,7 +364,7 @@ export async function executeEditorDashboardAction(
       await updateGuesses(dashboardName);
       break;
     case 'reset-inputs':
-      if (onResetInputs) await onResetInputs();
+      await resetEditorInputs(dashboardName);
       break;
   }
 }
@@ -353,7 +404,7 @@ export async function runFallbackSolve(
   cb.onStatus(mkStatus('solving', 'editor closed: solving the code of the last solve...', true, false));
   try {
     await api.solve({ debug: false, deepSearch });
-    await new Promise<void>((resolve) => {
+    await new Promise<void>((resolve, reject) => {
       const es = api.subscribeSolveProgress((event: SSEEvent) => {
         if (event.type === 'progress' || event.type === 'block' || event.type === 'start') {
           cb.onStatus(mkStatus('solving', `editor closed: ${event.message}`, true, false));
@@ -376,7 +427,7 @@ export async function runFallbackSolve(
           es.close();
           resolve();
         }
-      });
+      }, () => reject(new Error(LOST_STREAM_MESSAGE)));
     });
   } catch (err: unknown) {
     cb.onStatus(mkStatus('failed', `editor closed: ${toErrMsg(err)}`, false, false));
