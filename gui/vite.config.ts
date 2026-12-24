@@ -31,6 +31,12 @@ export default defineConfig({
         target: 'http://127.0.0.1:8550',
         changeOrigin: true,
       },
+      '/d': {
+        target: 'http://127.0.0.1:8550',
+        changeOrigin: true,
+        // The policy of a dashboard page names the host its assets come from
+        configure: forwardHost,
+      },
     },
   },
 })

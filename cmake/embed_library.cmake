@@ -16,7 +16,9 @@
 # tools/build_index.py; never sources/, tools/, templates/ or work/):
 #   library.html, library.json, taxonomy.json, docs/taxonomy.md and, in each model
 #   folder (a folder holding model.json): README.md, model.json, coolsolve.conf,
-#   *.eescode, *.initials, *.sol, <name>-<table>.csv and figures/*.{png,svg,jpg,jpeg,webp}
+#   diagrams.json, plots.json, *.eescode, *.initials, *.sol, <name>-<table>.csv,
+#   figures/*.{png,svg,jpg,jpeg,webp}, dashboards/*.html and
+#   dashboards/assets/*.{svg,png,jpg,jpeg,webp}
 # Files are served under the URL prefix /library/ with their path in the library.
 
 if(NOT LIBRARY_DIR OR NOT OUTPUT_CPP OR NOT OUTPUT_H OR NOT STAMP_FILE)
@@ -35,7 +37,11 @@ file(GLOB_RECURSE MODEL_JSONS RELATIVE "${LIBRARY_DIR}" "${LIBRARY_DIR}/models/*
 list(SORT MODEL_JSONS)
 foreach(MJ ${MODEL_JSONS})
     get_filename_component(MDIR "${MJ}" DIRECTORY)
-    file(GLOB CANDIDATES RELATIVE "${LIBRARY_DIR}" "${LIBRARY_DIR}/${MDIR}/*" "${LIBRARY_DIR}/${MDIR}/figures/*")
+    file(GLOB CANDIDATES RELATIVE "${LIBRARY_DIR}"
+         "${LIBRARY_DIR}/${MDIR}/*"
+         "${LIBRARY_DIR}/${MDIR}/figures/*"
+         "${LIBRARY_DIR}/${MDIR}/dashboards/*"
+         "${LIBRARY_DIR}/${MDIR}/dashboards/assets/*")
     list(SORT CANDIDATES)
     foreach(C ${CANDIDATES})
         if(IS_DIRECTORY "${LIBRARY_DIR}/${C}")
@@ -45,9 +51,12 @@ foreach(MJ ${MODEL_JSONS})
         string(SUBSTRING "${C}" ${PREFIX_LEN} -1 REL)      # path inside the model folder
         string(TOLOWER "${REL}" REL_LC)
         if(REL STREQUAL "README.md" OR REL STREQUAL "model.json" OR REL STREQUAL "coolsolve.conf"
+           OR REL STREQUAL "diagrams.json" OR REL STREQUAL "plots.json"
            OR REL_LC MATCHES "^[^/]+[.](eescode|initials|sol)$"
            OR REL_LC MATCHES "^[^/]+-[^/]+[.]csv$"
-           OR REL_LC MATCHES "^figures/[^/]+[.](png|svg|jpg|jpeg|webp)$")
+           OR REL_LC MATCHES "^figures/[^/]+[.](png|svg|jpg|jpeg|webp)$"
+           OR REL_LC MATCHES "^dashboards/[a-z0-9_-]+[.]html$"
+           OR REL_LC MATCHES "^dashboards/assets/[^/]+[.](svg|png|jpg|jpeg|webp)$")
             list(APPEND LIB_MODEL_FILES "${C}")
         endif()
     endforeach()

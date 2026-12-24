@@ -366,6 +366,36 @@ def test_parametric_orc_simple():
                   pt.get("errorMessage", "")[:80])
 
 
+def test_parametric_rewrites_defining_line():
+    """The swept constant is rewritten where the parser found it, not at the first text that looks like it."""
+    print("\n── Parametric: the defining line is rewritten ──")
+
+    models = {
+        "comment block": "{ old value\nT = 5\n}\nT = 10\ny = 2*T",
+        "inactive $IF": "MODE$='b'\n$IF MODE$='a'\nT = 5\n$ELSE\nT = 10\n$ENDIF\ny = 2*T",
+        "FUNCTION local": "FUNCTION f(a)\n  T = 2\n  f = a*T\nEND\nT = 3\ny = 2*T + 0*f(1)",
+    }
+    for what, code in models.items():
+        api("POST", "/parametric", {"eescode": code, "sweepVariables": [{"name": "T", "values": [1, 2, 3]}]})
+        result = wait_parametric(3)
+        ys = sorted(pt.get("variables", {}).get("y") for pt in (result or {}).get("results", []))
+        check(f"{what}: y follows the sweep", ys == [2, 4, 6], f"got {ys}")
+
+
+def test_parametric_refuses_unrewritable():
+    """A study whose variable cannot be rewritten fails before its first point."""
+    print("\n── Parametric: a variable that cannot be rewritten ──")
+
+    code = "DUPLICATE i=1,2\n  x[i] = 10\nEND\ny = x[1] + x[2]"
+    for name in ("x[1]", "y", "nothing"):
+        try:
+            api("POST", "/parametric", {"eescode": code, "sweepVariables": [{"name": name, "values": [1, 2]}]})
+            check(f"sweep of {name} is refused", False, "study started")
+            wait_parametric(2)
+        except RuntimeError as e:
+            check(f"sweep of {name} is refused", "HTTP 400" in str(e) and "Cannot sweep" in str(e), str(e))
+
+
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -420,6 +450,8 @@ def main():
         test_parametric_simple()
         test_parametric_2d()
         test_parametric_orc_simple()
+        test_parametric_rewrites_defining_line()
+        test_parametric_refuses_unrewritable()
 
     except Exception as e:
         print(f"\nFATAL ERROR: {e}")

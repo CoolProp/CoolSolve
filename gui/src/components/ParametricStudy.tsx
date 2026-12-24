@@ -10,16 +10,27 @@
  *  6. Save/load studies in the model bundle
  */
 import { useState, useMemo, useCallback, useRef, useEffect } from 'react';
+import { Pin } from 'lucide-react';
 import Plot from './PlotlyChart';
 import { useModelStore } from '../stores/modelStore';
+import { useUIStore } from '../stores/uiStore';
 import { api } from '../api/client';
 import { withSession } from '../api/session';
+import {
+  buildContourFigure,
+  buildLineFigure,
+  DEFAULT_DARK_PLOT_THEME,
+  DEFAULT_LIGHT_PLOT_THEME,
+} from '../plots/figures';
+import { sanitizeRefName, suggestUniqueRefName, refNameForSave } from '../utils/diagrams';
 import type {
   VariableInfo,
   SweepVariable,
   ParametricStudyResult,
   SavedParametricStudy,
+  SavedPlotSpec,
 } from '../api/types';
+import { broadcastSessionMessage, WINDOW_ID } from '../utils/sessionChannel';
 
 // ============================================================================
 // Helpers
@@ -118,7 +129,19 @@ function SweepInput({
 export default function ParametricStudy() {
   const parsedVariables = useModelStore((s) => s.parsedVariables);
   const parametricStudies = useModelStore((s) => s.parametricStudies);
+  const diagrams = useModelStore((s) => s.diagrams);
+  const savedPlots = useModelStore((s) => s.savedPlots);
+  const upsertSavedPlot = useModelStore((s) => s.upsertSavedPlot);
+  const addConsoleLine = useModelStore((s) => s.addConsoleLine);
+  const theme = useUIStore((s) => s.theme);
+  const setBottomTab = useUIStore((s) => s.setBottomTab);
+  const [savingPlotName, setSavingPlotName] = useState<string | null>(null);
   const addParametricStudy = useModelStore((s) => s.addParametricStudy);
+  // Keep a study, and tell the dashboards of the other windows that the server has new data
+  const keepStudy = useCallback((study: SavedParametricStudy) => {
+    addParametricStudy(study);
+    broadcastSessionMessage(useModelStore.getState().sessionId, { type: 'solved', from: WINDOW_ID });
+  }, [addParametricStudy]);
   const removeParametricStudy = useModelStore((s) => s.removeParametricStudy);
 
   // Sweep configuration
@@ -263,7 +286,7 @@ export default function ParametricStudy() {
                   result,
                   timestamp: Date.now(),
                 };
-                addParametricStudy(study);
+                keepStudy(study);
                 setActiveStudyId(study.id);
               })
               .catch((err) => {
@@ -287,7 +310,7 @@ export default function ParametricStudy() {
                     result,
                     timestamp: Date.now(),
                   };
-                  addParametricStudy(study);
+                  keepStudy(study);
                   setActiveStudyId(study.id);
                 }
               })
@@ -318,7 +341,7 @@ export default function ParametricStudy() {
       setError(err instanceof Error ? err.message : 'Failed to start parametric study');
       setRunning(false);
     }
-  }, [var1Name, var1Min, var1Max, var1Steps, var2Name, var2Min, var2Max, var2Steps, running, addParametricStudy, timeout, updateGuesses]);
+  }, [var1Name, var1Min, var1Max, var1Steps, var2Name, var2Min, var2Max, var2Steps, running, keepStudy, timeout, updateGuesses]);
 
   // ---- Stop parametric study ----
   const handleStop = useCallback(async () => {
@@ -350,15 +373,15 @@ export default function ParametricStudy() {
     }
   }, []);
 
-  // ---- Build Plot ----
+  // ---- Build Plot (shared with SavedPlotTab & dashboard runtime via plots/figures.ts) ----
   const plotData = useMemo((): { data: Plotly.Data[]; layout: Partial<Plotly.Layout> } => {
     if (!activeResult || !plotYVar) return { data: [], layout: {} };
 
+    const plotTheme = theme === 'dark' ? DEFAULT_DARK_PLOT_THEME : DEFAULT_LIGHT_PLOT_THEME;
     const sweepNames = activeResult.sweepVariables.map((s) => s.name);
     const dim = sweepNames.length;
 
     if (dim === 1) {
-      // 1D line chart
       const sweep = activeResult.sweepVariables[0];
       const xVals: number[] = [];
       const yVals: number[] = [];
@@ -375,38 +398,23 @@ export default function ParametricStudy() {
         }
       }
 
-      return {
-        data: [{
-          x: xVals,
-          y: yVals,
-          type: 'scatter' as const,
-          mode: 'lines+markers' as const,
-          marker: { size: 6, color: '#3b82f6' },
-          line: { color: '#3b82f6', width: 2 },
-          text: markers,
-          hoverinfo: 'text' as const,
-          name: plotYVar,
-        }],
-        layout: {
-          xaxis: { title: { text: sweep.name }, gridcolor: '#e5e7eb' },
-          yaxis: { title: { text: plotYVar }, gridcolor: '#e5e7eb' },
-          margin: { t: 30, r: 30, b: 50, l: 60 },
-          paper_bgcolor: 'transparent',
-          plot_bgcolor: 'transparent',
-          font: { family: 'system-ui, sans-serif', size: 11, color: 'var(--text-primary)' },
-          hovermode: 'closest' as const,
+      const built = buildLineFigure(
+        {
+          xLabel: sweep.name,
+          yLabel: plotYVar,
+          series: [{ name: plotYVar, x: xVals, y: yVals, hovertext: markers, mode: 'lines+markers' }],
         },
-      };
+        plotTheme,
+      );
+      return { data: built.data as Plotly.Data[], layout: built.layout as Partial<Plotly.Layout> };
     }
 
     if (dim === 2) {
-      // 2D contour or heatmap
       const s0 = activeResult.sweepVariables[0];
       const s1 = activeResult.sweepVariables[1];
       const xVals = s0.values;
       const yVals = s1.values;
 
-      // Build z-matrix (yVals × xVals)
       const z: (number | null)[][] = [];
       for (let j = 0; j < yVals.length; j++) {
         const row: (number | null)[] = [];
@@ -419,50 +427,65 @@ export default function ParametricStudy() {
         z.push(row);
       }
 
-      if (plotType === 'contour') {
-        return {
-          data: [{
-            x: xVals,
-            y: yVals,
-            z,
-            type: 'contour' as const,
-            colorscale: 'Viridis',
-            colorbar: { title: plotYVar },
-          } as Plotly.Data],
-          layout: {
-            xaxis: { title: { text: s0.name } },
-            yaxis: { title: { text: s1.name } },
-            margin: { t: 30, r: 30, b: 50, l: 60 },
-            paper_bgcolor: 'transparent',
-            plot_bgcolor: 'transparent',
-            font: { family: 'system-ui, sans-serif', size: 11 },
-          },
-        };
-      }
-
-      // Heatmap (default for 2D)
-      return {
-        data: [{
+      const built = buildContourFigure(
+        {
+          xLabel: s0.name,
+          yLabel: s1.name,
+          zLabel: plotYVar,
           x: xVals,
           y: yVals,
           z,
-          type: 'heatmap' as const,
-          colorscale: 'Viridis',
-          colorbar: { title: plotYVar },
-        } as Plotly.Data],
-        layout: {
-          xaxis: { title: { text: s0.name } },
-          yaxis: { title: { text: s1.name } },
-          margin: { t: 30, r: 30, b: 50, l: 60 },
-          paper_bgcolor: 'transparent',
-          plot_bgcolor: 'transparent',
-          font: { family: 'system-ui, sans-serif', size: 11 },
+          kind: plotType === 'contour' ? 'contour' : 'heatmap',
         },
-      };
+        plotTheme,
+      );
+      return { data: built.data as Plotly.Data[], layout: built.layout as Partial<Plotly.Layout> };
     }
 
     return { data: [], layout: {} };
-  }, [activeResult, sortedResults, plotYVar, plotType]);
+  }, [activeResult, sortedResults, plotYVar, plotType, theme]);
+
+  const startSaveParamPlot = useCallback(() => {
+    if (!activeResult || !plotYVar) return;
+    const allRefs = [...diagrams.diagrams.map((d) => d.name), ...savedPlots.map((p) => p.id)];
+    const sweepLabel = activeResult.sweepVariables.map((s) => s.name).join('_');
+    setSavingPlotName(suggestUniqueRefName(`${plotYVar}_vs_${sweepLabel}`, allRefs));
+  }, [activeResult, plotYVar, diagrams.diagrams, savedPlots]);
+
+  const confirmSaveParamPlot = useCallback(async () => {
+    if (!activeResult || !plotYVar || savingPlotName === null) return;
+    const dim = activeResult.sweepVariables.length;
+    const sweepLabel = activeResult.sweepVariables.map((s) => s.name).join('_');
+    const id = refNameForSave(
+      sanitizeRefName(savingPlotName, `${plotYVar}_vs_${sweepLabel}`),
+      diagrams.diagrams.map((d) => d.name),
+      savedPlots.map((p) => p.id),
+    );
+    const spec: SavedPlotSpec =
+      dim === 2
+        ? {
+            id,
+            title: `${plotYVar} vs (${activeResult.sweepVariables[0].name}, ${activeResult.sweepVariables[1].name})`,
+            kind: 'parametric',
+            x: activeResult.sweepVariables[0].name,
+            y: [activeResult.sweepVariables[1].name],
+            z: plotYVar,
+            plotType: plotType === 'contour' ? 'contour' : 'heatmap',
+          }
+        : {
+            id,
+            title: `${plotYVar} vs ${activeResult.sweepVariables[0].name}`,
+            kind: 'parametric',
+            x: activeResult.sweepVariables[0].name,
+            y: [plotYVar],
+            plotType: 'line',
+          };
+    setSavingPlotName(null);
+    await api.putSavedPlot(id, spec).catch(() => {});
+    upsertSavedPlot(spec);
+    setBottomTab(`plot:${id}`);
+    addConsoleLine(`>>> Saved parametric plot "${id}" (use <cs-plot ref="${id}"> in dashboards)`);
+  }, [activeResult, plotYVar, plotType, savingPlotName, diagrams.diagrams, savedPlots, upsertSavedPlot, setBottomTab, addConsoleLine]);
 
   // ---- Render ----
   return (
@@ -610,6 +633,36 @@ export default function ParametricStudy() {
                   <option value="line">Heatmap</option>
                 </select>
               </>
+            )}
+            {savingPlotName !== null ? (
+              <span className="diagram-save-inline">
+                <input
+                  type="text"
+                  className="diagram-save-input"
+                  value={savingPlotName}
+                  onChange={(e) => setSavingPlotName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') { void confirmSaveParamPlot(); }
+                    else if (e.key === 'Escape') setSavingPlotName(null);
+                  }}
+                  autoFocus
+                />
+                <button type="button" className="dashboard-bar-btn primary" onClick={() => { void confirmSaveParamPlot(); }}>
+                  Save
+                </button>
+                <button type="button" className="dashboard-bar-btn" onClick={() => setSavingPlotName(null)}>
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="dashboard-bar-btn"
+                onClick={startSaveParamPlot}
+                title="Save this parametric plot as a bottom tab (and for dashboards)"
+              >
+                <Pin size={12} /> Save plot
+              </button>
             )}
           </div>
 

@@ -10,6 +10,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pin } from 'lucide-react';
 import { api } from '../../api/client';
 import type {
   DiagramDefinition,
@@ -22,7 +23,7 @@ import type {
 } from '../../api/types';
 import { useModelStore } from '../../stores/modelStore';
 import { useUIStore } from '../../stores/uiStore';
-import { watchDiagramEdits } from '../../utils/diagrams';
+import { sanitizeRefName, suggestUniqueRefName, syncDiagramsNow, watchDiagramEdits, refNameForSave } from '../../utils/diagrams';
 import { toErrMsg } from '../../utils/errors';
 import DiagramControls from './DiagramControls';
 import DiagramOverlays from './DiagramOverlays';
@@ -56,8 +57,14 @@ interface SolveInfo {
 export default function DiagramTab() {
   const lastResult = useModelStore((s) => s.lastResult);
   const diagrams = useModelStore((s) => s.diagrams);
+  const activeDiagramIndex = useModelStore((s) => s.activeDiagramIndex);
+  const setActiveDiagramIndex = useModelStore((s) => s.setActiveDiagramIndex);
   const setDiagramDefinition = useModelStore((s) => s.setDiagramDefinition);
+  const saveDiagramAs = useModelStore((s) => s.saveDiagramAs);
+  const savedPlots = useModelStore((s) => s.savedPlots);
+  const addConsoleLine = useModelStore((s) => s.addConsoleLine);
   const theme = useUIStore((s) => s.theme);
+  const setBottomTab = useUIStore((s) => s.setBottomTab);
 
   const [options, setOptions] = useState<DiagramOptionsResponse | null>(null);
   const [optionsError, setOptionsError] = useState('');
@@ -65,6 +72,7 @@ export default function DiagramTab() {
   const [fluids, setFluids] = useState<FluidInfo[]>([]);
   const [modelFluids, setModelFluids] = useState<string[]>([]);
   const [info, setInfo] = useState<SolveInfo>({ result: null, vars: [], states: null });
+  const [savingName, setSavingName] = useState<string | null>(null);
 
   // Edits of the definitions go to the session
   useEffect(() => watchDiagramEdits(), []);
@@ -158,7 +166,7 @@ export default function DiagramTab() {
   );
   const edit = useCallback((d: DiagramDefinition) => setDiagramDefinition(normalize(d)), [normalize, setDiagramDefinition]);
 
-  const stored = diagrams.diagrams[0] ?? null;
+  const stored = diagrams.diagrams[activeDiagramIndex] ?? diagrams.diagrams[0] ?? null;
   // The definition shown: the stored one, or a default chart (stored at its first change); a solution drawn
   // at the concentration of the model (or the middle of its range) until one is chosen, humid air at the
   // total pressure of the model until one is chosen
@@ -198,12 +206,88 @@ export default function DiagramTab() {
     [current, def],
   );
 
+  const startSaveDiagram = useCallback(() => {
+    if (!def) return;
+    const allRefs = [
+      ...diagrams.diagrams.map((d) => d.name),
+      ...savedPlots.map((p) => p.id),
+    ];
+    const base = def.spec.diagram || 'diagram';
+    setSavingName(suggestUniqueRefName(base, allRefs));
+  }, [def, diagrams.diagrams, savedPlots]);
+
+  const confirmSaveDiagram = useCallback(async () => {
+    if (!def || savingName === null) return;
+    const clean = refNameForSave(
+      sanitizeRefName(savingName, def.spec.diagram || 'diagram'),
+      savedPlots.map((p) => p.id),
+      diagrams.diagrams.map((d) => d.name),
+    );
+    const copy: DiagramDefinition = JSON.parse(JSON.stringify({ ...def, name: clean }));
+    saveDiagramAs(copy);
+    setSavingName(null);
+    await syncDiagramsNow();
+    setBottomTab(`diagram:${clean}`);
+    addConsoleLine(`>>> Saved diagram "${clean}" (use <cs-plot ref="${clean}"> in dashboards)`);
+  }, [def, savingName, diagrams.diagrams, savedPlots, saveDiagramAs, setBottomTab, addConsoleLine]);
+
+  const saveButton = def ? (
+    savingName !== null ? (
+      <span className="diagram-save-inline">
+        <input
+          type="text"
+          className="diagram-save-input"
+          value={savingName}
+          onChange={(e) => setSavingName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') { void confirmSaveDiagram(); }
+            else if (e.key === 'Escape') setSavingName(null);
+          }}
+          placeholder="diagram name"
+          aria-label="Diagram name"
+          autoFocus
+        />
+        <button type="button" className="diagram-pin-btn" onClick={() => { void confirmSaveDiagram(); }}>
+          Save
+        </button>
+        <button type="button" className="diagram-pin-btn" onClick={() => setSavingName(null)}>
+          Cancel
+        </button>
+      </span>
+    ) : (
+      <button
+        type="button"
+        className="diagram-pin-btn"
+        title="Save a named copy of this diagram as a bottom tab (and for dashboards)"
+        onClick={startSaveDiagram}
+      >
+        <Pin size={11} /> Save
+      </button>
+    )
+  ) : null;
+
   return (
     <div className="diagram-tab">
       {optionsError && (
         <div className="diagram-error">
           Diagram options not available: {optionsError}{' '}
           <button className="diagram-retry" onClick={() => setOptionsAttempt((n) => n + 1)}>Retry</button>
+        </div>
+      )}
+      {diagrams.diagrams.length > 1 && (
+        <div className="diagram-selector-bar">
+          <label htmlFor="diagram-def-select">Editing diagram:</label>
+          <select
+            id="diagram-def-select"
+            value={Math.min(activeDiagramIndex, diagrams.diagrams.length - 1)}
+            onChange={(e) => setActiveDiagramIndex(Number(e.target.value))}
+          >
+            {diagrams.diagrams.map((d, idx) => (
+              <option key={`${d.name}-${idx}`} value={idx}>
+                {d.name} ({d.fluid}, {d.spec.diagram})
+              </option>
+            ))}
+          </select>
         </div>
       )}
       {def && options && (
@@ -227,7 +311,7 @@ export default function DiagramTab() {
           />
         </>
       )}
-      <DiagramView input={input} revision={lastResult} onViewChange={onViewChange} />
+      <DiagramView input={input} revision={lastResult} onViewChange={onViewChange} statusExtra={saveButton} />
     </div>
   );
 }

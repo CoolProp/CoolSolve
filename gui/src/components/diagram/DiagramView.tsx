@@ -13,7 +13,7 @@
  * elsewhere.
  */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { AlertTriangle, Download, ZoomOut } from 'lucide-react';
 import { api } from '../../api/client';
@@ -44,6 +44,8 @@ export interface DiagramViewProps {
   onViewChange?: (view: DiagramViewSI | null) => void;
   /** Called with every scene shown. */
   onScene?: (scene: DiagramSceneResponse) => void;
+  /** Optional extra controls rendered in the status line (e.g. the Save/pin button of DiagramTab). */
+  statusExtra?: ReactNode;
   className?: string;
 }
 
@@ -119,7 +121,7 @@ function specWithView(spec: CoolPlotSpec, view: DiagramViewSI | null): CoolPlotS
   return view ? { ...rest, view_SI: view } : rest;
 }
 
-export default function DiagramView({ input, revision, onViewChange, onScene, className }: DiagramViewProps) {
+export default function DiagramView({ input, revision, onViewChange, onScene, statusExtra, className }: DiagramViewProps) {
   const [suffix] = useState(() => `cs-diagram-${++instanceCount}`);
   const canvasRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -403,6 +405,7 @@ export default function DiagramView({ input, revision, onViewChange, onScene, cl
                 onClick={exportSpec}
               >Spec</button>
             </span>
+            {statusExtra}
           </>
         ) : null}
       </div>

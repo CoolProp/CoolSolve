@@ -303,6 +303,20 @@ add_custom_command(
 )
 target_sources(coolsolve_lib PRIVATE "${COOLPROP_BIBTEX_CPP}")
 
+# Embed docs/dashboards.md in every build (CLI-only and GUI) so the prompt builder
+# always reads the canonical authoring contract from one source.
+set(DASHBOARD_DOC_CPP "${CMAKE_CURRENT_BINARY_DIR}/dashboard_doc.cpp")
+set(DASHBOARD_DOC_FILE "${CMAKE_CURRENT_SOURCE_DIR}/docs/dashboards.md")
+add_custom_command(
+    OUTPUT "${DASHBOARD_DOC_CPP}"
+    COMMAND ${CMAKE_COMMAND} "-DINPUT=${DASHBOARD_DOC_FILE}" "-DOUTPUT_CPP=${DASHBOARD_DOC_CPP}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_dashboard_doc.cmake"
+    DEPENDS "${DASHBOARD_DOC_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_dashboard_doc.cmake"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_common.cmake"
+    COMMENT "Embedding dashboard authoring contract (docs/dashboards.md)"
+)
+target_sources(coolsolve_lib PRIVATE "${DASHBOARD_DOC_CPP}")
+
 # --- GUI Server ---
 if(COOLSOLVE_BUILD_GUI)
     target_sources(coolsolve_lib PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/server.cpp")

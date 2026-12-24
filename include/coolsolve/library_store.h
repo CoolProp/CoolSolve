@@ -41,7 +41,11 @@ struct LibraryModel {
     std::string initials;                    ///< empty if the model has none
     std::string sol;                         ///< CoolSolve solution (baseline), empty if none
     std::string conf;                        ///< coolsolve.conf, empty if none
-    std::map<std::string, std::string> tables;  ///< lookup table name -> CSV content
+    std::string diagramsJson;                ///< diagrams.json, empty if none
+    std::string plotsJson;                   ///< plots.json, empty if none
+    std::map<std::string, std::string> tables;           ///< lookup table name -> CSV content
+    std::map<std::string, std::string> dashboards;       ///< dashboard name -> HTML source
+    std::map<std::string, std::string> dashboardAssets;  ///< asset filename -> raw bytes
     std::vector<std::string> variants;       ///< the other .eescode files of the folder
 };
 
@@ -86,6 +90,15 @@ public:
 
     /// Entry of library.json of the model with this ID ("CSL-0012") or name, in any case; null when unknown.
     const nlohmann::json* findModel(const std::string& idOrName) const;
+
+    /// Entry of library.json whose folder `path` equals `folder` (e.g. "models/cycles/x"); null when unknown.
+    const nlohmann::json* findModelByFolder(const std::string& folder) const;
+
+    /// Load the main model folder at `folder` (e.g. "models/cycles/x").
+    bool loadModelByFolder(const std::string& folder, LibraryModel& out, std::string& error) const;
+
+    /// Dashboard names discovered under `<folder>/dashboards/*.html` (sorted).
+    std::vector<std::string> listDashboards(const std::string& folder) const;
 
     /// Content of a file of the snapshot (path relative to the library root); false if absent.
     bool readFile(const std::string& path, std::string& content) const;

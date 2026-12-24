@@ -1,0 +1,56 @@
+{
+  "format": "coolsolve-diagrams",
+  "version": 1,
+  "diagrams": [
+    {
+      "name": "ts",
+      "fluid": "R245fa",
+      "spec": {
+        "diagram": "Ts",
+        "units": "engineering",
+        "limits": "ORC",
+        "isolines": [
+          { "key": "p", "num": 8 },
+          { "key": "h", "num": 6 },
+          { "key": "Q", "num": 5 }
+        ],
+        "settings": {
+          "labels": { "mode": "rails", "symbols": "unicode" }
+        }
+      },
+      "cycles": [
+        {
+          "name": "ORC",
+          "numbers": true,
+          "arrays": { "s": "s", "T": "T" },
+          "closed": true
+        }
+      ]
+    },
+    {
+      "name": "ph",
+      "fluid": "R245fa",
+      "spec": {
+        "diagram": "ph",
+        "units": "engineering",
+        "limits": "ORC",
+        "isolines": [
+          { "key": "T", "num": 8 },
+          { "key": "s", "num": 6 },
+          { "key": "Q", "num": 5 }
+        ],
+        "settings": {
+          "labels": { "mode": "rails", "symbols": "unicode" }
+        }
+      },
+      "cycles": [
+        {
+          "name": "ORC",
+          "numbers": true,
+          "arrays": { "p": "P", "h": "h" },
+          "closed": true
+        }
+      ]
+    }
+  ]
+}

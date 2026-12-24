@@ -26,6 +26,8 @@ export default function SplitPane({
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     dragging.current = true;
+    // An iframe under the pointer would take the mouse events of the drag
+    document.body.classList.add('split-dragging');
     document.body.style.cursor = direction === 'horizontal' ? 'col-resize' : 'row-resize';
     document.body.style.userSelect = 'none';
   }, [direction]);
@@ -58,6 +60,7 @@ export default function SplitPane({
     const handleMouseUp = () => {
       if (dragging.current) {
         dragging.current = false;
+        document.body.classList.remove('split-dragging');
         document.body.style.cursor = '';
         document.body.style.userSelect = '';
       }

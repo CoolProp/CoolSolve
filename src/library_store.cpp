@@ -1,4 +1,5 @@
 #include "coolsolve/library_store.h"
+#include "coolsolve/dashboard.h"
 
 #include <algorithm>
 #include <cctype>
@@ -36,14 +37,16 @@ std::string stemOf(const std::string& file) {
 }
 
 /// A model of the menu; `functions` is the number of its FUNCTIONs and PROCEDUREs (what an
-/// `$INCLUDE` of the model imports).
-json menuEntry(const json& m, int functions) {
-    return {{"id", m.value("id", "")},
-            {"name", m.value("name", "")},
-            {"title", m.value("title", "")},
-            {"level", m.value("level", 0)},
-            {"kind", m.value("kind", "")},
-            {"functions", functions}};
+/// `$INCLUDE` of the model imports); `dashboards` lists dashboard names when the model has any.
+json menuEntry(const json& m, int functions, const std::vector<std::string>& dashboards) {
+    json entry = {{"id", m.value("id", "")},
+                  {"name", m.value("name", "")},
+                  {"title", m.value("title", "")},
+                  {"level", m.value("level", 0)},
+                  {"kind", m.value("kind", "")},
+                  {"functions", functions}};
+    if (!dashboards.empty()) entry["dashboards"] = dashboards;
+    return entry;
 }
 
 /// Levenshtein distance, case-insensitive.
@@ -176,7 +179,14 @@ json LibraryStore::menu() const {
     for (const auto& m : index_["models"]) {
         if (m.value("status", "") != "verified") continue;
         const auto count = functionCount.find(m.value("id", ""));
-        byCategory[m.value("category", "")].push_back(menuEntry(m, count == functionCount.end() ? 0 : count->second));
+        std::vector<std::string> dashNames = listDashboards(m.value("path", ""));
+        if (dashNames.empty() && m.contains("dashboards") && m["dashboards"].is_array()) {
+            for (const auto& dn : m["dashboards"]) {
+                if (dn.is_string()) dashNames.push_back(dn.get<std::string>());
+            }
+        }
+        byCategory[m.value("category", "")].push_back(
+            menuEntry(m, count == functionCount.end() ? 0 : count->second, dashNames));
         ++total;
     }
     for (auto& kv : byCategory) sortByTitle(kv.second);
@@ -292,6 +302,27 @@ bool LibraryStore::loadModel(const std::string& idOrName, const std::string& fil
         }
     }
     source_.read(dir + "coolsolve.conf", model.conf);
+    source_.read(dir + "diagrams.json", model.diagramsJson);
+    source_.read(dir + "plots.json", model.plotsJson);
+
+    // Dashboards (`dashboards/*.html`) and assets (`dashboards/assets/*`)
+    const std::string dashPrefix = dir + "dashboards/";
+    for (const auto& path : source_.list(dashPrefix)) {
+        std::string rel = path.substr(dashPrefix.size());
+        if (startsWith(rel, "assets/")) {
+            std::string fname = rel.substr(7);
+            std::string bytes;
+            if (isValidDashboardAssetName(fname) && source_.read(path, bytes)) {
+                model.dashboardAssets.emplace(std::move(fname), std::move(bytes));
+            }
+        } else if (rel.find('/') == std::string::npos && endsWith(lower(rel), ".html")) {
+            std::string dname = rel.substr(0, rel.size() - 5);
+            std::string html;
+            if (isValidDashboardName(dname) && source_.read(path, html)) {
+                model.dashboards.emplace(std::move(dname), std::move(html));
+            }
+        }
+    }
 
     out = std::move(model);
     return true;
@@ -303,6 +334,36 @@ const json* LibraryStore::findModel(const std::string& idOrName) const {
     for (const auto& m : index_["models"])
         if (lower(m.value("id", "")) == wanted || lower(m.value("name", "")) == wanted) return &m;
     return nullptr;
+}
+
+bool LibraryStore::loadModelByFolder(const std::string& folder, LibraryModel& out, std::string& error) const {
+    const json* found = findModelByFolder(folder);
+    if (!found) {
+        error = available_ ? "No library model in folder " + folder : "Model library not available: " + reason_;
+        return false;
+    }
+    return loadModel(found->value("id", ""), "", out, error);
+}
+
+const json* LibraryStore::findModelByFolder(const std::string& folder) const {
+    if (!available_ || folder.empty()) return nullptr;
+    for (const auto& m : index_["models"])
+        if (m.value("path", "") == folder) return &m;
+    return nullptr;
+}
+
+std::vector<std::string> LibraryStore::listDashboards(const std::string& folder) const {
+    std::vector<std::string> names;
+    if (!available_ || folder.empty()) return names;
+    const std::string prefix = folder + "/dashboards/";
+    for (const auto& path : source_.list(prefix)) {
+        std::string rel = path.substr(prefix.size());
+        if (rel.find('/') == std::string::npos && endsWith(lower(rel), ".html")) {
+            std::string dname = rel.substr(0, rel.size() - 5);
+            if (isValidDashboardName(dname)) names.push_back(std::move(dname));
+        }
+    }
+    return names;
 }
 
 bool LibraryStore::readFile(const std::string& path, std::string& content) const {

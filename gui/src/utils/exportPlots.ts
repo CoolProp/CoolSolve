@@ -15,6 +15,7 @@
 
 import Plotly from 'plotly.js-cartesian-dist-min';
 import type { LatexPlotImage } from '../api/types';
+import { toLightFigure } from '../plots/figures';
 
 /**
  * The `plotly.js-cartesian-dist-min` type definitions omit the imperative
@@ -22,13 +23,14 @@ import type { LatexPlotImage } from '../api/types';
  * slice we call so the cast stays scoped instead of `any`.
  */
 interface PlotlyImperative {
-  toImage(gd: HTMLDivElement, opts: Record<string, unknown>): Promise<string>;
+  toImage(figure: object, opts: Record<string, unknown>): Promise<string>;
 }
 type PlotlyWithImperative = typeof Plotly & PlotlyImperative;
 
-/** Minimal typing for a Plotly-rendered DOM element (has .data attached). */
+/** Minimal typing for a Plotly-rendered DOM element (has .data and .layout attached). */
 interface PlotlyGraphDiv extends HTMLDivElement {
   data?: unknown[];
+  layout?: object;
 }
 
 /** The diagram's SVG as drawn by DiagramView (not the icons of its buttons). */
@@ -95,7 +97,9 @@ export async function exportAllPlots(): Promise<LatexPlotImage[]> {
     if (!gd.data || gd.data.length === 0) continue;
 
     try {
-      const dataUrl: string = await (Plotly as PlotlyWithImperative).toImage(gd, {
+      // The chart on screen has the colors of the GUI theme; the report is white paper
+      const figure = toLightFigure({ data: gd.data, layout: gd.layout });
+      const dataUrl: string = await (Plotly as PlotlyWithImperative).toImage(figure, {
         format: 'png',
         width: 1200,
         height: 800,

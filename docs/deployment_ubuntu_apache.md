@@ -210,7 +210,7 @@ sudo tee /etc/apache2/sites-available/coolsolve.conf > /dev/null << 'EOF'
 
     # --- Security Headers ---
     Header always set X-Content-Type-Options "nosniff"
-    Header always set X-Frame-Options "DENY"
+    Header always set X-Frame-Options "SAMEORIGIN"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
 
     # --- Logging ---
@@ -219,6 +219,9 @@ sudo tee /etc/apache2/sites-available/coolsolve.conf > /dev/null << 'EOF'
 </VirtualHost>
 EOF
 ```
+
+`X-Frame-Options` is `SAMEORIGIN`, not `DENY`: CoolSolve shows its HTML dashboards in a frame
+of its own page.
 
 ### 5b. HTTPS with Let's Encrypt (recommended for production)
 
@@ -270,7 +273,7 @@ sudo tee /etc/apache2/sites-available/coolsolve-ssl.conf > /dev/null << 'EOF'
 
     # --- Security Headers ---
     Header always set X-Content-Type-Options "nosniff"
-    Header always set X-Frame-Options "DENY"
+    Header always set X-Frame-Options "SAMEORIGIN"
     Header always set Referrer-Policy "strict-origin-when-cross-origin"
     Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains"
 
