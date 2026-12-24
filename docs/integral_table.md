@@ -226,7 +226,12 @@ variable and of the states are the closure of those seeds through the blocks). T
 equation is then removed and `y` is driven by the integrator, exactly as above. Its
 initial value is an equation of its own (`__int_base_<k> = base`), solved with the model
 like any other: a base may call a lookup, a property or a function, and one that is not
-finite or uses a variable that no equation defines is an error.
+finite or uses a variable that no equation defines is an error. So it is when an equation
+given twice makes the number of equations that of the unknowns, a case that the structural
+analysis only notes: `IntegralSolver` refuses it when an initial value, an integrand or the
+variable of an `INTEGRAL` equation depends on the undefined variable, and names it (`No
+equation determines y0`). An undefined variable that the trajectory does not use keeps its
+guess, as in an algebraic model.
 
 Every other form — `y = m_dot*INTEGRAL(...)`, `-INTEGRAL(...)`, `INTEGRAL(...)/3.6E6`,
 two calls in one equation, a call on the left-hand side, a base that varies — is handled

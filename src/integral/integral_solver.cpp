@@ -11,6 +11,7 @@
  * algebraic constraints) and the integrand values are read back as `f = dy/dt`.
  * See docs/integral_table.md §2 (Algorithm overview) and §3 (Architecture).
  */
+#include "coolsolve/constants.h"
 #include "coolsolve/ees_string.h"
 #include "coolsolve/integral/integral_solver.h"
 
@@ -324,6 +325,39 @@ std::string IntegralSolver::atPoint(double t) const {
     return at.str();
 }
 
+std::string IntegralSolver::undefinedVariables() const {
+    // The variables of no block, then all those computed from them: with `rate = k` and no equation for k, the
+    // matching leaves out either.
+    std::set<std::string, CaseInsensitiveLess> determined, undefined;
+    for (const auto& block : march_->analysis->blocks) determined.insert(block.variables.begin(), block.variables.end());
+    for (const auto& variable : march_->ir->getVariables())
+        if (!determined.count(variable.first) && !Constants::isConstant(variable.first)) undefined.insert(variable.first);
+    const auto& equations = march_->ir->getEquations();
+    for (size_t before = 0; before != undefined.size();) {
+        before = undefined.size();
+        for (size_t i = 0; i < equations.size(); ++i) {
+            const auto& used = equations[i].variables;
+            if (std::any_of(used.begin(), used.end(), [&](const std::string& v) { return undefined.count(v) > 0; }))
+                undefined.insert(march_->analysis->matching[i]);
+        }
+    }
+    if (std::none_of(problem_.states.begin(), problem_.states.end(), [&](const StateVariable& st) {
+            return undefined.count(st.baseVar) || undefined.count(st.integrandVar) || undefined.count(st.tableName);
+        }))
+        return "";
+
+    // Named: those that no equation gives (k, not rate). There are fewer equations here than variables: some remain.
+    for (const auto& eq : equations) {
+        if (eq.procedureCall)
+            for (const auto& out : eq.procedureCall->outputVars) undefined.erase(out.flattenedName());
+        else if (eq.lhs && eq.lhs->is<Variable>())
+            undefined.erase(eq.lhs->as<Variable>().flattenedName());
+    }
+    std::string names;
+    for (const auto& name : undefined) names += (names.empty() ? "" : ", ") + name;
+    return names;
+}
+
 void IntegralSolver::solveBlocks(ReducedSystem& sys, const std::vector<size_t>& blocks, const char* failure,
                                  std::optional<double> t) {
     std::string error;
@@ -525,6 +559,12 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
         result.errorMessage = "Algebraic subsystem analysis failed";
         if (march_ && march_->analysis && !march_->analysis->errorMessage.empty())
             result.errorMessage += ": " + march_->analysis->errorMessage;
+        return result;
+    }
+    // As many equations as unknowns, but some variables have one too many and others none: the analysis only notes it,
+    // and the latter keep their guesses. A trajectory computed from one (a misspelt initial value) is not a solution.
+    if (const std::string names = undefinedVariables(); !names.empty()) {
+        result.errorMessage = "No equation determines " + names + ". " + inModelTerms(march_->analysis->errorMessage);
         return result;
     }
     const auto fail = [&](const std::exception& e) {

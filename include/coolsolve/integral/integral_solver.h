@@ -135,6 +135,9 @@ private:
     void solveBlocks(ReducedSystem& sys, const std::vector<size_t>& blocks, const char* failure,
                      std::optional<double> t = std::nullopt);
 
+    /// The variables without an equation (others having one too many) that an initial value, an integrand or the
+    /// variable of an INTEGRAL equation depends on; "" when there is none.
+    std::string undefinedVariables() const;
     /// " at <integration variable>=<t>", for the messages.
     std::string atPoint(double t) const;
     /// The message with the internal names of the INTEGRAL extraction replaced by what they are in the model.

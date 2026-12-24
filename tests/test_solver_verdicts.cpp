@@ -65,6 +65,11 @@ TEST_CASE("False success: no value of a trajectory is infinite, undefined or inv
         {"y = 1 + INTEGRAL(exp(1000), t, 0, 1, 0.25)\n", "integrand of y is not a finite number"},
         {"den = 0\ny = 1/den + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "initial value of y is not a finite number"},
         {"y = y0 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "not square"},   // nothing defines y0: it was 1
+        // As many equations as unknowns, thanks to one given twice: TO, a misspelt T_0, was 1
+        {"y = y0 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\nrate = 1\n", "No equation determines y0."},
+        {"T_0 = 300\nC = 1000\nC = 1000\nT_x = TO + INTEGRAL(dTdt, time, 0, 10, 1)\ndTdt = 5000/C\n", "No equation determines TO."},
+        {"C = 1\nC = 1\ny = 1 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 2*k\n", "No equation determines k."},
+        {"C = 1\nC = 1\ny = y0 + 2*INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "No equation determines y0."},
         {"y = 1E308 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1.7E308\n", "y is not a finite number at t="}};
     for (const auto& c : wrong) {
         const auto run = march(c.model);
