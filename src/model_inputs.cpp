@@ -8,6 +8,7 @@
 #include <cmath>
 #include <iomanip>
 #include <map>
+#include <regex>
 #include <sstream>
 
 namespace coolsolve {
@@ -63,6 +64,13 @@ std::string trimWhitespace(const std::string& s) {
     return s.substr(b, e - b);
 }
 
+/// True for bracketed texts that are plainly not units: a numeric range (`0-1`) or a reference (`Ref 2`).
+bool isPlainlyNotUnit(const std::string& text) {
+    static const std::regex kRange(R"(-?[0-9.]+\s*(-|\.\.|to)\s*-?[0-9.]+)");
+    static const std::regex kReference(R"([A-Za-z]+\.? +[0-9]+)");
+    return std::regex_match(text, kRange) || std::regex_match(text, kReference);
+}
+
 /// Extract the first `[unit]` bracketed annotation from a line or comment, skipping array indices like `T[1]`.
 std::string extractBracketUnit(const std::string& text) {
     for (size_t i = 0; i < text.size(); ++i) {
@@ -84,7 +92,7 @@ std::string extractBracketUnit(const std::string& text) {
                     break;
                 }
             }
-            if (!allDigits) return inside;
+            if (!allDigits && !isPlainlyNotUnit(inside)) return inside;
         }
     }
     return "";
@@ -242,6 +250,97 @@ std::string compactVarToken(const std::string& raw) {
     return out;
 }
 
+/// A statement of a source line: `[begin, end)`.
+struct Span { size_t begin; size_t end; };
+
+/// Split a line into statements at the `;` outside comments, strings and parentheses.
+std::vector<Span> splitStatements(const std::string& line) {
+    std::vector<Span> segments;
+    bool inSQuote = false, inDQuote = false, inCurly = false;
+    int paren = 0;
+    size_t segStart = 0;
+    for (size_t i = 0; i < line.size(); ++i) {
+        char c = line[i];
+        if (inCurly) { if (c == '}') inCurly = false; continue; }
+        if (inDQuote) { if (c == '"') inDQuote = false; continue; }
+        if (inSQuote) { if (c == '\'') inSQuote = false; continue; }
+        if (c == '/' && i + 1 < line.size() && line[i + 1] == '/') break;
+        if (c == '{') { inCurly = true; continue; }
+        if (c == '"') { inDQuote = true; continue; }
+        if (c == '\'') { inSQuote = true; continue; }
+        if (c == '(') { ++paren; continue; }
+        if (c == ')') { if (paren > 0) --paren; continue; }
+        if (c == ';' && paren == 0) {
+            segments.push_back({segStart, i});
+            segStart = i + 1;
+        }
+    }
+    segments.push_back({segStart, line.size()});
+    return segments;
+}
+
+/// Position just after the `=` of `varName = ...` in the statement `seg`, or npos if it does not assign it.
+size_t findAssignment(const std::string& line, const Span& seg, const std::string& varName) {
+    size_t p = seg.begin;
+    // Skip leading whitespace and leading `{...}` / `"..."` comments
+    while (p < seg.end) {
+        while (p < seg.end && std::isspace(static_cast<unsigned char>(line[p]))) ++p;
+        if (p < seg.end && line[p] == '{') {
+            size_t close = line.find('}', p + 1);
+            if (close == std::string::npos || close >= seg.end) break;
+            p = close + 1;
+            continue;
+        }
+        if (p < seg.end && line[p] == '"') {
+            size_t close = line.find('"', p + 1);
+            if (close == std::string::npos || close >= seg.end) break;
+            p = close + 1;
+            continue;
+        }
+        break;
+    }
+    if (p >= seg.end) return std::string::npos;
+
+    // Read LHS variable name (including optional `[index]`)
+    size_t lhsStart = p;
+    while (p < seg.end) {
+        char c = line[p];
+        if (c == '=' || c == ':' || c == '{' || c == '"' || c == '\'') break;
+        if (c == '/' && p + 1 < seg.end && line[p + 1] == '/') break;
+        if (std::isspace(static_cast<unsigned char>(c))) {
+            // Allow whitespace inside `[ ... ]`, otherwise end of LHS
+            break;
+        }
+        if (c == '[') {
+            size_t close = line.find(']', p + 1);
+            if (close == std::string::npos || close >= seg.end) break;
+            p = close + 1;
+            break;
+        }
+        ++p;
+    }
+    std::string lhsToken = compactVarToken(line.substr(lhsStart, p - lhsStart));
+    if (eesCompareFolded(lhsToken, varName) != 0) return std::string::npos;
+
+    // Skip spaces before `=`
+    while (p < seg.end && std::isspace(static_cast<unsigned char>(line[p]))) ++p;
+    if (p >= seg.end || line[p] != '=') return std::string::npos;
+    // Avoid `==`
+    if (p + 1 < seg.end && line[p + 1] == '=') return std::string::npos;
+    return p + 1;
+}
+
+/// The statement of `text` that assigns `varName`, so that a neighbouring statement does not give its
+/// unit; the whole text if none does (a comment, for example).
+std::string definingStatement(const std::string& text, const std::string& varName) {
+    for (const Span& seg : splitStatements(text)) {
+        if (findAssignment(text, seg, varName) != std::string::npos) {
+            return text.substr(seg.begin, seg.end - seg.begin);
+        }
+    }
+    return text;
+}
+
 /// Try to rewrite `varName = <constant>` inside a single source line.
 /// Returns true on success and populates `oldValOut` with the previous RHS literal text.
 bool rewriteConstantOnLine(std::string& line,
@@ -249,80 +348,9 @@ bool rewriteConstantOnLine(std::string& line,
                            bool isString,
                            const std::string& newRhsLiteral,
                            std::string& oldValOut) {
-    // Split line into statement segments separated by `;` outside comments/strings/parens.
-    struct Span { size_t begin; size_t end; };
-    std::vector<Span> segments;
-    {
-        bool inSQuote = false, inDQuote = false, inCurly = false;
-        int paren = 0;
-        size_t segStart = 0;
-        for (size_t i = 0; i < line.size(); ++i) {
-            char c = line[i];
-            if (inCurly) { if (c == '}') inCurly = false; continue; }
-            if (inDQuote) { if (c == '"') inDQuote = false; continue; }
-            if (inSQuote) { if (c == '\'') inSQuote = false; continue; }
-            if (c == '/' && i + 1 < line.size() && line[i + 1] == '/') break;
-            if (c == '{') { inCurly = true; continue; }
-            if (c == '"') { inDQuote = true; continue; }
-            if (c == '\'') { inSQuote = true; continue; }
-            if (c == '(') { ++paren; continue; }
-            if (c == ')') { if (paren > 0) --paren; continue; }
-            if (c == ';' && paren == 0) {
-                segments.push_back({segStart, i});
-                segStart = i + 1;
-            }
-        }
-        segments.push_back({segStart, line.size()});
-    }
-
-    for (const Span& seg : segments) {
-        size_t p = seg.begin;
-        // Skip leading whitespace and leading `{...}` / `"..."` comments
-        while (p < seg.end) {
-            while (p < seg.end && std::isspace(static_cast<unsigned char>(line[p]))) ++p;
-            if (p < seg.end && line[p] == '{') {
-                size_t close = line.find('}', p + 1);
-                if (close == std::string::npos || close >= seg.end) break;
-                p = close + 1;
-                continue;
-            }
-            if (p < seg.end && line[p] == '"') {
-                size_t close = line.find('"', p + 1);
-                if (close == std::string::npos || close >= seg.end) break;
-                p = close + 1;
-                continue;
-            }
-            break;
-        }
-        if (p >= seg.end) continue;
-
-        // Read LHS variable name (including optional `[index]`)
-        size_t lhsStart = p;
-        while (p < seg.end) {
-            char c = line[p];
-            if (c == '=' || c == ':' || c == '{' || c == '"' || c == '\'') break;
-            if (c == '/' && p + 1 < seg.end && line[p + 1] == '/') break;
-            if (std::isspace(static_cast<unsigned char>(c))) {
-                // Allow whitespace inside `[ ... ]`, otherwise end of LHS
-                break;
-            }
-            if (c == '[') {
-                size_t close = line.find(']', p + 1);
-                if (close == std::string::npos || close >= seg.end) break;
-                p = close + 1;
-                break;
-            }
-            ++p;
-        }
-        std::string lhsToken = compactVarToken(line.substr(lhsStart, p - lhsStart));
-        if (eesCompareFolded(lhsToken, varName) != 0) continue;
-
-        // Skip spaces before `=`
-        while (p < seg.end && std::isspace(static_cast<unsigned char>(line[p]))) ++p;
-        if (p >= seg.end || line[p] != '=') continue;
-        // Avoid `==`
-        if (p + 1 < seg.end && line[p + 1] == '=') continue;
-        ++p;
+    for (const Span& seg : splitStatements(line)) {
+        size_t p = findAssignment(line, seg, varName);
+        if (p == std::string::npos) continue;
 
         // Skip spaces after `=`
         while (p < seg.end && std::isspace(static_cast<unsigned char>(line[p]))) ++p;
@@ -341,7 +369,6 @@ bool rewriteConstantOnLine(std::string& line,
                 ++p;
                 while (p < seg.end && std::isspace(static_cast<unsigned char>(line[p]))) ++p;
             }
-            size_t numStart = p;
             bool hasDigits = false;
             while (p < seg.end && std::isdigit(static_cast<unsigned char>(line[p]))) {
                 hasDigits = true;
@@ -363,7 +390,6 @@ bool rewriteConstantOnLine(std::string& line,
                 while (expDigits < seg.end && std::isdigit(static_cast<unsigned char>(line[expDigits]))) ++expDigits;
                 if (expDigits > expPos) p = expDigits;
             }
-            (void)numStart;
             rhsEnd = p;
         }
 
@@ -411,10 +437,7 @@ std::string resolveVariableUnit(const VariableInfo& info, const std::string& fal
         if (info.inferredProperty == "C") return "J/kg-K";
         if (info.inferredProperty == "L") return "W/m-K";
     }
-    if (!fallbackLineOrComment.empty()) {
-        return extractBracketUnit(fallbackLineOrComment);
-    }
-    return "";
+    return cleanUnitString(extractBracketUnit(definingStatement(fallbackLineOrComment, info.originalName)));
 }
 
 std::vector<ModelInput> findModelInputs(const IR& ir, const std::string& sourceCode) {
@@ -481,11 +504,14 @@ std::vector<ModelInput> findModelInputs(const IR& ir, const std::string& sourceC
             inp.description = trimWhitespace(eq.precedingComments.back());
         }
 
-        const VariableInfo* vinfo = ir.getVariable(name);
-        if (vinfo) {
+        // An array element defined by a DUPLICATE loop (`x[i] = 10`) has no constant to rewrite
+        std::string probe = sourceLineText, oldValue;
+        if (hasSource && inp.isArrayElement && !rewriteConstantOnLine(probe, name, false, "0", oldValue)) {
+            continue;
+        }
+
+        if (const VariableInfo* vinfo = ir.getVariable(name)) {
             inp.units = resolveVariableUnit(*vinfo, !sourceLineText.empty() ? sourceLineText : inp.description);
-        } else {
-            inp.units = extractBracketUnit(!sourceLineText.empty() ? sourceLineText : inp.description);
         }
 
         if (isStr) {
@@ -532,6 +558,11 @@ std::string explainNotModelInput(const IR& ir, const std::string& name) {
     }
     if (directDefs.size() == 1) {
         const EquationInfo* eq = directDefs[0];
+        if (extractConstantNumber(eq->rhs) || (eq->rhs && eq->rhs->is<StringLiteral>())) {
+            return name + " is not written as \"" + name + " = constant\" on line " +
+                   std::to_string(eq->sourceLine) + " (" + eq->originalText +
+                   "), for example because a DUPLICATE loop defines it, so it cannot be changed";
+        }
         if (eq->rhsVariables.empty()) {
             return name + " is defined by an expression (" + eq->originalText +
                    ", line " + std::to_string(eq->sourceLine) +
@@ -583,50 +614,20 @@ InputRewriteResult rewriteModelInputs(const std::string& source,
         }
 
         std::string oldVal;
-        bool replaced = false;
-        int matchedLine = inp->sourceLine;
-
-        if (inp->sourceLine >= 1 && static_cast<size_t>(inp->sourceLine) <= sl.lines.size()) {
-            replaced = rewriteConstantOnLine(sl.lines[static_cast<size_t>(inp->sourceLine - 1)],
-                                             inp->name, inp->isString, newLiteral, oldVal);
-        }
-        if (!replaced) {
-            // Fallback: scan lines for the direct assignment
-            for (size_t idx = 0; idx < sl.lines.size(); ++idx) {
-                if (rewriteConstantOnLine(sl.lines[idx], inp->name, inp->isString, newLiteral, oldVal)) {
-                    matchedLine = static_cast<int>(idx + 1);
-                    replaced = true;
-                    break;
-                }
-            }
-        }
-        if (!replaced) {
+        const size_t line = static_cast<size_t>(inp->sourceLine);
+        if (inp->sourceLine < 1 || line > sl.lines.size() ||
+            !rewriteConstantOnLine(sl.lines[line - 1], inp->name, inp->isString, newLiteral, oldVal)) {
             res.errors.push_back("Could not locate assignment line for input " + inp->name);
             continue;
         }
 
-        res.changed.push_back({inp->name, matchedLine, oldVal, newLiteral});
+        res.changed.push_back({inp->name, inp->sourceLine, oldVal, newLiteral});
     }
 
     if (res.errors.empty()) {
         res.eescode = joinLines(sl);
     }
     return res;
-}
-
-std::string rewriteImposedNumericValue(const std::string& source,
-                                       const std::string& varName,
-                                       double newValue) {
-    if (!std::isfinite(newValue)) return source;
-    SourceLines sl = splitLines(source);
-    const std::string literal = formatNumber(newValue);
-    std::string oldVal;
-    for (auto& line : sl.lines) {
-        if (rewriteConstantOnLine(line, varName, false, literal, oldVal)) {
-            return joinLines(sl);
-        }
-    }
-    return source;
 }
 
 }  // namespace coolsolve

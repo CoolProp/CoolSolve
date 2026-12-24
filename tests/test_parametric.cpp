@@ -3,7 +3,7 @@
  * study infrastructure.
  *
  * Covers:
- *   - AST-level detection of "var = constant" patterns (positive & negative)
+ *   - Detection of "var = constant" inputs (findModelInputs) (positive & negative)
  *   - Rejection of non-imposed patterns (expressions, function calls, etc.)
  *   - Scientific notation, negative values, zero
  *   - Case-insensitive variable matching
@@ -19,6 +19,7 @@
 #include "coolsolve/ir.h"
 #include "coolsolve/ast.h"
 #include "coolsolve/constants.h"
+#include "coolsolve/model_inputs.h"
 #include <set>
 #include <map>
 #include <string>
@@ -30,7 +31,7 @@ using namespace coolsolve;
 using Catch::Approx;
 
 // ============================================================================
-// Helper: detect imposed variables from an IR (mirrors server.cpp logic)
+// Helper: the numeric scalar inputs the sweep offers (findModelInputs)
 // ============================================================================
 
 struct ImposedVar {
@@ -38,40 +39,10 @@ struct ImposedVar {
     double value;
 };
 
-/**
- * Scan IR equations for patterns: LHS is a scalar Variable, RHS is a
- * NumberLiteral or UnaryOp("-", NumberLiteral).  Returns the list of
- * imposed variables with their constant values.
- */
 static std::vector<ImposedVar> detectImposedVars(const IR& ir) {
-    std::set<std::string, CaseInsensitiveLess> seen;
     std::vector<ImposedVar> result;
-
-    for (const auto& eq : ir.getEquations()) {
-        if (!eq.lhs || !eq.rhs) continue;
-
-        if (eq.lhs->is<Variable>()) {
-            const auto& var = eq.lhs->as<Variable>();
-            if (!var.indices.empty()) continue;  // skip arrays
-
-            double val = 0.0;
-            bool isImposed = false;
-
-            if (eq.rhs->is<NumberLiteral>()) {
-                val = eq.rhs->as<NumberLiteral>().value;
-                isImposed = true;
-            } else if (eq.rhs->is<UnaryOp>()) {
-                const auto& uop = eq.rhs->as<UnaryOp>();
-                if (uop.op == "-" && uop.operand && uop.operand->is<NumberLiteral>()) {
-                    val = -uop.operand->as<NumberLiteral>().value;
-                    isImposed = true;
-                }
-            }
-
-            if (isImposed && seen.insert(var.name).second) {
-                result.push_back({var.name, val});
-            }
-        }
+    for (const auto& input : findModelInputs(ir)) {
+        if (!input.isString && !input.isArrayElement) result.push_back({input.name, input.numericValue});
     }
     return result;
 }
@@ -343,33 +314,27 @@ TEST_CASE("Imposed detection — duplicate variable", "[parametric][imposed]") {
     REQUIRE(ok);
     auto imposed = detectImposedVars(ir);
 
-    // x appears twice — the detector should have it once (from first occurrence)
+    // x is defined twice, so it is not an input
     std::map<std::string, double, CaseInsensitiveLess> imap;
     for (const auto& v : imposed) {
         imap[v.name] = v.value;
     }
-    CHECK(imap.count("x") == 1);
+    CHECK(imap.count("x") == 0);
     CHECK(imap.count("y") == 1);
 }
 
 // ============================================================================
-// Edge case: array variable should NOT be detected as imposed
+// Constant-index array elements are inputs
 // ============================================================================
 
-TEST_CASE("Not imposed — array variable", "[parametric][imposed]") {
+TEST_CASE("Imposed detection — array elements", "[parametric][imposed]") {
     const char* code = "T[1] = 300\nT[2] = 400";
     auto [ok, ir] = parseToIR(code);
     REQUIRE(ok);
-    auto imposed = detectImposedVars(ir);
-    // Array elements should NOT be detected as imposed (our detection skips them)
-    // Note: depending on how the IR stores array variables, they may or may not
-    // have indices. The detection checks var.indices.empty().
-    // If the parser produces Variable with indices, these should be skipped.
-    for (const auto& v : imposed) {
-        INFO("Unexpected imposed: " << v.name);
-    }
-    // Array elements like T[1] have non-empty indices, so they should be skipped
-    CHECK(imposed.empty());
+    const auto inputs = findModelInputs(ir, code);
+    REQUIRE(inputs.size() == 2);
+    CHECK(inputs[0].name == "T[1]");
+    CHECK(inputs[0].isArrayElement);
 }
 
 // ============================================================================
@@ -511,13 +476,34 @@ TEST_CASE("ORC model with string variables parses correctly", "[parametric][impo
     std::map<std::string, double, CaseInsensitiveLess> imap;
     for (const auto& v : imposed) imap[v.name] = v.value;
 
-    // pinch_cd = 10 should be detected as imposed
-    CHECK(imap.count("pinch_cd") == 1);
-    CHECK(imap["pinch_cd"] == Approx(10.0));
+    // pinch_cd is defined twice, so there is no single constant to sweep
+    CHECK(imap.count("pinch_cd") == 0);
     // M_dot = 1 should be detected
     CHECK(imap.count("M_dot") == 1);
     // T_cd = 30 should be detected
     CHECK(imap.count("T_cd") == 1);
     // fluid$ should NOT be detected as imposed
     CHECK(imap.count("fluid$") == 0);
+}
+
+// ============================================================================
+// A sweep rewrites the line that defines the variable, and nothing else
+// ============================================================================
+
+TEST_CASE("Sweep rewrite ignores comments, routines and disabled branches", "[parametric]") {
+    const std::vector<std::string> before = {
+        "{ old point\nx = 5\n}\n",
+        "\" old point\nx = 5\n\"\n",
+        "FUNCTION f(a)\n  x = 0.5\n  f := a*x\nEND\n",
+        "M$ = 'b'\n$IF M$ = 'a'\nx = 5\n$ENDIF\n",
+    };
+    for (const auto& head : before) {
+        const std::string code = head + "x = 10 [m] \"length\" ; z = 2\n";
+        INFO(code);
+        auto [ok, ir] = parseToIR(code);
+        REQUIRE(ok);
+        const auto rw = rewriteModelInputs(code, ir, {{"x", false, 1.0, ""}, {"z", false, 3.0, ""}});
+        REQUIRE(rw.ok());
+        CHECK(rw.eescode == head + "x = 1 [m] \"length\" ; z = 3\n");
+    }
 }

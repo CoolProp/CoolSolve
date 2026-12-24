@@ -66,6 +66,8 @@ struct InputRewriteResult {
  * equations — never FUNCTION/PROCEDURE bodies or disabled `$IF` branches).
  * Optionally scans `sourceCode` to extract candidate string options from
  * `$IF` / `IF(...)` comparisons and `[unit]` annotations on defining lines.
+ * With the source, an array element is an input only if its constant can be
+ * rewritten on its line (not one defined by a `DUPLICATE` loop).
  *
  * @param ir          Intermediate representation of the model.
  * @param sourceCode  Optional original `.eescode` source text.
@@ -94,22 +96,14 @@ std::string explainNotModelInput(const IR& ir, const std::string& name);
  * numbers, and strings containing quotes or newlines are rejected with clear
  * errors in `InputRewriteResult::errors`.
  *
- * Preserves indentation, variable-name casing, `[unit]` annotations, inline
- * comments, and other statements on the same line.
+ * Only the line of each input is rewritten (`ModelInput::sourceLine`), never the
+ * same text in a comment, a FUNCTION body or a disabled `$IF` branch. Preserves
+ * indentation, variable-name casing, `[unit]` annotations, inline comments, and
+ * other statements on the same line. On any error the source is returned unchanged.
  */
 InputRewriteResult rewriteModelInputs(const std::string& source,
                                       const IR& ir,
                                       const std::vector<InputUpdate>& updates);
-
-/**
- * @brief Rewrite a single numeric imposed value in `.eescode` source text.
- *
- * Lightweight helper used by the parametric study sweep loop (where the
- * variable has already been validated as a numeric input).
- */
-std::string rewriteImposedNumericValue(const std::string& source,
-                                       const std::string& varName,
-                                       double newValue);
 
 /**
  * @brief Strip surrounding brackets from a unit string (`"[°C]"` → `"°C"`).

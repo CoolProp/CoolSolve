@@ -2408,11 +2408,20 @@ int startServer(const ServerOptions& options) {
                 
                 auto baseInitials = parseInitialsStr(initials);
                 
-                // Shared input substitution from src/model_inputs.cpp (supports scalars & constant-index arrays)
-                auto replaceImposedValue = [](const std::string& source,
-                                              const std::string& varName,
-                                              double newValue) -> std::string {
-                    return rewriteImposedNumericValue(source, varName, newValue);
+                // Shared input substitution from src/model_inputs.cpp: the constants of a point are
+                // rewritten on the lines where the parser found them
+                auto replaceImposedValues = [&](const std::vector<std::pair<std::string, double>>& overrides) {
+                    try {
+                        EESParser parser;
+                        parser.setIncludeResolver(parametricIncludes);
+                        const auto parsed = parser.parse(eescode);
+                        if (!parsed.success) return std::string(eescode);
+                        std::vector<InputUpdate> updates;
+                        for (const auto& [name, value] : overrides) updates.push_back({name, false, value, ""});
+                        return rewriteModelInputs(eescode, IR::fromAST(parsed.program), updates).eescode;
+                    } catch (const std::exception&) {
+                        return std::string(eescode);
+                    }
                 };
                 
                 // ============================================================
@@ -2491,10 +2500,7 @@ int startServer(const ServerOptions& options) {
                     }
                     
                     // Modify the eescode: replace each imposed value
-                    std::string modifiedEescode = eescode;
-                    for (const auto& [varName, newVal] : gp.overrides) {
-                        modifiedEescode = replaceImposedValue(modifiedEescode, varName, newVal);
-                    }
+                    const std::string modifiedEescode = replaceImposedValues(gp.overrides);
                     
                     // Write modified eescode
                     writeStringToFile(tmpEes.string(), modifiedEescode);
