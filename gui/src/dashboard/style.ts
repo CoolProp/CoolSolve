@@ -17,7 +17,7 @@ cs-input label{display:grid;grid-template-columns:minmax(5em,auto) minmax(0,1fr)
 cs-input label.cs-input-number{grid-template-columns:minmax(5em,auto) 6em 2.5em}
 cs-input label.cs-input-select{grid-template-columns:minmax(5em,auto) minmax(0,1fr)}
 cs-input input[type=range]{min-width:0;width:100%}
-cs-input input[type=number],cs-input select{width:100%;font:inherit;padding:.2em .4em;border:1px solid var(--cs-line);border-radius:4px;background:var(--cs-card);color:var(--cs-fg)}
+cs-input input[type=number],cs-input select{box-sizing:border-box;width:100%;font:inherit;padding:.2em .4em;border:1px solid var(--cs-line);border-radius:4px;background:var(--cs-card);color:var(--cs-fg)}
 cs-input input:disabled,cs-input select:disabled{opacity:.6;cursor:not-allowed}
 .cs-radio-group{display:flex;flex-wrap:wrap;align-items:center;gap:.4em .8em}
 .cs-radios{display:flex;flex-wrap:wrap;gap:.5em}

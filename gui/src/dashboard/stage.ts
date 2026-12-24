@@ -20,7 +20,24 @@ export function placeChild(el: HTMLElement): void {
   const a = ANCHORS[el.getAttribute('anchor') ?? 'top-left'] ?? ANCHORS['top-left'];
   el.style.left = `${el.getAttribute('x') ?? '0'}px`;
   el.style.top = `${el.getAttribute('y') ?? '0'}px`;
-  el.style.transform = `translate(${a[0]}%, ${a[1]}%)`;
+  // `translate`, not `transform`: a data-cs-* transform binding writes the latter
+  el.style.translate = `${a[0]}% ${a[1]}%`;
+}
+
+/**
+ * Height a `fit="contain"` stage may use: the parent's if it has one of its own, else what the window
+ * shows below the top of the stage. A parent which grows with the stage would feed the scale back.
+ */
+function availableHeight(stage: HTMLElement): number {
+  const parent = stage.parentElement;
+  if (parent) {
+    const height = parent.clientHeight;
+    stage.style.height = `${stage.offsetHeight + 100}px`;
+    if (height > 0 && parent.clientHeight === height) return height;
+  }
+  const top = stage.getBoundingClientRect().top + window.scrollY;
+  // A stage far down a scrolling page gets the whole window
+  return top < window.innerHeight / 2 ? window.innerHeight - top : window.innerHeight;
 }
 
 /** Initialize a `<cs-stage>` element and attach its `ResizeObserver`. */
@@ -45,7 +62,7 @@ export function setupStage(stage: HTMLElement): void {
     if (avail <= 0) return;
     let s = avail / W;
     if (stage.getAttribute('fit') === 'contain') {
-      const maxH = stage.parentElement?.clientHeight || window.innerHeight;
+      const maxH = availableHeight(stage);
       if (maxH > 0) s = Math.min(s, maxH / H);
     }
     inner.style.transform = `scale(${s})`;

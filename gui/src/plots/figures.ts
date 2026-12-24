@@ -155,9 +155,10 @@ export function buildLineFigure(
       line: { width: 0 },
       layer: 'below',
     });
-    if (b.label) {
+    // On a log axis, Plotly places shapes by value but annotations by log10(value)
+    if (b.label && !(spec.logX && b.x0 <= 0)) {
       annotations.push({
-        x: b.x0,
+        x: spec.logX ? Math.log10(b.x0) : b.x0,
         y: 1,
         xref: 'x',
         yref: 'paper',
