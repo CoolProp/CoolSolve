@@ -60,6 +60,8 @@ N = 3000 / 60
 y = T_ev + T[1]
 dup_var = 1
 dup_var = 2
+pinch = min(y, T_ev)
+pinch = 10
 
 FUNCTION helper(a)
   local_const = 42
@@ -108,6 +110,15 @@ z = helper(N)
     const ModelInput* fac = findModelInputByName(inputs, "factor");
     REQUIRE(fac != nullptr);
     CHECK(fac->numericValue == Catch::Approx(1.0));
+
+    // The implicit form of EES: one constant, and an equation that computes the same variable
+    REQUIRE(findModelInputByName(inputs, "pinch") != nullptr);
+    CHECK(findModelInputByName(inputs, "pinch")->numericValue == Catch::Approx(10.0));
+    const auto pinched = rewriteModelInputs(code, ir, {{"pinch", false, 5.0, ""}});
+    REQUIRE(pinched.ok());
+    std::string expected = code;
+    expected.replace(expected.find("pinch = 10"), 10, "pinch = 5");
+    CHECK(pinched.eescode == expected);  // the line of the constant only
 
     // Exclusions
     CHECK(findModelInputByName(inputs, "N") == nullptr);

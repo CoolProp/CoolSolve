@@ -56,6 +56,12 @@ std::optional<double> extractConstantNumber(const ExprPtr& expr) {
     return std::nullopt;
 }
 
+/// True if `eq` sets the variable alone on its left side to a number or a string constant.
+bool setsConstant(const EquationInfo& eq) {
+    return !eq.procedureCall && eq.lhs && eq.lhs->is<Variable>() && eq.rhs &&
+           (eq.rhs->is<StringLiteral>() || extractConstantNumber(eq.rhs));
+}
+
 std::string trimWhitespace(const std::string& s) {
     size_t b = 0;
     size_t e = s.size();
@@ -441,17 +447,11 @@ std::string resolveVariableUnit(const VariableInfo& info, const std::string& fal
 }
 
 std::vector<ModelInput> findModelInputs(const IR& ir, const std::string& sourceCode) {
-    // Count how many times each variable appears alone on the LHS of an equation.
-    // Variables defined twice are not unambiguous inputs (§7.1).
-    std::map<std::string, int, CaseInsensitiveLess> lhsDefCount;
+    // A variable set to a constant twice has no single line to rewrite. Its other equations do not
+    // count: an implicit model imposes a value and also writes the equation that computes it.
+    std::map<std::string, int, CaseInsensitiveLess> constantCount;
     for (const auto& eq : ir.getEquations()) {
-        if (eq.procedureCall || !eq.lhs || !eq.rhs) continue;
-        if (eq.lhs->is<Variable>()) {
-            const auto& var = eq.lhs->as<Variable>();
-            if (var.indices.empty() || hasConstantIntegerIndices(var)) {
-                lhsDefCount[var.flattenedName()]++;
-            }
-        }
+        if (setsConstant(eq)) constantCount[eq.lhs->as<Variable>().flattenedName()]++;
     }
 
     SourceLines srcLines;
@@ -460,14 +460,13 @@ std::vector<ModelInput> findModelInputs(const IR& ir, const std::string& sourceC
 
     std::vector<ModelInput> inputs;
     for (const auto& eq : ir.getEquations()) {
-        if (eq.procedureCall || !eq.lhs || !eq.rhs) continue;
-        if (!eq.lhs->is<Variable>()) continue;
+        if (!setsConstant(eq)) continue;
         const auto& var = eq.lhs->as<Variable>();
         if (!var.indices.empty() && !hasConstantIntegerIndices(var)) continue;
 
         const std::string name = var.flattenedName();
         if (Constants::isConstant(name)) continue;
-        if (lhsDefCount[name] > 1) continue;
+        if (constantCount[name] > 1) continue;
 
         bool isStr = false;
         double numVal = 0.0;
@@ -481,9 +480,7 @@ std::vector<ModelInput> findModelInputs(const IR& ir, const std::string& sourceC
                 continue;
             }
         } else {
-            auto maybeNum = extractConstantNumber(eq.rhs);
-            if (!maybeNum) continue;
-            numVal = *maybeNum;
+            numVal = *extractConstantNumber(eq.rhs);
         }
 
         ModelInput inp;
@@ -543,26 +540,28 @@ std::string explainNotModelInput(const IR& ir, const std::string& name) {
         return name + " is a built-in constant, not a model input";
     }
 
-    std::vector<const EquationInfo*> directDefs;
+    std::vector<const EquationInfo*> directDefs, constantDefs;
     for (const auto& eq : ir.getEquations()) {
         if (eq.procedureCall || !eq.lhs) continue;
         if (eq.lhs->is<Variable>() && eesCompareFolded(eq.lhs->as<Variable>().flattenedName(), name) == 0) {
             directDefs.push_back(&eq);
+            if (setsConstant(eq)) constantDefs.push_back(&eq);
         }
     }
 
-    if (directDefs.size() > 1) {
-        return name + " is defined more than once in the model (lines " +
-               std::to_string(directDefs[0]->sourceLine) + " and " +
-               std::to_string(directDefs[1]->sourceLine) + ")";
+    if (constantDefs.size() > 1) {
+        return name + " is set to a constant more than once in the model (lines " +
+               std::to_string(constantDefs[0]->sourceLine) + " and " +
+               std::to_string(constantDefs[1]->sourceLine) + ")";
     }
-    if (directDefs.size() == 1) {
+    if (!constantDefs.empty()) {
+        const EquationInfo* eq = constantDefs[0];
+        return name + " is not written as \"" + name + " = constant\" on line " +
+               std::to_string(eq->sourceLine) + " (" + eq->originalText +
+               "), for example because a DUPLICATE loop defines it, so it cannot be changed";
+    }
+    if (!directDefs.empty()) {
         const EquationInfo* eq = directDefs[0];
-        if (extractConstantNumber(eq->rhs) || (eq->rhs && eq->rhs->is<StringLiteral>())) {
-            return name + " is not written as \"" + name + " = constant\" on line " +
-                   std::to_string(eq->sourceLine) + " (" + eq->originalText +
-                   "), for example because a DUPLICATE loop defines it, so it cannot be changed";
-        }
         if (eq->rhsVariables.empty()) {
             return name + " is defined by an expression (" + eq->originalText +
                    ", line " + std::to_string(eq->sourceLine) +

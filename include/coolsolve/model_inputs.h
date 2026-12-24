@@ -4,10 +4,11 @@
  * @brief Detection and source-level rewriting of directly defined model inputs.
  *
  * A model input follows the parametric-table rule (extended to constant-index
- * array elements and string constants): a variable defined alone by a constant
- * in the main program (`T_ev = 8`, `P[1] = 1000E3`, `R$ = 'R134a'`), not inside
- * a FUNCTION/PROCEDURE, not in a disabled `$IF` branch, and not defined more
- * than once.
+ * array elements and string constants): a variable that exactly one statement of
+ * the main program sets to a constant (`T_ev = 8`, `P[1] = 1000E3`,
+ * `R$ = 'R134a'`), not inside a FUNCTION/PROCEDURE and not in a disabled `$IF`
+ * branch. It may appear in other equations, on either side (`pinch = 10` with
+ * `pinch = min(dT_su, dT_ex)`, the implicit form of EES).
  *
  * Shared by `/api/v1/parse`, parametric studies, `/api/v1/inputs`, the
  * dashboard data builder, checker, and prompt builder.

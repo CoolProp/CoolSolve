@@ -476,8 +476,8 @@ TEST_CASE("ORC model with string variables parses correctly", "[parametric][impo
     std::map<std::string, double, CaseInsensitiveLess> imap;
     for (const auto& v : imposed) imap[v.name] = v.value;
 
-    // pinch_cd is defined twice, so there is no single constant to sweep
-    CHECK(imap.count("pinch_cd") == 0);
+    // pinch_cd has one constant, the min() equation does not count
+    CHECK(imap.count("pinch_cd") == 1);
     // M_dot = 1 should be detected
     CHECK(imap.count("M_dot") == 1);
     // T_cd = 30 should be detected

@@ -328,12 +328,11 @@ def test_parametric_orc_simple():
         print("  ⚠ Skipping: orc_simple.eescode not found")
         return
 
-    # Sweep the mass flow rate (3 points). pinch_cd and pinch_ev are not inputs: they are
-    # also defined by the min() of the pinch of their exchanger.
+    # Sweep pinch_cd from 5 to 15 (3 points)
     sweep = {
         "eescode": eescode,
         "initials": initials,
-        "sweepVariables": [{"name": "M_dot", "values": [0.9, 1, 1.1]}],
+        "sweepVariables": [{"name": "pinch_cd", "values": [5, 10, 15]}],
     }
     try:
         start_result = api("POST", "/parametric", sweep)
@@ -352,18 +351,18 @@ def test_parametric_orc_simple():
     check("all orc points converged", result.get("successCount", 0) == 3,
           f"got {result.get('successCount', 0)}/{result.get('totalPoints', 0)}")
 
-    # Verify M_dot values are reflected in results
+    # Verify pinch_cd values are reflected in results
     for pt in result.get("results", []):
-        m_dot = pt["overrides"].get("M_dot", 0)
+        pinch = pt["overrides"].get("pinch_cd", 0)
         if pt.get("success"):
-            check(f"orc M_dot={m_dot} converged", True)
+            check(f"orc pinch_cd={pinch} converged", True)
             # Check eta_cycle exists and is reasonable (0 < eta < 1)
             eta = pt.get("variables", {}).get("eta_cycle")
             if eta is not None:
                 check(f"eta_cycle={eta:.4f} reasonable", 0 < eta < 1,
                       f"got {eta}")
         else:
-            check(f"orc M_dot={m_dot} converged", False,
+            check(f"orc pinch_cd={pinch} converged", False,
                   pt.get("errorMessage", "")[:80])
 
 
