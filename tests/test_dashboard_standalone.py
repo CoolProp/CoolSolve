@@ -225,6 +225,13 @@ async def run_runtime_checks(page: Page, dist: Path, folder: Path):
 
     problems = "[...document.querySelectorAll('.cs-problems li')].map(e => e.textContent)"
     try:
+        # A snapshot taken after a code change says so
+        stale = data_doc({"x": var(2)})
+        stale["status"]["warning"] = "the code differs from the solution for x"
+        await standalone("stale", "<cs-status></cs-status>", stale)
+        shown = await page.eval("document.querySelector('cs-status').textContent")
+        check("<cs-status> of a snapshot shows its warning", "differs from the solution for x" in shown, shown)
+
         # Values, units, names and bindings
         doc = data_doc(
             {
@@ -1006,7 +1013,8 @@ def main() -> int:
             and stale["variables"]["x"]["value"] == 2
             and stale["variables"]["y"]["value"] == 16
             and stale["status"].get("solvedAt", "").endswith("Z")
-            and "differs from the solution for x" in r.stderr,
+            and "differs from the solution for x" in r.stderr
+            and "for x:" in stale["status"].get("warning", ""),
             r.stderr,
         )
 

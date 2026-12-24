@@ -1343,9 +1343,11 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
         variablesJson[canonName] = std::move(rec);
     }
     doc["variables"] = std::move(variablesJson);
-    if (!edited.empty() && warnings) {
-        warnings->push_back("the code differs from the solution for " + joinList(edited) +
-                            ": the snapshot shows the solved values");
+    if (!edited.empty()) {
+        const std::string warning = "the code differs from the solution for " + joinList(edited) +
+                                    ": the snapshot shows the solved values";
+        doc["status"]["warning"] = warning;  // the reader of the snapshot needs it too
+        if (warnings) warnings->push_back(warning);
     }
 
     // Integral trajectory (with optional decimation)

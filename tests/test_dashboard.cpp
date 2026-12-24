@@ -341,6 +341,7 @@ TEST_CASE("Dashboard data builder: snapshots show the solved value of an edited 
     CHECK(doc["variables"]["R$"]["value"] == "Water");
     REQUIRE(warnings.size() == 1);
     CHECK(warnings[0].find("R$, x:") != std::string::npos);
+    CHECK(doc["status"]["warning"] == warnings[0]);
 
     // Saved plots written by hand: an id or title that is not a string is skipped, not thrown
     in.savedPlots = nlohmann::json::parse(R"({"plots":[{"id":1,"title":"one"},{"id":2,"title":3}]})");

@@ -317,7 +317,8 @@ export function setupStatus(el: HTMLElement, env: RuntimeEnv): void {
       : `snapshot${when ? ` of ${when}` : ''}`;
     el.innerHTML =
       `<span class="cs-pill cs-${escapeHtml(s.state)}">${escapeHtml(s.state)}</span> ` +
-      `<span class="cs-muted">${escapeHtml(detail)}</span>`;
+      `<span class="cs-muted">${escapeHtml(detail)}</span>` +
+      (s.warning ? ` <span class="cs-muted">(${escapeHtml(s.warning)})</span>` : '');
   };
   show();
   env.addStatusListener(show);

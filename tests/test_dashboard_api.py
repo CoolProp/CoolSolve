@@ -211,11 +211,15 @@ def test_status_and_snapshots(base: str):
     results = zipfile.ZipFile(io.BytesIO(raw)).read("dashboards/results.js").decode()
     snap = json.loads(results[results.index("=") + 1:].strip().rstrip(";"))
     check("results.js shows the solved input", snap["variables"]["a"]["value"] == 2, str(snap["variables"]["a"]))
+    check("results.js carries the warning naming the input",
+          "for a:" in snap["status"].get("warning", ""), str(snap["status"]))
     st, _, raw = req(base, "GET", "/api/v1/dashboards/main/standalone", sid=sid)
     m = re.search(rb'<script[^>]*id="coolsolve-data"[^>]*>(.*?)</script>', raw, re.S)
     snap = json.loads(m.group(1)) if m else {}
     check("Standalone export shows the solved input",
           snap.get("variables", {}).get("a", {}).get("value") == 2, str(snap.get("variables")))
+    check("Standalone export carries the warning naming the input",
+          "for a:" in snap.get("status", {}).get("warning", ""), str(snap.get("status")))
 
     for code, what in (("x = 0\ny = 1/x\n", "a failed verification"), ("x = = 1\n", "a parse error")):
         set_code(base, code, sid)

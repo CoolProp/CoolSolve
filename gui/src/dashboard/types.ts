@@ -76,6 +76,8 @@ export interface DashboardModelMeta {
 export interface DashboardStatus {
   state: 'solved' | 'failed' | 'solving' | 'stale' | 'unsolved' | string;
   message?: string;
+  /** Snapshot only: the code it was taken from no longer matches its values. */
+  warning?: string;
   solvedAt?: string;
   coolsolve?: string;
   canTryHarder?: boolean;
