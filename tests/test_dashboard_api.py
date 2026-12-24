@@ -172,6 +172,10 @@ def test_bad_input(base: str):
                      "text/html", sid=sid)
     check("Checker answers for a page that is not UTF-8", st == 200, f"status={st} {raw[:200]}")
 
+    req(base, "PUT", "/api/v1/dashboards/main", "<title>&#55357;&#56520; Heat pump</title>", "text/html", sid=sid)
+    st, _, raw = req(base, "GET", "/api/v1/dashboards", sid=sid)
+    check("A title with UTF-16 surrogate references does not break the list", st == 200, f"status={st} {raw[:200]}")
+
     st, _, raw = upload(base, {"m.eescode": "x = 1\n", "dashboards/Main.HTML": b"<title>caf\xe9</title>"}, sid)
     check("Upload refuses a .HTML file that is not UTF-8", st == 400, f"status={st} {raw[:200]}")
 

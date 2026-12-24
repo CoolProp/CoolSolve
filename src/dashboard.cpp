@@ -180,6 +180,7 @@ std::string decodeHtmlEntities(const std::string& s) {
                 char* end = nullptr;
                 cp = std::strtoul(digits, &end, hex ? 16 : 10);
                 if (end == digits || *end != '\0' || cp > 0x10FFFF) cp = 0;
+                if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;  // a UTF-16 surrogate is no character
             } else {
                 auto it = kNamed.find(name);
                 if (it != kNamed.end()) cp = it->second;

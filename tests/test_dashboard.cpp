@@ -303,6 +303,9 @@ TEST_CASE("Dashboard HTML: entities, local assets, plot sizes and embedded JSON"
     CHECK(insp.plotRefs[0].widthPt == Catch::Approx(640.0));  // "100%" is not 100 pt
     CHECK(insp.plotRefs[0].heightPt == Catch::Approx(300.0));
     CHECK(insp.localAssets == std::vector<std::string>{"assets/bg.svg", "assets/img/a.gif"});
+    // An emoji as two UTF-16 references: a surrogate has no UTF-8 form, and would make the JSON of the title throw
+    CHECK(inspectDashboardHtml("<title>&#55357;&#xDD25; &#x1F525;</title>").meta.title ==
+          "\xEF\xBF\xBD\xEF\xBF\xBD \xF0\x9F\x94\xA5");
 
     // The embedded data must parse back, whatever its strings hold (and Latin-1 bytes must not throw)
     nlohmann::json data = {{"text", "<!-- note --> </script> <script>"}, {"latin1", "temp\xE9rature"}};

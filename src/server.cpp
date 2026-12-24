@@ -3365,7 +3365,7 @@ int startServer(const ServerOptions& options) {
             }
         }
         json j = {{"sessionId", session.sessionId}, {"dashboards", std::move(list)}};
-        res.set_content(j.dump(), "application/json");
+        res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     });
 
     svr.Post("/api/v1/dashboards/check", [&](const httplib::Request& req, httplib::Response& res) {
