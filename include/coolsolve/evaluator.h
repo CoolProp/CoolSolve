@@ -115,8 +115,7 @@ struct EvaluationResult {
  */
 struct CoolPropConfig {
     std::string backend = "HEOS";  // Default to full Helmholtz EOS
-    bool cacheEnabled = true;       // Cache AbstractState instances
-    double cacheTolerance = 1e-10;  // Re-use cached state if inputs change less than this
+    bool cacheEnabled = true;       // Keep the CoolProp state of a fluid from one property call to the next
     bool enableSuperancillaries = true;  // Enable CoolProp superancillary functions for the VLE of pure fluids
     /// CoolProp's CHEBYSHEV_DENSITY_SOLVER: the all-roots density solver of the (T,P) flash of the mixtures (the default
     /// of CoolProp 8.1; false: the solvers of CoolProp 8.0)
