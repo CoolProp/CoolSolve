@@ -174,6 +174,23 @@ TEST_CASE("Model inputs rewrite preserves comments, units, multi-statement lines
 // .sol parser (values, units, strings, # IntegralTable)
 // ============================================================================
 
+TEST_CASE("Inputs are rewritten on their own line only", "[dashboard][inputs]") {
+    const std::string code =
+        "{ old\nx[1] = 3\nT = 5\n}\n"
+        "DUPLICATE i=1,2\n  x[i] = 10\nEND\n"
+        "T = (10)\n";
+    IR ir = parseToIR(code);
+    const auto inputs = findModelInputs(ir, code);
+    CHECK(findModelInputByName(inputs, "x[1]") == nullptr);
+    CHECK(explainNotModelInput(ir, "x[1]").find("DUPLICATE") != std::string::npos);
+
+    for (const char* name : {"x[1]", "T"}) {
+        const auto rw = rewriteModelInputs(code, ir, {{name, false, 1.0, ""}});
+        CHECK_FALSE(rw.ok());
+        CHECK(rw.eescode == code);  // the commented lines are not touched
+    }
+}
+
 TEST_CASE("SolFileData parses numeric values, units, strings, # in names, and IntegralTable", "[dashboard]") {
     const std::string sol =
         "# header comment\n"
@@ -202,6 +219,17 @@ TEST_CASE("SolFileData parses numeric values, units, strings, # in names, and In
     CHECK(data.integralTable->numRows() == 3);
     CHECK(data.integralTable->columns().size() == 3);
     CHECK(data.integralTable->column("y")[2] == Catch::Approx(1.5));
+}
+
+TEST_CASE("IntegralTable CSV with 2-D array columns reads back", "[dashboard]") {
+    IntegralTable tbl("t");
+    tbl.setColumns({"t", "T[1,1]", "T[1,2]", "y"});
+    tbl.appendRow({0.0, 1.0, 2.0, 3.0});
+    const SolFileData data = parseSolText("# IntegralTable\n" + tbl.toCSV());
+    REQUIRE(data.integralTable.has_value());
+    CHECK(data.integralTable->columns() == tbl.columns());
+    CHECK(data.integralTable->column("T[1,2]").at(0) == 2.0);
+    CHECK(data.integralTable->column("y").at(0) == 3.0);
 }
 
 // ============================================================================
@@ -250,8 +278,80 @@ TEST_CASE("Embedded dashboard contract doc and HTML inspector", "[dashboard]") {
     REQUIRE(insp.localAssets.size() == 1);
     CHECK(insp.localAssets[0] == "assets/plant.svg");
 
-    std::string toggled = setDashboardOpenMode(html, "tab");
-    CHECK(inspectDashboardHtml(toggled).meta.openMode == "tab");
+}
+
+TEST_CASE("Dashboard HTML: entities, local assets, plot sizes and embedded JSON", "[dashboard]") {
+    const auto insp = inspectDashboardHtml(
+        "<title>A &amp; B &#8212; &#x3C;C&#62; &unknown;</title>"
+        "<cs-plot ref=\"P &amp; h\" width=\"100%\" height=\"300\"></cs-plot>"
+        "<div style=\"background:url(assets/bg.svg)\"></div>"
+        "<img src=\"assets/img/a.gif\"><img src=\"assets/../../secret.txt\">");
+    CHECK(insp.meta.title == "A & B \xE2\x80\x94 <C> &unknown;");
+    REQUIRE(insp.plotRefs.size() == 1);
+    CHECK(insp.plotRefs[0].ref == "P & h");
+    CHECK(insp.plotRefs[0].widthPt == Catch::Approx(640.0));  // "100%" is not 100 pt
+    CHECK(insp.plotRefs[0].heightPt == Catch::Approx(300.0));
+    CHECK(insp.localAssets == std::vector<std::string>{"assets/bg.svg", "assets/img/a.gif"});
+
+    // The embedded data must parse back, whatever its strings hold (and Latin-1 bytes must not throw)
+    nlohmann::json data = {{"text", "<!-- note --> </script> <script>"}, {"latin1", "temp\xE9rature"}};
+    StandaloneExportOptions opts;
+    opts.runtimeJsOverride = "/*RUNTIME*/";
+    const std::string out = exportStandaloneDashboard("<body></body>", data, opts);
+    const std::string open = "id=\"coolsolve-data\">\n";
+    const size_t begin = out.find(open) + open.size();
+    const std::string json = out.substr(begin, out.find("\n</script>", begin) - begin);
+    CHECK(json.find('<') == std::string::npos);
+    CHECK(nlohmann::json::parse(json)["text"] == data["text"]);
+}
+
+TEST_CASE("Dashboard data builder: snapshots show the solved value of an edited input", "[dashboard]") {
+    const std::string code = "x = 10\nR$ = 'R134a'\ny = 8 * x\n";
+    IR ir = parseToIR(code);
+    const SolFileData sol = parseSolText("x = 2\ny = 16\nR$ = 'Water'\nb$ = 'loop #1'  # comment\n");
+    CHECK(sol.stringVariables.at("b$") == "loop #1");
+
+    DashboardDataInput in;
+    in.ir = &ir;
+    in.sourceCode = code;
+    in.numericVarsCI = &sol.variables;
+    in.stringVarsCI = &sol.stringVariables;
+
+    // Hosted: the inputs follow the editor
+    std::vector<std::string> warnings;
+    auto doc = buildDashboardData(in, &warnings);
+    CHECK(doc["variables"]["x"]["value"] == 10.0);
+    CHECK(doc["variables"]["R$"]["value"] == "R134a");
+    CHECK(warnings.empty());
+
+    in.solvedValuesFirst = true;
+    doc = buildDashboardData(in, &warnings);
+    CHECK(doc["variables"]["x"]["value"] == 2.0);
+    CHECK(doc["variables"]["R$"]["value"] == "Water");
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("R$, x:") != std::string::npos);
+
+    // Saved plots written by hand: an id or title that is not a string is skipped, not thrown
+    in.savedPlots = nlohmann::json::parse(R"({"plots":[{"id":1,"title":"one"},{"id":2,"title":3}]})");
+    in.includeAllPlots = true;
+    CHECK(buildDashboardData(in)["plots"].contains("one"));
+
+    CHECK(formatUtcTimestamp(0) == "1970-01-01T00:00:00Z");
+}
+
+TEST_CASE("Variable units come from the defining statement and look like units", "[dashboard][inputs]") {
+    const std::string code =
+        "P_d = 7 ; T_d = 30 \"[C]\"\n"
+        "r = 5 \"ratio [0-1]\"\n"
+        "s = 6 \"see [Ref 2] [m]\"\n"
+        "a = 1 \"incidence angle [deg] (10 deg in the original)\"\n";
+    IR ir = parseToIR(code);
+    const auto inputs = findModelInputs(ir, code);
+    CHECK(findModelInputByName(inputs, "P_d")->units == "");
+    CHECK(findModelInputByName(inputs, "T_d")->units == "°C");
+    CHECK(findModelInputByName(inputs, "r")->units == "");
+    CHECK(findModelInputByName(inputs, "s")->units == "m");
+    CHECK(findModelInputByName(inputs, "a")->units == "deg");
 }
 
 // ============================================================================
@@ -401,6 +501,52 @@ COP = T_cond / (T_cond - T_ev)
         CHECK(j["ok"] == false);
         CHECK(j["errors"].get<int>() == rep.errorCount());
         CHECK_FALSE(rep.toFixupPrompt().empty());
+    }
+
+    SECTION("Valid HTML entities, lists with commas and names are not errors") {
+        const std::string arrayCode = "T[1,2] = 3\nT[2,2] = 4\ny = T[1,2] + T[2,2]\n";
+        ParseResult apr;
+        IR air = parseToIR(arrayCode, &apr);
+        DashboardCheckContext actx;
+        actx.ir = &air;
+        actx.program = &apr.program;
+        actx.sourceCode = arrayCode;
+        actx.diagramDefinitions = nlohmann::json::parse(R"({"diagrams": [{"name": "P & h"}]})");
+        const auto rep = checkDashboard(
+            "<meta name=\"coolsolve-dashboard\" content=\"1\">"
+            "<div data-cs-show=\"y &lt; 10 &amp;&amp; y &gt; 1\"></div>"
+            "<div data-cs-translate=\"min(y, 10), T[1,2]\"></div>"
+            "<cs-value expr=\".5e-3*y\"></cs-value>"
+            "<cs-plot ref=\"P &amp; h\" cursor=\"T[1,2], T[2,2]\"></cs-plot>"
+            "<cs-input name=\"T[1,2]\" widget=\"select\" options=\"2,4\"></cs-input>",
+            actx);
+        INFO(rep.toMarkdown());
+        CHECK(rep.issues.empty());
+    }
+
+    SECTION("Elements, asset paths, sizes and options the page cannot use") {
+        const auto rep = checkDashboard(
+            "<cs-table></cs-table><cs-log></cs-log>\n"
+            "<img src=\"assets/../../secret.txt\">\n"
+            "<div style=\"background:url(assets/none.svg) , url(https://example.com/a.png)\"></div>\n"
+            "<cs-plot ref=\"ph\" width=\"100%\"></cs-plot>\n"
+            "<cs-input name=\"T_ev\" widget=\"select\" options=\"low,high\"></cs-input>\n"
+            "<cs-input name=\"T_cond\" widget=\"radio\"></cs-input>\n"
+            "<div data-cs-translate=\"1, 2, 3\"></div>\n"
+            "<div data-cs-show=\"COP \xE2\x89\xA5 0\"></div>\n",
+            ctx);
+        const std::string md = rep.toMarkdown();
+        INFO(md);
+        CHECK(md.find("<cs-table>") != std::string::npos);
+        CHECK(md.find("<cs-log>") != std::string::npos);
+        CHECK(md.find("leaves the assets folder") != std::string::npos);
+        CHECK(md.find("assets/none.svg") != std::string::npos);
+        CHECK(md.find("https://example.com/a.png") != std::string::npos);
+        CHECK(md.find("width=\"100%\"") != std::string::npos);
+        CHECK(md.find("select of the numeric input \"T_ev\"") != std::string::npos);
+        CHECK(md.find("radio of the numeric input \"T_cond\"") != std::string::npos);
+        CHECK(md.find("expects \"x, y\"") != std::string::npos);
+        CHECK_NOTHROW(rep.toJson().dump());  // no truncated UTF-8 character in a message
     }
 
     SECTION("INTEGRAL model missing column suggests $IntegralTable") {

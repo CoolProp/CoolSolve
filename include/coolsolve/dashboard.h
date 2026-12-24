@@ -15,6 +15,7 @@
 #include "coolsolve/model_inputs.h"
 #include "coolsolve/parser.h"
 
+#include <ctime>
 #include <map>
 #include <optional>
 #include <set>
@@ -101,9 +102,6 @@ struct DashboardInspection {
 /// Inspect a dashboard HTML document statically.
 DashboardInspection inspectDashboardHtml(const std::string& html);
 
-/// Update (or insert) the `open="..."` attribute on `<cs-dashboard>` in `html`.
-std::string setDashboardOpenMode(const std::string& html, const std::string& openMode);
-
 // ============================================================================
 // Data builder (schema `coolsolve-dashboard-data/1`)
 // ============================================================================
@@ -121,6 +119,9 @@ struct DashboardDataInput {
     std::string statusMessage;
     std::string solvedAt;
     bool canTryHarder = false;
+    /// Snapshots (exports, library): show the solved value of an input, not the code constant, so
+    /// that inputs and results belong together; a warning names the inputs that differ.
+    bool solvedValuesFirst = false;
 
     const std::map<std::string, double>* numericVars = nullptr;
     const std::map<std::string, double, CaseInsensitiveLess>* numericVarsCI = nullptr;
@@ -142,6 +143,9 @@ struct DashboardDataInput {
     std::string theme = "auto";         ///< `"light"`, `"dark"`, or `"auto"`.
     bool embedBothThemes = false;       ///< For standalone `"auto"` exports: include both light `svg` and `svgDark`.
 };
+
+/// `t` as ISO 8601 UTC ("2026-08-26T14:03:11Z"), the format of `DashboardDataInput::solvedAt`.
+std::string formatUtcTimestamp(std::time_t t);
 
 /**
  * @brief Build a `coolsolve-dashboard-data/1` JSON document from a live solve

@@ -112,21 +112,14 @@ std::string mimeTypeForAsset(const std::string& filename) {
     return "application/octet-stream";
 }
 
-/// Escape `</` and `<!--` so JSON embedded in `<script type="application/json">` cannot break out.
+/// Write every '<' as \u003c, so that JSON embedded in a `<script>` cannot break out of it
+/// (`</script>`, `<!--`); in JSON it only occurs inside strings, where the escape means the same.
 std::string escapeJsonForHtmlScript(const std::string& jsonText) {
     std::string out;
     out.reserve(jsonText.size() + 64);
-    for (size_t i = 0; i < jsonText.size(); ++i) {
-        if (jsonText[i] == '<' && i + 1 < jsonText.size() && jsonText[i + 1] == '/') {
-            out += "<\\/";
-            ++i;
-        } else if (jsonText[i] == '<' && i + 3 < jsonText.size() &&
-                   jsonText.compare(i, 4, "<!--") == 0) {
-            out += "<\\!--";
-            i += 3;
-        } else {
-            out.push_back(jsonText[i]);
-        }
+    for (char c : jsonText) {
+        if (c == '<') out += "\\u003c";
+        else out.push_back(c);
     }
     return out;
 }
@@ -166,6 +159,47 @@ bool isVoidHtmlElement(const std::string& tag) {
         "link", "meta", "param", "source", "track", "wbr",
     };
     return kVoid.count(tag) > 0;
+}
+
+/// Decode the character references of an attribute value or a title, as a browser does; a reference
+/// that is not one of these stays as written.
+std::string decodeHtmlEntities(const std::string& s) {
+    if (s.find('&') == std::string::npos) return s;
+    static const std::map<std::string, unsigned long> kNamed = {
+        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", 0xA0},
+    };
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const size_t semi = s[i] == '&' ? s.find(';', i + 1) : std::string::npos;
+        unsigned long cp = 0;
+        if (semi != std::string::npos && semi - i <= 10) {
+            const std::string name = s.substr(i + 1, semi - i - 1);
+            if (name.size() > 1 && name[0] == '#') {
+                const bool hex = name[1] == 'x' || name[1] == 'X';
+                const char* digits = name.c_str() + (hex ? 2 : 1);
+                char* end = nullptr;
+                cp = std::strtoul(digits, &end, hex ? 16 : 10);
+                if (end == digits || *end != '\0' || cp > 0x10FFFF) cp = 0;
+            } else {
+                auto it = kNamed.find(name);
+                if (it != kNamed.end()) cp = it->second;
+            }
+        }
+        if (cp == 0) {
+            out.push_back(s[i]);
+            continue;
+        }
+        // UTF-8
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else {
+            const int extra = cp < 0x800 ? 1 : (cp < 0x10000 ? 2 : 3);
+            out.push_back(static_cast<char>(((0xF00 >> (extra + 1)) & 0xFF) | (cp >> (6 * extra))));
+            for (int k = extra - 1; k >= 0; --k) out.push_back(static_cast<char>(0x80 | ((cp >> (6 * k)) & 0x3F)));
+        }
+        i = semi;
+    }
+    return out;
 }
 
 std::vector<HtmlTag> tokenizeHtml(const std::string& html) {
@@ -265,7 +299,7 @@ std::vector<HtmlTag> tokenizeHtml(const std::string& html) {
                     aVal = html.substr(vStart, p - vStart);
                 }
             }
-            tag.attrs.emplace_back(std::move(aName), std::move(aVal));
+            tag.attrs.emplace_back(std::move(aName), decodeHtmlEntities(aVal));
         }
 
         tag.endPos = p;
@@ -293,6 +327,7 @@ std::vector<HtmlTag> tokenizeHtml(const std::string& html) {
             }
             if (closePos != std::string::npos) {
                 tag.rawText = html.substr(bodyStart, closePos - bodyStart);
+                if (tag.name == "title") tag.rawText = decodeHtmlEntities(tag.rawText);
                 advance(closePos);
             }
         }
@@ -388,7 +423,8 @@ ExprCheckResult checkDashboardExpr(const std::string& src) {
             continue;
         }
         res.ok = false;
-        res.error = "cannot read \"" + src + "\" (unexpected character '" + std::string(1, c) + "')";
+        // No byte of `src` alone: it may be part of a UTF-8 character
+        res.error = "cannot read \"" + src + "\"";
         return res;
     }
 
@@ -579,24 +615,68 @@ void extractCssAssetUrls(const std::string& css,
     }
 }
 
-/// Split a CSV row respecting double-quoted cells.
-std::vector<std::string> splitCsvLine(const std::string& line) {
+/// Split at the top-level commas: those inside `"..."`, `(...)` or `[...]` belong to the item (CSV
+/// cells such as the column `T[1,2]`, expressions such as `min(a, b)`). Items are trimmed.
+std::vector<std::string> splitTopLevelCommas(const std::string& line) {
     std::vector<std::string> out;
     std::string cur;
     bool inQuote = false;
-    for (size_t i = 0; i < line.size(); ++i) {
-        char c = line[i];
+    int depth = 0;
+    for (char c : line) {
         if (c == '"') {
             inQuote = !inQuote;
-        } else if (c == ',' && !inQuote) {
-            out.push_back(trimAscii(cur));
-            cur.clear();
-        } else {
-            cur.push_back(c);
+            continue;
         }
+        if (!inQuote) {
+            if (c == '(' || c == '[') ++depth;
+            else if ((c == ')' || c == ']') && depth > 0) --depth;
+            else if (c == ',' && depth == 0) {
+                out.push_back(trimAscii(cur));
+                cur.clear();
+                continue;
+            }
+        }
+        cur.push_back(c);
     }
     out.push_back(trimAscii(cur));
     return out;
+}
+
+/// The whole of `s` as a finite number, or nothing (`100%` is not one).
+std::optional<double> parseNumber(const std::string& s) {
+    try {
+        size_t parsed = 0;
+        const double v = std::stod(s, &parsed);
+        if (parsed == s.size() && std::isfinite(v)) return v;
+    } catch (const std::exception&) {}
+    return std::nullopt;
+}
+
+/// An `assets/...` path that stays inside the assets folder.
+bool isSafeAssetPath(const std::string& path) {
+    return path.rfind("assets/", 0) == 0 && path.find("..") == std::string::npos &&
+           path.find('\\') == std::string::npos;
+}
+
+/// A string member of a JSON object, "" if it is absent or of another type (files written by hand).
+std::string stringMember(const nlohmann::json& obj, const char* key) {
+    auto it = obj.find(key);
+    return (it != obj.end() && it->is_string()) ? it->get<std::string>() : "";
+}
+
+/// The plot list of a `plots.json` document (`{plots: [...]}` or `[...]`), or null.
+const nlohmann::json* savedPlotArray(const nlohmann::json& savedPlots) {
+    if (savedPlots.is_array()) return &savedPlots;
+    if (savedPlots.is_object() && savedPlots.contains("plots") && savedPlots["plots"].is_array()) {
+        return &savedPlots["plots"];
+    }
+    return nullptr;
+}
+
+/// The reference of a saved plot: its `id`, else its `title`.
+std::string savedPlotRef(const nlohmann::json& plot) {
+    const std::string id = stringMember(plot, "id");
+    return id.empty() ? stringMember(plot, "title") : id;
 }
 
 /// Decimate an IntegralTable evenly to at most `maxRows` rows, keeping row 0 and row N-1.
@@ -624,35 +704,29 @@ const nlohmann::json* findDiagramDefCI(const nlohmann::json& defs, const std::st
     if (!defs.is_object() || !defs.contains("diagrams") || !defs["diagrams"].is_array()) return nullptr;
     for (const auto& d : defs["diagrams"]) {
         if (!d.is_object()) continue;
-        std::string name = d.value("name", "");
-        if (name == ref) return &d;
+        if (stringMember(d, "name") == ref) return &d;
     }
     for (const auto& d : defs["diagrams"]) {
         if (!d.is_object()) continue;
-        std::string name = d.value("name", "");
-        if (eesCompareFolded(name, ref) == 0) return &d;
+        if (eesCompareFolded(stringMember(d, "name"), ref) == 0) return &d;
     }
     return nullptr;
 }
 
 /// Find a saved plot in `plots.json` (`{plots: [...]}` or `[...]`) by `id` or `title`.
 const nlohmann::json* findSavedPlotCI(const nlohmann::json& savedPlots, const std::string& ref) {
-    const nlohmann::json* arr = nullptr;
-    if (savedPlots.is_array()) arr = &savedPlots;
-    else if (savedPlots.is_object() && savedPlots.contains("plots") && savedPlots["plots"].is_array()) {
-        arr = &savedPlots["plots"];
-    }
+    const nlohmann::json* arr = savedPlotArray(savedPlots);
     if (!arr) return nullptr;
     for (const auto& p : *arr) {
         if (!p.is_object()) continue;
-        std::string id = p.value("id", "");
-        std::string title = p.value("title", "");
+        std::string id = stringMember(p, "id");
+        std::string title = stringMember(p, "title");
         if (id == ref || title == ref) return &p;
     }
     for (const auto& p : *arr) {
         if (!p.is_object()) continue;
-        std::string id = p.value("id", "");
-        std::string title = p.value("title", "");
+        std::string id = stringMember(p, "id");
+        std::string title = stringMember(p, "title");
         if ((!id.empty() && eesCompareFolded(id, ref) == 0) ||
             (!title.empty() && eesCompareFolded(title, ref) == 0)) {
             return &p;
@@ -705,7 +779,7 @@ std::optional<nlohmann::json> renderDiagramPlotEntry(const nlohmann::json& def,
                                                      const std::string& theme,
                                                      bool embedBothThemes,
                                                      std::vector<std::string>* warnings) {
-    const std::string defName = def.value("name", "diagram");
+    const std::string defName = stringMember(def, "name");
     try {
         diagram::SceneRequest req = diagram::definitionRequest(def);
         req.backend = backend;
@@ -754,7 +828,7 @@ std::optional<nlohmann::json> renderDiagramPlotEntry(const nlohmann::json& def,
         }
 
         const std::string diagramType = req.spec.value("diagram", "");
-        std::string title = def.value("title", "");
+        std::string title = stringMember(def, "title");
         if (title.empty()) {
             title = req.fluid + (diagramType.empty() ? "" : " " + diagramType + " diagram");
         }
@@ -899,6 +973,18 @@ std::optional<std::string> getDashboardPlotlyJs() {
     return readEmbeddedOrDevAsset("/dashboard/plotly.js");
 }
 
+std::string formatUtcTimestamp(std::time_t t) {
+    std::tm utc{};
+#if defined(_MSC_VER)
+    gmtime_s(&utc, &t);
+#else
+    gmtime_r(&t, &utc);
+#endif
+    char buf[32];
+    std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &utc);
+    return buf;
+}
+
 // ============================================================================
 // .sol parser
 // ============================================================================
@@ -922,8 +1008,14 @@ SolFileData parseSolText(const std::string& solText) {
             }
             // Strip '#' comment only at start of line or after whitespace (preserve `Nu#_f`)
             std::string clean = line;
+            // and inside quotes (`R$ = 'loop #1'`)
+            char quote = 0;
             for (size_t k = 0; k < clean.size(); ++k) {
-                if (clean[k] == '#' && (k == 0 || std::isspace(static_cast<unsigned char>(clean[k - 1])))) {
+                if (quote) {
+                    if (clean[k] == quote) quote = 0;
+                } else if (clean[k] == '\'' || clean[k] == '"') {
+                    quote = clean[k];
+                } else if (clean[k] == '#' && (k == 0 || std::isspace(static_cast<unsigned char>(clean[k - 1])))) {
                     clean.erase(k);
                     break;
                 }
@@ -965,7 +1057,7 @@ SolFileData parseSolText(const std::string& solText) {
         } else {
             if (trimmed.empty()) continue;
             if (trimmed.front() == '#') break;  // Another section started
-            auto cells = splitCsvLine(trimmed);
+            auto cells = splitTopLevelCommas(trimmed);
             if (!integralHeaderRead) {
                 if (!cells.empty() && !cells[0].empty()) {
                     integralCols = cells;
@@ -998,7 +1090,7 @@ std::optional<SolFileData> loadSolFile(const std::string& path) {
 }
 
 // ============================================================================
-// HTML inspection & open-mode rewriting
+// HTML inspection
 // ============================================================================
 
 DashboardInspection inspectDashboardHtml(const std::string& html) {
@@ -1009,7 +1101,7 @@ DashboardInspection inspectDashboardHtml(const std::string& html) {
 
     auto addAsset = [&](std::string path) {
         if (path.rfind("./", 0) == 0) path.erase(0, 2);
-        if (path.rfind("assets/", 0) == 0 && seenAssets.insert(path).second) {
+        if (isSafeAssetPath(path) && seenAssets.insert(path).second) {
             out.localAssets.push_back(path);
         }
     };
@@ -1054,22 +1146,20 @@ DashboardInspection inspectDashboardHtml(const std::string& html) {
                 if (seenPlotRefs.insert(ref).second) {
                     RequestedPlot rp;
                     rp.ref = ref;
-                    try {
-                        if (t.hasAttr("width")) rp.widthPt = std::stod(t.attr("width"));
-                        if (t.hasAttr("height")) rp.heightPt = std::stod(t.attr("height"));
-                    } catch (...) {}
-                    if (!std::isfinite(rp.widthPt) || rp.widthPt <= 0) rp.widthPt = 640.0;
-                    if (!std::isfinite(rp.heightPt) || rp.heightPt <= 0) rp.heightPt = 440.0;
+                    const double w = parseNumber(trimAscii(t.attr("width"))).value_or(0.0);
+                    const double h = parseNumber(trimAscii(t.attr("height"))).value_or(0.0);
+                    if (w > 0) rp.widthPt = w;
+                    if (h > 0) rp.heightPt = h;
                     out.plotRefs.push_back(std::move(rp));
                 }
             } else {
                 out.hasInlineColumnPlots = true;
             }
-        } else if (t.name == "style") {
-            std::vector<std::string> cssAssets, cssExt;
-            extractCssAssetUrls(t.rawText, cssAssets, cssExt);
-            for (const auto& a : cssAssets) addAsset(a);
         }
+
+        std::vector<std::string> cssAssets, cssExt;
+        extractCssAssetUrls(t.name == "style" ? t.rawText : t.attr("style"), cssAssets, cssExt);
+        for (const auto& a : cssAssets) addAsset(a);
 
         // Check src / href / xlink:href attributes for local assets
         for (const auto& [ak, av] : t.attrs) {
@@ -1080,41 +1170,6 @@ DashboardInspection inspectDashboardHtml(const std::string& html) {
     }
 
     return out;
-}
-
-std::string setDashboardOpenMode(const std::string& html, const std::string& openMode) {
-    const std::string mode = (openMode == "window") ? "window" : "tab";
-    const auto tags = tokenizeHtml(html);
-    for (const auto& t : tags) {
-        if (!t.isClosing && t.name == "cs-dashboard") {
-            std::string origTag = html.substr(t.startPos, t.endPos - t.startPos);
-            // Rebuild `<cs-dashboard ...>` preserving other attributes cleanly
-            std::string rebuilt = "<cs-dashboard";
-            bool hadOpen = false;
-            for (const auto& [ak, av] : t.attrs) {
-                if (ak == "open") {
-                    rebuilt += " open=\"" + mode + "\"";
-                    hadOpen = true;
-                } else {
-                    rebuilt += " " + ak + "=\"" + av + "\"";
-                }
-            }
-            if (!hadOpen) rebuilt += " open=\"" + mode + "\"";
-            rebuilt += t.selfClosing ? "/>" : ">";
-            std::string out = html;
-            out.replace(t.startPos, t.endPos - t.startPos, rebuilt);
-            return out;
-        }
-    }
-    // No `<cs-dashboard>` tag yet: insert right after `<body...>`
-    for (const auto& t : tags) {
-        if (!t.isClosing && t.name == "body") {
-            std::string out = html;
-            out.insert(t.endPos, "\n<cs-dashboard open=\"" + mode + "\"></cs-dashboard>");
-            return out;
-        }
-    }
-    return html;
 }
 
 // ============================================================================
@@ -1208,6 +1263,7 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
 
     nlohmann::json variablesJson = nlohmann::json::object();
     diagram::SolutionValues diagramSolution;
+    std::vector<std::string> edited;  // snapshot: inputs whose code constant is not the solved value
 
     for (const auto& [_, canonName] : canonicalNames) {
         const ModelInput* inp = findModelInputByName(modelInputs, canonName);
@@ -1218,10 +1274,13 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
         nlohmann::json rec;
         if (isString) {
             auto sit = strMap.find(canonName);
+            std::string sval = (sit != strMap.end()) ? sit->second : "";
             // For directly defined string inputs, the current code constant is the source of truth
-            std::string sval = (inp && inp->isString)
-                ? inp->stringValue
-                : ((sit != strMap.end()) ? sit->second : "");
+            // (the GUI follows the editor); a snapshot keeps the value of its solution
+            if (inp && inp->isString) {
+                if (!input.solvedValuesFirst || sit == strMap.end()) sval = inp->stringValue;
+                else if (sval != inp->stringValue) edited.push_back(canonName);
+            }
             rec["value"] = sval;
             rec["units"] = "";
             rec["type"] = "string";
@@ -1230,13 +1289,17 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
             }
         } else {
             auto nit = numMap.find(canonName);
-            if (nit != numMap.end() && std::isfinite(nit->second)) {
-                diagramSolution[canonName] = nit->second;
+            const bool solved = nit != numMap.end() && std::isfinite(nit->second);
+            if (solved) diagramSolution[canonName] = nit->second;
+            if (input.solvedValuesFirst && solved && inp &&
+                std::abs(nit->second - inp->numericValue) >
+                    1e-9 * std::max(std::abs(nit->second), std::abs(inp->numericValue))) {
+                edited.push_back(canonName);
             }
-            if (inp && std::isfinite(inp->numericValue)) {
+            if (inp && std::isfinite(inp->numericValue) && !(input.solvedValuesFirst && solved)) {
                 rec["value"] = inp->numericValue;
                 if (!diagramSolution.count(canonName)) diagramSolution[canonName] = inp->numericValue;
-            } else if (nit != numMap.end() && std::isfinite(nit->second)) {
+            } else if (solved) {
                 rec["value"] = nit->second;
             } else {
                 rec["value"] = nullptr;
@@ -1280,6 +1343,10 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
         variablesJson[canonName] = std::move(rec);
     }
     doc["variables"] = std::move(variablesJson);
+    if (!edited.empty() && warnings) {
+        warnings->push_back("the code differs from the solution for " + joinList(edited) +
+                            ": the snapshot shows the solved values");
+    }
 
     // Integral trajectory (with optional decimation)
     if (input.integralTable && input.integralTable->numRows() > 0) {
@@ -1339,16 +1406,11 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
                 }
             }
         }
-        const nlohmann::json* spArr = nullptr;
-        if (input.savedPlots.is_array()) spArr = &input.savedPlots;
-        else if (input.savedPlots.is_object() && input.savedPlots.contains("plots") && input.savedPlots["plots"].is_array()) {
-            spArr = &input.savedPlots["plots"];
-        }
-        if (spArr) {
+        if (const nlohmann::json* spArr = savedPlotArray(input.savedPlots)) {
             for (const auto& sp : *spArr) {
                 if (sp.is_object()) {
-                    std::string id = sp.value("id", sp.value("title", ""));
-                    if (!id.empty()) toBuild.push_back({id, 640.0, 440.0});
+                    const std::string ref = savedPlotRef(sp);
+                    if (!ref.empty()) toBuild.push_back({ref, 640.0, 440.0});
                 }
             }
         }
@@ -1535,18 +1597,11 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
             }
         }
     }
-    {
-        const nlohmann::json* spArr = nullptr;
-        if (ctx.savedPlots.is_array()) spArr = &ctx.savedPlots;
-        else if (ctx.savedPlots.is_object() && ctx.savedPlots.contains("plots") && ctx.savedPlots["plots"].is_array()) {
-            spArr = &ctx.savedPlots["plots"];
-        }
-        if (spArr) {
-            for (const auto& sp : *spArr) {
-                if (sp.is_object()) {
-                    std::string id = sp.value("id", sp.value("title", ""));
-                    if (!id.empty()) availableRefs.push_back(id);
-                }
+    if (const nlohmann::json* spArr = savedPlotArray(ctx.savedPlots)) {
+        for (const auto& sp : *spArr) {
+            if (sp.is_object()) {
+                const std::string ref = savedPlotRef(sp);
+                if (!ref.empty()) availableRefs.push_back(ref);
             }
         }
     }
@@ -1554,7 +1609,7 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
     static const std::set<std::string> kKnownActions = {"solve", "update-guesses", "stop", "reset-inputs"};
     static const std::set<std::string> kKnownCsElements = {
         "cs-dashboard", "cs-stage", "cs-value", "cs-input", "cs-button",
-        "cs-status", "cs-plot", "cs-player", "cs-table", "cs-log",
+        "cs-status", "cs-plot", "cs-player",
     };
     static const std::set<std::string> kKnownDataCsAttrs = {
         "data-cs-value", "data-cs-unit", "data-cs-scale", "data-cs-decimals", "data-cs-hide-unit",
@@ -1596,6 +1651,12 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
         }
         if (u.rfind("./", 0) == 0) u.erase(0, 2);
         if (u.rfind("assets/", 0) == 0) {
+            if (!isSafeAssetPath(u)) {
+                addIssue(CheckSeverity::Error, line, elem,
+                         "asset path \"" + u + "\" leaves the assets folder",
+                         "Use a file of dashboards/assets/, without \"..\" in its path");
+                return;
+            }
             std::string fname = u.substr(7);
             bool found = false;
             if (ctx.checkAssets) {
@@ -1617,7 +1678,6 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
     const auto tags = tokenizeHtml(html);
     bool hasMetaVersion = false;
     std::vector<std::string> stack;
-    std::vector<std::string> missingIntegralCols;
 
     for (const auto& t : tags) {
         if (t.isClosing) {
@@ -1660,6 +1720,12 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
             if (ak == "src" || ak == "href" || ak == "xlink:href") {
                 checkUrl(t.line, "<" + t.name + " " + ak + ">", av);
             }
+            if (ak == "style") {
+                std::vector<std::string> cssAssets, cssExt;
+                extractCssAssetUrls(av, cssAssets, cssExt);
+                for (const auto& u : cssExt) checkUrl(t.line, "<" + t.name + " style>", u);
+                for (const auto& a : cssAssets) checkUrl(t.line, "<" + t.name + " style>", a);
+            }
         }
 
         // Element-specific checks
@@ -1685,6 +1751,18 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                     const ModelInput* inp = findModelInputByName(inputs, nm);
                     if (!inp) {
                         addIssue(CheckSeverity::Error, t.line, elem, explainNotModelInput(*ctx.ir, nm));
+                    } else if (!inp->isString &&
+                               (t.attr("widget") == "select" || t.attr("widget") == "radio")) {
+                        // The runtime sends the chosen option as a number
+                        const auto options = splitTopLevelCommas(t.attr("options"));
+                        const bool numbers = std::all_of(options.begin(), options.end(), [](const std::string& o) {
+                            return o.empty() || parseNumber(o).has_value();
+                        });
+                        if (!numbers || trimAscii(t.attr("options")).empty()) {
+                            addIssue(CheckSeverity::Error, t.line, elem,
+                                     "a " + t.attr("widget") + " of the numeric input \"" + inp->name +
+                                         "\" needs a list of numbers in options=\"...\"");
+                        }
                     } else if (inp->isString && !t.hasAttr("options") && !inp->options.empty()) {
                         addIssue(CheckSeverity::Info, t.line, elem,
                                  "string input \"" + inp->name + "\" has no options attribute",
@@ -1718,13 +1796,18 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                     addIssue(CheckSeverity::Error, t.line, "<cs-plot ref=\"" + ref + "\">",
                              "unknown diagram or saved plot ref \"" + ref + "\"", sugg);
                 }
-                std::string cur = trimAscii(t.attr("cursor"));
-                if (!cur.empty() && cur.find(',') != std::string::npos) {
-                    size_t comma = cur.find(',');
-                    std::string cx = trimAscii(cur.substr(0, comma));
-                    std::string cy = trimAscii(cur.substr(comma + 1));
-                    checkVarExists(t.line, "<cs-plot ref=\"" + ref + "\" cursor>", cx);
-                    checkVarExists(t.line, "<cs-plot ref=\"" + ref + "\" cursor>", cy);
+                const auto cursor = splitTopLevelCommas(t.attr("cursor"));
+                if (cursor.size() > 1) {
+                    for (const auto& name : cursor) {
+                        if (!name.empty()) checkVarExists(t.line, "<cs-plot ref=\"" + ref + "\" cursor>", name);
+                    }
+                }
+                for (const char* attr : {"width", "height"}) {
+                    if (t.hasAttr(attr) && parseNumber(trimAscii(t.attr(attr))).value_or(0.0) <= 0) {
+                        addIssue(CheckSeverity::Warning, t.line, "<cs-plot ref=\"" + ref + "\" " + attr + ">",
+                                 std::string(attr) + "=\"" + t.attr(attr) +
+                                     "\" is not a positive number of points: the default size is used");
+                    }
                 }
             } else {
                 std::string xCol = trimAscii(t.attr("x"));
@@ -1732,10 +1815,7 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                 std::vector<std::string> cols;
                 if (!xCol.empty()) cols.push_back(xCol);
                 else if (!integralIndepVar.empty()) cols.push_back(integralIndepVar);
-                std::istringstream ys(yAttr);
-                std::string piece;
-                while (std::getline(ys, piece, ',')) {
-                    piece = trimAscii(piece);
+                for (const auto& piece : splitTopLevelCommas(yAttr)) {
                     if (!piece.empty()) cols.push_back(piece);
                 }
                 if (yAttr.empty()) {
@@ -1752,7 +1832,6 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                                 if (!validVars.count(c)) {
                                     checkVarExists(t.line, "<cs-plot>", c);
                                 } else {
-                                    missingIntegralCols.push_back(c);
                                     std::string iv = integralIndepVar.empty() ? "t" : integralIndepVar;
                                     std::string sugg = "Add to model: $IntegralTable " + iv + " " + c;
                                     if (hasIntegralTableDirective) {
@@ -1794,13 +1873,12 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
         if (t.hasAttr("data-cs-scale-y")) checkExpr(t.line, "data-cs-scale-y", t.attr("data-cs-scale-y"));
         if (t.hasAttr("data-cs-flow")) checkExpr(t.line, "data-cs-flow", t.attr("data-cs-flow"));
         if (t.hasAttr("data-cs-translate")) {
-            std::string tr = t.attr("data-cs-translate");
-            size_t comma = tr.find(',');
-            if (comma == std::string::npos) {
-                checkExpr(t.line, "data-cs-translate", tr);
+            const auto parts = splitTopLevelCommas(t.attr("data-cs-translate"));
+            if (parts.size() > 2) {
+                addIssue(CheckSeverity::Error, t.line, "data-cs-translate",
+                         "data-cs-translate expects \"x, y\"");
             } else {
-                checkExpr(t.line, "data-cs-translate", tr.substr(0, comma));
-                checkExpr(t.line, "data-cs-translate", tr.substr(comma + 1));
+                for (const auto& part : parts) checkExpr(t.line, "data-cs-translate", part);
             }
         }
         if (t.hasAttr("data-cs-action")) {
@@ -1834,15 +1912,7 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                 bool rhsIsString = rhs.size() >= 2 &&
                                    ((rhs.front() == '\'' && rhs.back() == '\'') ||
                                     (rhs.front() == '"' && rhs.back() == '"'));
-                bool rhsIsNumber = false;
-                if (!rhsIsString && !rhs.empty()) {
-                    try {
-                        size_t parsed = 0;
-                        double v = std::stod(rhs, &parsed);
-                        rhsIsNumber = (parsed == rhs.size() && std::isfinite(v));
-                    } catch (...) {}
-                }
-                if (!rhsIsString && !rhsIsNumber) {
+                if (!rhsIsString && !parseNumber(rhs)) {
                     addIssue(CheckSeverity::Error, t.line, elem,
                              "value \"" + rhs + "\" is not a constant number or quoted string");
                     continue;
@@ -1890,7 +1960,6 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                  "Add <meta name=\"coolsolve-dashboard\" content=\"1\"> inside <head>");
     }
 
-    (void)missingIntegralCols;
     return report;
 }
 
@@ -1926,7 +1995,7 @@ std::string exportStandaloneDashboard(const std::string& html,
             for (const auto& rp : inspection.plotRefs) {
                 if (dashboardData["plots"].contains(rp.ref) &&
                     dashboardData["plots"][rp.ref].is_object() &&
-                    dashboardData["plots"][rp.ref].value("kind", "") != "diagram") {
+                    stringMember(dashboardData["plots"][rp.ref], "kind") != "diagram") {
                     needPlotly = true;
                     break;
                 }
@@ -1991,7 +2060,9 @@ std::string exportStandaloneDashboard(const std::string& html,
     // 2. Build the inline payload: data JSON + optional Plotly + runtime
     std::string payload;
     payload += "<script type=\"application/json\" id=\"coolsolve-data\">\n";
-    payload += escapeJsonForHtmlScript(dashboardData.dump());
+    // A Latin-1 comment of the model ends up in the descriptions: replace its bytes, do not throw
+    payload += escapeJsonForHtmlScript(
+        dashboardData.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
     payload += "\n</script>\n";
     if (needPlotly) {
         payload += "<script>\n";
@@ -2259,17 +2330,18 @@ std::string buildDashboardPrompt(const DashboardPromptInput& input) {
         if (hasDiagrams) {
             for (const auto& d : input.diagramDefinitions["diagrams"]) {
                 if (!d.is_object()) continue;
-                std::string name = d.value("name", "");
-                std::string fluid = d.value("fluid", "");
-                std::string kind = d.contains("spec") && d["spec"].is_object() ? d["spec"].value("diagram", "") : "";
+                std::string name = stringMember(d, "name");
+                std::string fluid = stringMember(d, "fluid");
+                std::string kind = d.contains("spec") && d["spec"].is_object() ? stringMember(d["spec"], "diagram") : "";
                 os << "- Diagram `ref=\"" << name << "\"`: fluid `" << fluid << "`, chart `" << kind << "`\n";
             }
         }
         if (spArr) {
             for (const auto& p : *spArr) {
                 if (!p.is_object()) continue;
-                os << "- Saved " << p.value("kind", "plot") << " plot `ref=\"" << p.value("id", "")
-                   << "\"`: " << p.value("title", "") << "\n";
+                const std::string kind = stringMember(p, "kind");
+                os << "- Saved " << (kind.empty() ? "plot" : kind) << " plot `ref=\"" << savedPlotRef(p)
+                   << "\"`: " << stringMember(p, "title") << "\n";
             }
         }
         os << "\n";
@@ -2352,6 +2424,7 @@ std::string renderLibraryDashboardSnapshot(const LibraryModel& model,
     dataIn.sourceCode = model.eescode;
     dataIn.maxIntegralRows = 5000;
     dataIn.requestedPlots = insp.plotRefs;
+    dataIn.solvedValuesFirst = true;
     dataIn.coolpropBackend = backend;
     dataIn.theme = insp.meta.theme;
     dataIn.embedBothThemes = (insp.meta.theme == "auto");
