@@ -1,7 +1,7 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useRef } from 'react';
 import { useModelStore } from '../stores/modelStore';
 import { api } from '../api/client';
-import { RotateCcw, Info } from 'lucide-react';
+import { RotateCcw, Info, X } from 'lucide-react';
 import Tooltip from './Tooltip';
 import ConfigSelect from './ConfigSelect';
 
@@ -190,10 +190,20 @@ export default function ConfigEditor() {
     [setConf]
   );
 
+  // The file before the typing in a field: each keystroke starts from it, so that a field that is emptied and typed again
+  // keeps the place of its line, under its comment.
+  const typing = useRef({ key: '', before: '', after: '' });
+  const setValue = (key: string, value: string) => {
+    const { key: typed, before, after } = typing.current;
+    const from = typed === key && after === conf ? before : conf;
+    typing.current = { key, before: from, after: withValue(from, key, value) };
+    save(typing.current.after);
+  };
+
   const renderInput = (field: ConfigField) => {
     const current = confMap.get(field.key) ?? '';
     const options = field.type === 'boolean' ? ['true', 'false'] : field.options;
-    const onChange = (value: string) => save(withValue(conf, field.key, value));
+    const onChange = (value: string) => setValue(field.key, value);
     if (!options) {
       return (
         <input
@@ -258,7 +268,15 @@ export default function ConfigEditor() {
       })}
       {notShown.length > 0 && (
         <div className="config-group-body config-field-default">
-          Also set in the file, and kept: {notShown.map(([key, value]) => `${key} = ${value}`).join(', ')}
+          Other lines of the file, not edited here:
+          {notShown.map(([key, value]) => (
+            <div key={key} className="config-field">
+              <span>{key} = {value}</span>
+              <button className="toolbar-btn" onClick={() => setValue(key, '')} title={`Remove ${key} from the file`}>
+                <X size={12} />
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>

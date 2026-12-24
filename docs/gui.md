@@ -587,13 +587,16 @@ A form for `coolsolve.conf`. The keys are in three tiers:
 
 - **User** (groups *Solver*, *CoolProp*, *Dynamic models*, *LaTeX report*);
 - **Expert**: how a block is solved. One group, collapsed at first;
-- **Developer** (the tuning of each method, checks): not in the form. The ones that the file sets are named below it.
+- **Developer** (the tuning of each method, checks): not in the form.
 
 `examples/coolsolve.conf` describes them all, in the same order.
 
+The other lines of the file (Developer keys, retired or unknown ones) are listed below the form, each with a button that
+removes it. The console of a solve names the retired keys and the values that are refused.
+
 A field is empty, with the default beside it, until the file sets its key; emptying it takes the key out of the file. An
-edit changes the line of its key only: comments, Developer keys and unknown keys stay as they are. *Reset* empties the
-file. Each change is sent at once (`PUT /api/v1/files/conf`), for the next solve.
+edit changes the line of its key only, also when the field is emptied and typed again: comments and other lines stay as
+they are. *Reset* empties the file. Each change is sent at once (`PUT /api/v1/files/conf`), for the next solve.
 
 The keys, their tiers and their defaults come from one table, `src/option_keys.cpp`; a test (`tests/test_config.cpp`)
 compares the form and `examples/coolsolve.conf` with it.

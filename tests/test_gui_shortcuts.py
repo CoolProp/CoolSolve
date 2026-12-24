@@ -339,7 +339,8 @@ async def run_tests(page: Page):
 async def check_config_tab(page: Page):
     """The Config tab (ConfigEditor.tsx): an edit changes the line of its key, and nothing else of coolsolve.conf."""
     print("\n=== Config tab ===")
-    lines = ["# my settings", "tolerance = 1e-7", "trInitialRadius = 3   # a Developer key", "multiStartNumCores = 2", "someday = 1"]
+    lines = ["# my settings", "tolerance = 1e-7", "trInitialRadius = 3   # a Developer key", "multiStartNumCores = 2", "someday = 1",
+             "multiStartEnabled = true"]
     bundle = io.BytesIO()
     with zipfile.ZipFile(bundle, "w") as z:
         z.writestr("conf.eescode", "x = 7")
@@ -365,10 +366,9 @@ async def check_config_tab(page: Page):
 
     async def type_in(label: str, value: str) -> list[str]:
         await page.eval("{ const i = %s.querySelector('input'); i.focus(); i.select(); }" % (field % label))
-        if value:
-            await page.send("Input.insertText", text=value)
-        else:
-            await page.press("Backspace", "Backspace", 8)
+        await page.press("Backspace", "Backspace", 8)
+        for char in value:   # one key at a time, as a user: the file is written at each of them
+            await page.send("Input.insertText", text=char)
         return await saved_after("0")
 
     lines[1] = "tolerance = 1e-8"
@@ -388,6 +388,12 @@ async def check_config_tab(page: Page):
     del lines[1]
     saved = await type_in("Tolerance", "")
     check("an empty field takes its key out of the file", saved == lines + ["enableTearing = true"], str(saved))
+    await page.press_f2()
+    check("the console of a solve names the retired key of the file",
+          await page.wait_for("document.querySelector('.console').innerText.includes('multiStartEnabled is deprecated and ignored')"))
+    del lines[-1]
+    saved = await saved_after("document.querySelector('[title^=\"Remove multiStartEnabled\"]').click()")
+    check("a line that is not edited here can be removed", saved == lines + ["enableTearing = true"], str(saved))
 
 
 async def run_browser(browser: str):
