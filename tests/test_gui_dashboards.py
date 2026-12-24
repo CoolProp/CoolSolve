@@ -158,7 +158,7 @@ const realFetch = window.__realFetch || (window.__realFetch = window.fetch);
 window.fetch = async (url, init) => {
   const path = String(url).replace('/api/v1', '');
   if (path === '/solve') window.__solves++;
-  if (window.__refuse[path]) return new Response('{"error":"refused by the test"}', {status: 502});
+  if (window.__refuse[path]) return new Response(JSON.stringify({error: 'refused by the test: ' + path}), {status: 502});
   const res = await realFetch(url, init);
   if (window.__delay[path]) await new Promise((r) => setTimeout(r, window.__delay[path]));
   return res;
@@ -345,10 +345,14 @@ async def test_editor_side(base: str):
             await page.eval("window.__refuse = {'/solve': true}; true")
             await page.eval(click("solve"), ctx)
             await page.wait_for(
-                "document.querySelector('cs-status').textContent.includes('refused by the test')",
+                "document.querySelector('cs-status').textContent.includes('refused by the test: /solve')",
                 timeout=5.0, session_id=ctx,
             )
-            check("A failed solve request is reported in the dashboard", await page.eval(PILL, ctx) == "failed")
+            check(
+                "A failed solve request is reported in the dashboard",
+                await page.eval(PILL, ctx) == "failed",
+                str(await page.eval("document.querySelector('cs-status').textContent", ctx)),
+            )
             await page.eval("window.__refuse = {}; true")
 
             # Maximising keeps the editor and the Diagrams tab mounted
@@ -603,6 +607,8 @@ async def run_browser_tests(base: str):
                     f"pill={state_pill}",
                 )
 
+                # A change made before the editor has loaded has no undo entry
+                await main.wait_for("window.monaco?.editor?.getEditors().length > 0")
                 # 4b. Phase 3: Preset button (data-cs-set="T_ev = -5; T_cond = 55" + solve)
                 # sets TWO inputs as ONE undoable Monaco edit and solves once!
                 cop_before = float(await main.eval("document.querySelector('cs-value[name=\"COP\"] .cs-num').textContent", dash_ctx2))
@@ -691,6 +697,8 @@ async def run_browser_tests(base: str):
                     await sp.wait_for("!!document.querySelector('.dashboard-tab-btn')")
                     await sp.eval("document.querySelector('.dashboard-tab-btn').click()")
                     s_ctx = await sp.find_dashboard_session()
+                    # A change made before the editor has loaded has no undo entry
+                    await sp.wait_for("window.monaco?.editor?.getEditors().length > 0")
                     # Click R1234yf radio -> editor updates AND autosolve runs -> k becomes 2!
                     await sp.eval("document.querySelector('input[type=\"radio\"][value=\"R1234yf\"]').click()", s_ctx)
                     await sp.wait_for(
