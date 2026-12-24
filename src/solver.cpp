@@ -1357,11 +1357,8 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
     const size_t n = varNames.size();
     const auto& pipeline = options.solverPipeline;
 
-    // Each thread gets its own copy of x and its own Problem lambda.
-    // The Problem lambda captures blockEval by reference, but BlockEvaluator::evaluate
-    // is const-safe (it doesn't mutate shared state), so concurrent calls are safe
-    // as long as each thread uses its own x vector.
-
+    // A worker gives each strategy its own copy of x and its own Problem.  BlockEvaluator::evaluate is const-safe (it does
+    // not mutate shared state), so the workers may call it at the same time.
     struct ThreadResult {
         SolverStatus status = SolverStatus::InvalidInput;
         Eigen::VectorXd solution;
@@ -1369,64 +1366,51 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
         std::string error;
         SolverStrategy strategy;
     };
+    std::vector<ThreadResult> results(pipeline.size());
+    std::atomic<size_t> next{0};
+    // Raised by the first strategy that wins (or meets a fatal error): the others stop at their next iteration. The
+    // user's cancellation and the deadline reach every strategy through its copy of the options.
+    std::atomic<bool> parallelStop{false};
 
-    std::vector<std::future<ThreadResult>> futures;
-    futures.reserve(pipeline.size());
+    const auto work = [&] {   // the next strategy of the list, as soon as this worker is free
+        while (!parallelStop.load()) {
+            const size_t k = next++;
+            if (k >= pipeline.size()) return;
+            ThreadResult& result = results[k];
+            result.strategy = pipeline[k];
+            result.solution = x;
 
-    // Raised by the first thread that wins (or meets a fatal error): the others stop at their next iteration. The
-    // user's cancellation and the deadline reach every thread through its copy of the options.
-    auto parallelStop = std::make_shared<std::atomic<bool>>(false);
+            SolverOptions threadOptions = options;
+            threadOptions.stopFlag = &parallelStop;
+            NonLinearSolver::Problem localProblem;
+            localProblem.size = static_cast<int>(varNames.size());
+            setBlockEvaluate(localProblem, blockEval, externalVars, externalStringVars);
 
-    const size_t width = static_cast<size_t>(options.threadCount());
-    for (const auto& strategy : pipeline) {
-        // At most `width` at a time: each waits for the end of the one that many places before it
-        if (futures.size() >= width) futures[futures.size() - width].wait();
-        if (parallelStop->load()) break;
-        // Each thread gets its own copy of x
-        Eigen::VectorXd x_copy = x;
+            result.status = runSolverStrategy(result.strategy, blockIndex, localProblem, blockEval, varNames, externalVars,
+                                              externalStringVars, result.solution, threadOptions, &result.trace, &result.error);
+            if (result.status == SolverStatus::Success)
+                result.status = confirmConvergence(localProblem, result.solution, threadOptions, &result.error);
 
-        // Each thread needs its own Problem with its own capture of x_copy
-        // We create a new problem lambda per thread
-        futures.push_back(std::async(std::launch::async,
-            [this, strategy, blockIndex, &blockEval, &varNames,
-             &externalVars, &externalStringVars, &options,
-             x_copy, parallelStop]() mutable -> ThreadResult {
-                ThreadResult result;
-                result.strategy = strategy;
-                result.solution = x_copy;
-
-                SolverOptions threadOptions = options;
-                threadOptions.stopFlag = parallelStop.get();
-
-                // Create a thread-local problem lambda
-                NonLinearSolver::Problem localProblem;
-                localProblem.size = static_cast<int>(varNames.size());
-                setBlockEvaluate(localProblem, blockEval, externalVars, externalStringVars);
-
-                result.status = runSolverStrategy(strategy, blockIndex, localProblem,
-                                                  blockEval, varNames,
-                                                  externalVars, externalStringVars,
-                                                  result.solution, threadOptions,
-                                                  &result.trace, &result.error);
-                if (result.status == SolverStatus::Success)
-                    result.status = confirmConvergence(localProblem, result.solution, threadOptions, &result.error);
-
-                // A winner, or a fatal evaluation error (CALL ERROR): the other threads stop
-                if (result.status == SolverStatus::Success ||
-                    (result.status == SolverStatus::EvaluationError && isFatalEvaluationError(result.error))) {
-                    parallelStop->store(true, std::memory_order_release);
-                }
-                return result;
-            }));
+            // A winner, or a fatal evaluation error (CALL ERROR): the other strategies stop
+            if (result.status == SolverStatus::Success ||
+                (result.status == SolverStatus::EvaluationError && isFatalEvaluationError(result.error)))
+                parallelStop = true;
+        }
+    };
+    {
+        std::vector<std::future<void>> workers;   // futures: an exception of a worker is thrown again here
+        for (size_t t = 0; t < std::min(pipeline.size(), static_cast<size_t>(options.threadCount())); ++t)
+            workers.push_back(std::async(std::launch::async, work));
+        for (auto& worker : workers) worker.get();
     }
+    results.resize(std::min<size_t>(next, results.size()));   // those that have run
 
     // Collect results – pick the first successful one
     SolverStatus bestStatus = SolverStatus::InvalidInput;
     std::string allErrors;
     std::string fatalError;   // the first fatal evaluation error (CALL ERROR) of a thread
 
-    for (auto& fut : futures) {
-        ThreadResult result = fut.get();
+    for (const ThreadResult& result : results) {
         if (fatalError.empty() && result.status == SolverStatus::EvaluationError &&
             isFatalEvaluationError(result.error)) {
             fatalError = result.error;

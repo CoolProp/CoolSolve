@@ -338,9 +338,9 @@ TEST_CASE("Every key of coolsolve.conf changes the solve", "[config][option-effe
 
 TEST_CASE("The parallel pipeline runs at most `threads` methods at a time", "[config][option-effects][parallel]") {
     // Partitioned with tiny steps takes a thousand times the iterations of Newton, but it is the first: alone on its thread
-    // it gives the solution; with a second thread Newton wins.
-    const std::string conf = "pipelineMode = parallel\nsolverPipeline = Partitioned, Newton\npartitionedRelaxation = 0.002\n"
-                             "partitionedMaxIterations = 100000\n";
+    // it gives the solution; with a second thread Newton wins, after BisectionND, which refuses the block at once.
+    const std::string conf = "pipelineMode = parallel\nsolverPipeline = Partitioned, BisectionND, Newton\nbisectionNDMaxBlockSize = 2\n"
+                             "partitionedRelaxation = 0.002\npartitionedMaxIterations = 100000\n";
     const auto winner = [&](const std::string& threads) {
         const auto run = runText(kLoop, [&](SolverOptions& options) { load(conf + "threads = " + threads + "\n", options); }, "", true);
         REQUIRE(run.success);

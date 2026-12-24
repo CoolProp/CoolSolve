@@ -1268,9 +1268,9 @@ private:
                                       const Eigen::VectorXd* warmStartGuess = nullptr);
 
     /**
-     * @brief Parallel execution: launch all pipeline solvers concurrently.
+     * @brief Parallel execution: the pipeline solvers, `threads` of them at the same time.
      *
-     * Each solver runs in its own thread with a copy of the initial guess.
+     * Each solver works on a copy of the initial guess.
      * The first solver to converge sets the solution; the others are
      * (logically) abandoned.
      */
