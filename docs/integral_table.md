@@ -211,9 +211,12 @@ minimum step itself is tried, and the march ends when it is rejected, with the c
 algebraic system has no solution, or where a value is not finite. The step is rejected
 and shortened (to a fifth by RK45, to a half by BDF), and the next solve starts again
 from the solution at the start of the step, not from the failed iterate, which may lead
-to another root. An error of the model itself (`CALL ERROR`, an unknown function or
-fluid) ends the march at once, as it ends an algebraic solve. With a fixed step, every
-failed solve is an error.
+to another root. A `CALL ERROR` is such a point too: a guard such as `IF (c < 0) THEN CALL
+ERROR(...)` may be met by a trial point of a trajectory where `c` is never negative. One that
+the trajectory does meet ends the march there, once the step is at its minimum, with its
+message. An unknown function or fluid ends the march at once. With a fixed step, at the
+initial point and at a row, every failed solve is an error (`EulerImplicit` first tries its
+iteration with a new Jacobian).
 
 ### 2.4 Auxiliary states (an `INTEGRAL` inside a larger expression)
 

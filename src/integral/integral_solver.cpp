@@ -366,7 +366,9 @@ void IntegralSolver::solveBlocks(ReducedSystem& sys, const std::vector<size_t>& 
     if (status == SolverStatus::Cancelled) throw InterruptedMarch(status, "Integration cancelled by user");
     error = failure + (t ? atPoint(*t) : "") + ": " + inModelTerms(error);
     if (status == SolverStatus::TimedOut) throw InterruptedMarch(status, error);
-    if (isFatalEvaluationError(error)) throw std::runtime_error(error);
+    // An unknown function or fluid is an error everywhere. A CALL ERROR may hold at this point only: a guard on a
+    // trial value that the trajectory never takes. One that it does take stops the march at any step.
+    if (isFatalEvaluationError(error) && error.find("CALL ERROR: ") == std::string::npos) throw std::runtime_error(error);
     throw RhsEvaluationError(error);
 }
 
@@ -832,7 +834,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                         what << sr.rejectReason;
                     // An implicit iteration that fails however short the step: a right-hand side that jumps with a
                     // state has no implicit solution on the switch (e.g. the intake of examples/engine_weibe_cycle)
-                    if (!sr.rejectReason.empty() && intOpt.method == IntegratorOptions::BDF)
+                    if (sr.rejectReason.rfind("the Newton", 0) == 0 && intOpt.method == IntegratorOptions::BDF)
                         what << ". With an implicit method this happens where the right-hand side jumps with a state "
                                 "(an IF on a state variable): the implicit step may have no solution, however short. "
                                 "RK4 steps across such a switch (RK45 too, with a large integralMaxSteps)";
