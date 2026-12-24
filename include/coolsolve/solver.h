@@ -378,9 +378,6 @@ struct SolverOptions {
     // One absolute deadline for the whole solve: startClock() derives it from timeoutSeconds, and every copy of the
     // options (a strategy, a corrector, a worker thread) carries it.
     std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
-    // Newton weighs every equation by its own terms, however large those of the rest of the block are, and skips the
-    // relative test: the polish of a point where an equation of tiny terms is not met (Solver::confirmConvergence).
-    bool ownRowWeights = false;
     // Raised by another attempt at the same block whose success makes this one useless (parallel attempts).
     const std::atomic<bool>* stopFlag = nullptr;
 
@@ -1325,10 +1322,11 @@ private:
     static Eigen::VectorXd residualsAtEnd(NonLinearSolver::Problem& problem, const Eigen::VectorXd& x);
 
     /**
-     * @brief The last word on a point \p x that a strategy reports as converged: every equation must be met relative to
-     *        its own terms too (`relativeEquationError`, solver_common.h), however large the rest of the block is.
+     * @brief The last word on a point \p x that a strategy reports as converged: an equation of tiny coefficients must be
+     *        met relative to its own terms too (`relativeEquationError`, solver_common.h), however large the rest of the
+     *        block is.
      *
-     * An equation of tiny terms that is not is iterated further, weighed by its own terms (`x` is then the better point).
+     * When one is not, Newton goes on with every equation divided by its own weight (`x` is then the better point).
      * @return Success, LineSearchFailed when an equation has no solution there, or an interruption
      */
     static SolverStatus confirmConvergence(NonLinearSolver::Problem& problem, Eigen::VectorXd& x,

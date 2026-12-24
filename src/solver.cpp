@@ -1333,37 +1333,48 @@ Eigen::VectorXd Solver::residualsAtEnd(NonLinearSolver::Problem& problem, const 
 SolverStatus Solver::confirmConvergence(NonLinearSolver::Problem& problem, Eigen::VectorXd& x,
                                         const SolverOptions& options, std::string* outErrorMessage) {
     const Eigen::VectorXd F = residualsAtEnd(problem, x);
-    const double error0 = F.size() ? relativeEquationError(F, problem.residualScale) : 0.0;
-    if (error0 <= kMetEquation) return SolverStatus::Success;
+    const Eigen::VectorXd scale = problem.residualScale;
+    if (F.size() == 0 || relativeEquationError(F, scale, scale) <= kMetEquation) return SolverStatus::Success;
 
-    // An equation of tiny terms passed the convergence test of its block although it is not met: go on with every
-    // equation weighed by its own terms, down to its tolerance or its rounding noise.
-    SolverOptions polish = options;
-    polish.ownRowWeights = true;
-    const Eigen::VectorXd scaleBefore = problem.residualScale;
+    const Eigen::Index n = x.size();
+    Eigen::VectorXd Fx(n);
+    Eigen::MatrixXd J(n, n);
+    SolverStatus status = SolverStatus::EvaluationError;
     Eigen::VectorXd xPolished = x;
-    std::string error;
-    SolverStatus status;
+    double left = 0.0;
     try {
-        status = NewtonSolver().solve(problem, xPolished, polish, nullptr, &error);
+        problem.evaluate(x, Fx, J, true);
+        const Eigen::VectorXd weight = equationWeights(scale, J);
+        left = relativeEquationError(F, scale, weight);
+        if (left <= kMetEquation) return SolverStatus::Success;
+
+        // An equation of tiny terms passed the test of its block although it is not met: go on with every equation
+        // divided by its weight, all of order 1 then, down to the tolerance or the rounding noise.
+        NonLinearSolver::Problem scaled;
+        scaled.size = problem.size;
+        scaled.evaluate = [&](const Eigen::VectorXd& v, Eigen::VectorXd& Fv, Eigen::MatrixXd& Jv, bool computeJacobian) {
+            problem.evaluate(v, Fv, Jv, computeJacobian);
+            Fv = Fv.cwiseQuotient(weight);
+            if (!computeJacobian) return;
+            Jv = weight.cwiseInverse().asDiagonal() * Jv;
+            scaled.residualScale = problem.residualScale.cwiseQuotient(weight);
+        };
+        SolverOptions polish = options;
+        polish.maxIterations = std::min(options.maxIterations, 50);
+        status = NewtonSolver().solve(scaled, xPolished, polish, nullptr, nullptr);
+        if (status == SolverStatus::Success) {
+            x = xPolished;
+            return status;
+        }
+        // It stalled above the noise. The point stands if every equation is met to the accuracy of the final
+        // verification (checkSolution); otherwise one of them has no solution here.
+        if (scaled.endF.size()) left = std::min(left, scaled.endF.lpNorm<Eigen::Infinity>());
     } catch (const std::exception&) {
         rethrowIfFatalEvaluationError();
-        status = SolverStatus::EvaluationError;
     }
-    if (status == SolverStatus::Success) {
-        x = xPolished;
-        return status;
-    }
+    problem.residualScale = scale;
     if (isInterruption(status)) return status;
-    // The polish stalled above the noise. The point stands if every equation is met to the accuracy of the final
-    // verification (checkSolution), relative to its own terms; otherwise one of them has no solution here.
-    const Eigen::VectorXd polishedF = residualsAtEnd(problem, xPolished);
-    const double left = polishedF.size() ? std::min(error0, relativeEquationError(polishedF, problem.residualScale)) : error0;
-    if (left < kUnmetEquation) {
-        problem.residualScale = scaleBefore;
-        problem.setEnd(x, F);
-        return SolverStatus::Success;
-    }
+    if (left < kUnmetEquation) return SolverStatus::Success;
     if (outErrorMessage) {
         std::ostringstream ss;
         ss << "the block converges to the tolerance except for an equation of tiny terms, off by " << std::setprecision(2)

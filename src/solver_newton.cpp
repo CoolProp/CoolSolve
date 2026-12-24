@@ -102,16 +102,12 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         }
         return status;
     };
-    auto residualNormOf = [&](const Eigen::VectorXd& f, const Eigen::VectorXd& s) {
-        // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
-        return options.ownRowWeights ? ownWeightedResidualNorm(f, s) : weightedResidualNorm(f, s);
-    };
     auto atNoiseFloor = [&]() {
         auto residuals = [&](const Eigen::VectorXd& yt, Eigen::VectorXd& Ft) {
             Eigen::MatrixXd none;
             problem.evaluate(yt.cwiseProduct(scale), Ft, none, false);
         };
-        const bool atFloor = isAtNoiseFloor(residuals, y, F, J, S, options.tolerance, options.ownRowWeights);
+        const bool atFloor = isAtNoiseFloor(residuals, y, F, J, S, options.tolerance);
         if (atFloor && options.verbose) std::cout << "Newton: accepted at the rounding noise of the equations" << std::endl;
         return atFloor;
     };
@@ -168,7 +164,8 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         }
 
         double residualNorm = F.lpNorm<Eigen::Infinity>();
-        const double rhoNorm = residualNormOf(F, S);
+        // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
+        const double rhoNorm = weightedResidualNorm(F, S);
         const double distance = convergenceDistance(F, S, options.tolerance);
         if (iter == 0) { initialResidualNorm = residualNorm; initialDistance = distance; }
 
@@ -202,7 +199,7 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         // Convergence: absolute
         if (rhoNorm < options.tolerance) return finish(SolverStatus::Success);
         // Convergence: relative
-        if (!options.ownRowWeights && initialDistance > 0 && distance / initialDistance < options.relativeTolerance)
+        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance)
             return finish(SolverStatus::Success);
         // An iteration that no longer lowers a small residual may have reached the rounding noise of the equations
         if (stall.worthChecking(rhoNorm) && atNoiseFloor()) return finish(SolverStatus::Success);
@@ -327,7 +324,7 @@ SolverStatus NewtonSolver::solve(Problem& problem,
     }
 
     // The iteration limit: the last accepted step has its residuals, and may be the solution
-    if (haveF && residualNormOf(F, S) < options.tolerance) return finish(SolverStatus::Success);
+    if (haveF && weightedResidualNorm(F, S) < options.tolerance) return finish(SolverStatus::Success);
     if (detailedError) {
         std::ostringstream ss;
         ss << "Max iterations (" << options.maxIterations << ") reached. Last ||F|| = " << F.lpNorm<Eigen::Infinity>();

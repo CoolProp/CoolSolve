@@ -24616,12 +24616,19 @@ TEST_CASE("GitHub #8: an equation of tiny terms is weighed by its own terms", "[
     F << 7.5e-6, 7.5e-11;
     S << 2.5e-5, 2.0;
     CHECK_THAT(weightedResidualNorm(F, S), WithinRel(7.5e-6, 1e-12));
-    CHECK_THAT(relativeEquationError(F, S), WithinRel(0.3, 1e-12));
+    CHECK_THAT(relativeEquationError(F, S, S), WithinRel(0.3, 1e-12));
     // within the rounding level of its terms an equation is met; without a scale nothing is known
     F << 1e-9, 0.0;
     S << 1e6, 1.0;
-    CHECK(relativeEquationError(F, S) == 0.0);
-    CHECK(relativeEquationError(F, Eigen::VectorXd()) == 0.0);
+    CHECK(relativeEquationError(F, S, S) == 0.0);
+    CHECK(relativeEquationError(F, Eigen::VectorXd(), S) == 0.0);
+    // DT = 0 at DT = 2E-8: tiny terms, but no tiny coefficient; 1e-12*(...) = 0 has both
+    Eigen::MatrixXd J(2, 2);
+    J << 1.0, 0.0, 2e-12, 1e-12;
+    S << 2e-8, 1e-12;
+    const Eigen::VectorXd weight = equationWeights(S, J);
+    CHECK(weight[0] == 1.0);
+    CHECK(weight[1] == 2e-12);
 
     // the reproducer: no real root, so every pipeline fails (TrustRegion reported SUCCESS and the check passed)
     const std::string noRoot = "1e-5*(y + x^2 + 1) = 0\ny = x\n";
