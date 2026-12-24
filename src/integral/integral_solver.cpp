@@ -783,6 +783,12 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             }
             double hTry = h;
             if (t + hTry >= tf - tolT) hTry = tf - t;  // land exactly on tf
+            if (t + hTry == t) {
+                std::ostringstream what;
+                what << "The step " << hTry << " is below the resolution of " << problem_.integrationVar << " at "
+                     << problem_.integrationVar << "=" << t << ": the integration cannot advance";
+                throw std::runtime_error(what.str());
+            }
             const double tPrev = t;
             const Eigen::VectorXd yPrev = y;
 
@@ -794,9 +800,9 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                 const double hMin = minStepAt(t);
                 double hn = sr.nextStep > 0.0 ? sr.nextStep : hTry * 0.5;
                 h = std::min(hMax, std::max(hMin, hn));
-                if (h <= hMin) {
+                if (hTry <= hMin) {   // the minimum step itself was tried
                     std::ostringstream what;
-                    what << "Step size dropped below minimum (" << h << ") at t=" << t;
+                    what << "Step size dropped below minimum (" << hMin << ") at " << problem_.integrationVar << "=" << t;
                     // An implicit iteration that fails however short the step: a right-hand side that jumps with a
                     // state has no implicit solution on the switch (e.g. the intake of examples/engine_weibe_cycle)
                     if (!sr.rejectReason.empty())
@@ -804,6 +810,9 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                              << "method this happens where the right-hand side jumps with a state (an IF on a state "
                                 "variable): the implicit step may have no solution, however short. RK4 steps across "
                                 "such a switch (RK45 too, with a large integralMaxSteps)";
+                    else
+                        what << ": the last step was rejected because its local error is " << sr.errorEstimate
+                             << " times the tolerance (integralRelTol, integralAbsTol)";
                     result.errorMessage = what.str();
                     result.totalSteps = taken;
                     result.rejectedSteps = rejected;

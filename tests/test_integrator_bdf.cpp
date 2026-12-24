@@ -362,3 +362,50 @@ TEST_CASE("Integral march with BDF and RK45: a state that starts at 0 on a jump 
         CHECK(r.totalSteps + r.rejectedSteps < 300);
     }
 }
+
+TEST_CASE("Integral march with RK45 and BDF: the minimum step is tried before giving up", "[integral][bdf]") {
+    const auto march = [](const std::string& model, IntegratorOptions::Method method, double minStep, double absTol) {
+        auto m = buildModel(model);
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        IntegratorOptions opt;
+        opt.method = method;
+        opt.minStep = minStep;
+        opt.absTol = absTol;
+        return solver.solve(opt);
+    };
+    // The first trial step, 0.2, is rejected; the steps at the minimum are accepted
+    const std::string decays = "y = 1 + integral(dydt, t, 0, 1, 0.2)\ndydt = -2.5*y\n";
+    const IntegralSolveResult rk = march(decays, IntegratorOptions::RK45, 0.1, 1e-9);
+    INFO(rk.errorMessage);
+    REQUIRE(rk.success);
+    CHECK(rk.totalSteps == 10);
+    CHECK(rk.rejectedSteps >= 1);
+    CHECK_THAT(rk.algebraicResult.variables.at("y"), WithinAbs(0.08208508, 1e-8));
+
+    // BDF shortens its step below 0.01 where the input switches on: 0.01 passes
+    const std::string switched = "y = 1 + integral(dydt, t, 0, 1)\ndydt = IF(t, 0.5, 0, 100, 100)\n";
+    const IntegralSolveResult bdf = march(switched, IntegratorOptions::BDF, 0.01, 0.3);
+    INFO(bdf.errorMessage);
+    REQUIRE(bdf.success);
+    CHECK_THAT(bdf.algebraicResult.variables.at("y"), WithinAbs(51.0, 0.5));
+
+    // A step rejected at the minimum itself ends the march, with the reason
+    for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+        INFO(methodToString(method));
+        const IntegralSolveResult r = march(decays, method, 0.15, 1e-9);
+        CHECK_FALSE(r.success);
+        CHECK(r.rejectedSteps <= 2);
+        CHECK_THAT(r.errorMessage, ContainsSubstring("Step size dropped below minimum (0.15) at t="));
+        CHECK_THAT(r.errorMessage, ContainsSubstring("times the tolerance"));
+    }
+}
+
+TEST_CASE("Integral march: a step below the resolution of the integration variable is an error", "[integral]") {
+    // The doubles around 1E12 are 1.2E-4 apart: t + 1E-5 is t
+    auto m = buildModel("y = 1 + integral(dydt, t, 1E12, 1E12 + 1, 1E-5)\ndydt = -y\n");
+    IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+    const IntegralSolveResult r = solver.solve(IntegratorOptions{});
+    CHECK_FALSE(r.success);
+    CHECK(r.totalSteps == 0);
+    CHECK_THAT(r.errorMessage, ContainsSubstring("below the resolution of t"));
+}
