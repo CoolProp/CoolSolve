@@ -2240,9 +2240,32 @@ int startServer(const ServerOptions& options) {
                 }
             }
             
-            // For each grid point, we modify the eescode by replacing the
-            // imposed equation "var = old_value" with "var = new_value".
-            // This is done via regex replacement in the source text.
+            // For each grid point, the constants of the swept variables are rewritten on the lines where
+            // the parser found them (rewriteModelInputs, shared with POST /api/v1/inputs): parse once,
+            // and refuse the study before its first point when one of them cannot be rewritten.
+            auto parametricIncludes = includeResolverFor(session);
+            EESParser inputParser;
+            inputParser.setIncludeResolver(parametricIncludes);
+            const auto parsedInputs = inputParser.parse(eescode);
+            if (!parsedInputs.success) {
+                res.status = 400;
+                const std::string msg = parsedInputs.errors.empty() ? "Parse error" : parsedInputs.errors[0].message;
+                res.set_content(json{{"error", "Cannot sweep: " + msg}}.dump(), "application/json");
+                return;
+            }
+            const auto inputsIr = std::make_shared<const IR>(IR::fromAST(parsedInputs.program));
+            auto rewritePoint = [](const std::string& source, const IR& ir,
+                                   const std::vector<std::pair<std::string, double>>& overrides) {
+                std::vector<InputUpdate> updates;
+                for (const auto& [name, value] : overrides) updates.push_back({name, false, value, ""});
+                return rewriteModelInputs(source, ir, updates);
+            };
+            if (const auto rw = rewritePoint(eescode, *inputsIr, grid.front().overrides); !rw.ok()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Cannot sweep: " + rw.errors.front()}, {"errors", rw.errors}}.dump(),
+                                "application/json");
+                return;
+            }
             
             // ---- Spiral reordering when updateGuesses is enabled ----
             // Strategy: start from the grid point closest to the original
@@ -2357,12 +2380,12 @@ int startServer(const ServerOptions& options) {
             
             // Snapshot the lookup table CSVs and the included files for safe use in the background thread
             auto parametricLookupCSVs = session.lookupTableCSVs;
-            auto parametricIncludes = includeResolverFor(session);
 
             // Launch parametric study in background thread
             std::thread([sessionPtr, eescode, initials, confContent, 
                          grid, sweeps, tmpDir, tmpEes, tmpConf,
-                         timeoutPerPoint, updateGuesses, parametricLookupCSVs, parametricIncludes]() {
+                         timeoutPerPoint, updateGuesses, parametricLookupCSVs, parametricIncludes,
+                         inputsIr, rewritePoint]() {
                 auto& session = *sessionPtr;
                 
                 session.addProgressEvent("{\"type\":\"start\",\"message\":\"Parametric study started\"}");
@@ -2407,22 +2430,6 @@ int startServer(const ServerOptions& options) {
                 };
                 
                 auto baseInitials = parseInitialsStr(initials);
-                
-                // Shared input substitution from src/model_inputs.cpp: the constants of a point are
-                // rewritten on the lines where the parser found them
-                auto replaceImposedValues = [&](const std::vector<std::pair<std::string, double>>& overrides) {
-                    try {
-                        EESParser parser;
-                        parser.setIncludeResolver(parametricIncludes);
-                        const auto parsed = parser.parse(eescode);
-                        if (!parsed.success) return std::string(eescode);
-                        std::vector<InputUpdate> updates;
-                        for (const auto& [name, value] : overrides) updates.push_back({name, false, value, ""});
-                        return rewriteModelInputs(eescode, IR::fromAST(parsed.program), updates).eescode;
-                    } catch (const std::exception&) {
-                        return std::string(eescode);
-                    }
-                };
                 
                 // ============================================================
                 // Performance optimisation: factor out invariant pipeline
@@ -2500,7 +2507,7 @@ int startServer(const ServerOptions& options) {
                     }
                     
                     // Modify the eescode: replace each imposed value
-                    const std::string modifiedEescode = replaceImposedValues(gp.overrides);
+                    const std::string modifiedEescode = rewritePoint(eescode, *inputsIr, gp.overrides).eescode;
                     
                     // Write modified eescode
                     writeStringToFile(tmpEes.string(), modifiedEescode);

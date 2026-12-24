@@ -328,11 +328,12 @@ def test_parametric_orc_simple():
         print("  ⚠ Skipping: orc_simple.eescode not found")
         return
 
-    # Sweep pinch_cd from 5 to 15 (3 points)
+    # Sweep the mass flow rate (3 points). pinch_cd and pinch_ev are not inputs: they are
+    # also defined by the min() of the pinch of their exchanger.
     sweep = {
         "eescode": eescode,
         "initials": initials,
-        "sweepVariables": [{"name": "pinch_cd", "values": [5, 10, 15]}],
+        "sweepVariables": [{"name": "M_dot", "values": [0.9, 1, 1.1]}],
     }
     try:
         start_result = api("POST", "/parametric", sweep)
@@ -351,19 +352,49 @@ def test_parametric_orc_simple():
     check("all orc points converged", result.get("successCount", 0) == 3,
           f"got {result.get('successCount', 0)}/{result.get('totalPoints', 0)}")
 
-    # Verify pinch_cd values are reflected in results
+    # Verify M_dot values are reflected in results
     for pt in result.get("results", []):
-        pinch = pt["overrides"].get("pinch_cd", 0)
+        m_dot = pt["overrides"].get("M_dot", 0)
         if pt.get("success"):
-            check(f"orc pinch_cd={pinch} converged", True)
+            check(f"orc M_dot={m_dot} converged", True)
             # Check eta_cycle exists and is reasonable (0 < eta < 1)
             eta = pt.get("variables", {}).get("eta_cycle")
             if eta is not None:
                 check(f"eta_cycle={eta:.4f} reasonable", 0 < eta < 1,
                       f"got {eta}")
         else:
-            check(f"orc pinch_cd={pinch} converged", False,
+            check(f"orc M_dot={m_dot} converged", False,
                   pt.get("errorMessage", "")[:80])
+
+
+def test_parametric_rewrites_defining_line():
+    """The swept constant is rewritten where the parser found it, not at the first text that looks like it."""
+    print("\n── Parametric: the defining line is rewritten ──")
+
+    models = {
+        "comment block": "{ old value\nT = 5\n}\nT = 10\ny = 2*T",
+        "inactive $IF": "MODE$='b'\n$IF MODE$='a'\nT = 5\n$ELSE\nT = 10\n$ENDIF\ny = 2*T",
+        "FUNCTION local": "FUNCTION f(a)\n  T = 2\n  f = a*T\nEND\nT = 3\ny = 2*T + 0*f(1)",
+    }
+    for what, code in models.items():
+        api("POST", "/parametric", {"eescode": code, "sweepVariables": [{"name": "T", "values": [1, 2, 3]}]})
+        result = wait_parametric(3)
+        ys = sorted(pt.get("variables", {}).get("y") for pt in (result or {}).get("results", []))
+        check(f"{what}: y follows the sweep", ys == [2, 4, 6], f"got {ys}")
+
+
+def test_parametric_refuses_unrewritable():
+    """A study whose variable cannot be rewritten fails before its first point."""
+    print("\n── Parametric: a variable that cannot be rewritten ──")
+
+    code = "DUPLICATE i=1,2\n  x[i] = 10\nEND\ny = x[1] + x[2]"
+    for name in ("x[1]", "y", "nothing"):
+        try:
+            api("POST", "/parametric", {"eescode": code, "sweepVariables": [{"name": name, "values": [1, 2]}]})
+            check(f"sweep of {name} is refused", False, "study started")
+            wait_parametric(2)
+        except RuntimeError as e:
+            check(f"sweep of {name} is refused", "HTTP 400" in str(e) and "Cannot sweep" in str(e), str(e))
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
@@ -420,6 +451,8 @@ def main():
         test_parametric_simple()
         test_parametric_2d()
         test_parametric_orc_simple()
+        test_parametric_rewrites_defining_line()
+        test_parametric_refuses_unrewritable()
 
     except Exception as e:
         print(f"\nFATAL ERROR: {e}")
