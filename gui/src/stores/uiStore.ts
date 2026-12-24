@@ -1,14 +1,18 @@
 import { create } from 'zustand';
 
 type RightTab = 'variables' | 'arrays' | 'config' | 'debug' | 'diagrams';
-type BottomTab = 'console' | 'sensitivity' | 'diagrams' | 'lookuptables' | 'integral';
+/** Built-in bottom tabs plus dynamic `dashboard:<name>` and `plot:<ref>` tabs. */
+export type BottomTab = 'console' | 'sensitivity' | 'diagrams' | 'lookuptables' | 'integral' | (string & {});
 
 interface UIState {
   theme: 'light' | 'dark';
   rightTab: RightTab;
   bottomTab: BottomTab;
   bottomPanelOpen: boolean;
+  bottomPanelMaximized: boolean;
   splitPosition: number; // percentage for left pane
+  /** Dashboards currently open in a pop-up window (name -> true). */
+  poppedOutDashboards: Record<string, boolean>;
 
   setTheme: (theme: 'light' | 'dark') => void;
   toggleTheme: () => void;
@@ -16,7 +20,9 @@ interface UIState {
   setBottomTab: (tab: BottomTab) => void;
   setBottomPanelOpen: (open: boolean) => void;
   toggleBottomPanel: () => void;
+  toggleBottomPanelMaximized: () => void;
   setSplitPosition: (pos: number) => void;
+  setDashboardPoppedOut: (name: string, popped: boolean) => void;
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -24,7 +30,9 @@ export const useUIStore = create<UIState>((set) => ({
   rightTab: 'variables',
   bottomTab: 'console',
   bottomPanelOpen: true,
+  bottomPanelMaximized: false,
   splitPosition: 50,
+  poppedOutDashboards: {},
 
   setTheme: (theme) => {
     localStorage.setItem('coolsolve-theme', theme);
@@ -38,7 +46,15 @@ export const useUIStore = create<UIState>((set) => ({
     }),
   setRightTab: (tab) => set({ rightTab: tab }),
   setBottomTab: (tab) => set({ bottomTab: tab, bottomPanelOpen: true }),
-  setBottomPanelOpen: (open) => set({ bottomPanelOpen: open }),
-  toggleBottomPanel: () => set((s) => ({ bottomPanelOpen: !s.bottomPanelOpen })),
+  setBottomPanelOpen: (open) => set((s) => ({ bottomPanelOpen: open, bottomPanelMaximized: open ? s.bottomPanelMaximized : false })),
+  toggleBottomPanel: () => set((s) => ({ bottomPanelOpen: !s.bottomPanelOpen, bottomPanelMaximized: false })),
+  toggleBottomPanelMaximized: () => set((s) => ({ bottomPanelMaximized: !s.bottomPanelMaximized, bottomPanelOpen: true })),
   setSplitPosition: (pos) => set({ splitPosition: pos }),
+  setDashboardPoppedOut: (name, popped) =>
+    set((s) => {
+      const next = { ...s.poppedOutDashboards };
+      if (popped) next[name] = true;
+      else delete next[name];
+      return { poppedOutDashboards: next };
+    }),
 }));

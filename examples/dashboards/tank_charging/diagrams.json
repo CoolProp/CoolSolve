@@ -1,0 +1,42 @@
+{
+  "format": "coolsolve-diagrams",
+  "version": 1,
+  "diagrams": [
+    {
+      "name": "ph",
+      "fluid": "R134a",
+      "spec": {
+        "diagram": "ph",
+        "units": "engineering",
+        "limits": "ACHP",
+        "isolines": [
+          { "key": "T", "num": 9 },
+          { "key": "s", "num": 7 },
+          { "key": "Q", "num": 5 }
+        ],
+        "settings": {
+          "labels": { "mode": "rails", "symbols": "unicode" }
+        }
+      },
+      "cycles": []
+    },
+    {
+      "name": "ts",
+      "fluid": "R134a",
+      "spec": {
+        "diagram": "Ts",
+        "units": "engineering",
+        "limits": "ACHP",
+        "isolines": [
+          { "key": "p", "num": 8 },
+          { "key": "h", "num": 7 },
+          { "key": "Q", "num": 5 }
+        ],
+        "settings": {
+          "labels": { "mode": "rails", "symbols": "unicode" }
+        }
+      },
+      "cycles": []
+    }
+  ]
+}

@@ -375,15 +375,9 @@ The diagrams of a model are one JSON document, `diagrams.json`:
 
 - It travels in the ZIP bundle next to `parametric_studies.json`, and the GUI reads it back
   through `showSessionModel()` (opening a bundle, *Back*, reloading a library tab). The
-  Diagrams tab edits one diagram of the list (phase 1: the first; a selector later).
+  Diagrams tab edits one diagram of the list (the first, or the one chosen with *Edit* on its bottom tab).
 - The `.eescode` stays EES code: EES keeps its plots in the GUI too.
-- **Later, in model folders.** The same file can sit in a model folder of the library
-  (next to the `.eescode`, its `.initials` and its tables), so that opening a model shows
-  the chart its author made; and an HTML page of the folder can ask the server for the
-  SVG of a named diagram of the solved model and show it among its overlaid variables.
-  That needs the library's allow-list of embedded files (`cmake/embed_library.cmake` and
-  `EMBED_FILES` of the library's `tools/build_index.py`) and is not part of this plan;
-  the document and the scene request are made so that it needs no other change.
+- **In model folders & dashboards.** `diagrams.json` is now embedded in library folders (`cmake/embed_library.cmake`, `LibraryStore::loadModel`), auto-discovered for disk-opened models, editable as multiple saved diagrams via the Diagrams tab's **Save** button & selector (each shown as a bottom tab), and embedded into HTML dashboards via `<cs-plot ref="...">` ([Dashboards](dashboards.md)).
 
 ---
 

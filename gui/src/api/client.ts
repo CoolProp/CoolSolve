@@ -28,6 +28,13 @@ import type {
   LookupTablesResponse,
   IntegralTableData,
   UsageStatsResponse,
+  DashboardsListResponse,
+  DashboardCheckReport,
+  DashboardPutResponse,
+  DashboardPlotRequest,
+  InputRewriteResponse,
+  SavedPlotSpec,
+  SavedPlotsDocument,
 } from './types';
 import { sessionHeaders, withSession } from './session';
 
@@ -93,7 +100,13 @@ export const api = {
 
   // Files
   getEescode: () =>
-    request<{ content: string; filePath: string; modelName: string; libraryId: string }>('/files/eescode'),
+    request<{
+      content: string;
+      filePath: string;
+      modelName: string;
+      libraryId: string;
+      changedSinceSolve: boolean;
+    }>('/files/eescode'),
   putEescode: (content: string) =>
     request<{ success: boolean }>('/files/eescode', {
       method: 'PUT',
@@ -155,7 +168,7 @@ export const api = {
     }),
 
   // Subscribe to solve progress via SSE
-  subscribeSolveProgress: (onEvent: (event: SSEEvent) => void): EventSource => {
+  subscribeSolveProgress: (onEvent: (event: SSEEvent) => void, onError: () => void): EventSource => {
     const es = new EventSource(withSession(`${API_BASE}/solve/stream`));
     es.onmessage = (msg) => {
       try {
@@ -167,6 +180,7 @@ export const api = {
     };
     es.onerror = () => {
       es.close();
+      onError();
     };
     return es;
   },
@@ -354,4 +368,100 @@ export const api = {
 
   // Usage log statistics (hidden dashboard at /stats)
   getUsageStats: () => request<UsageStatsResponse>('/stats/log'),
+
+  // Dashboards (docs/dashboards.md)
+  getDashboards: () => request<DashboardsListResponse>('/dashboards'),
+
+  getDashboardHtml: async (name: string): Promise<string> => {
+    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}`);
+    if (!res.ok) throw await responseError(res);
+    return res.text();
+  },
+
+  /** Read the dashboard and its assets again from the folder of the model opened from disk. */
+  reloadDashboard: (name: string) =>
+    request<{ success: boolean }>(`/dashboards/${encodeURIComponent(name)}/reload`, { method: 'POST' }),
+
+  putDashboard: async (name: string, html: string): Promise<DashboardPutResponse> => {
+    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      body: html,
+    });
+    if (!res.ok) throw await responseError(res);
+    return res.json();
+  },
+
+  deleteDashboard: (name: string) =>
+    request<{ success: boolean; name: string }>(
+      `/dashboards/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+
+  putDashboardAsset: async (file: string, content: Blob | ArrayBuffer): Promise<{ success: boolean; file: string; bytes: number }> => {
+    const res = await apiFetch(`/dashboards/assets/${encodeURIComponent(file)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: content,
+    });
+    if (!res.ok) throw await responseError(res);
+    return res.json();
+  },
+
+  checkDashboard: (html: string) =>
+    request<DashboardCheckReport>('/dashboards/check', {
+      method: 'POST',
+      body: JSON.stringify({ html }),
+    }),
+
+  getDashboardPrompt: (opts: {
+    request?: string;
+    dashboardName?: string;
+    includeCode?: boolean;
+    includeValues?: boolean;
+  }) =>
+    request<{ prompt: string }>('/dashboards/prompt', {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+
+  getDashboardData: (plots: DashboardPlotRequest[] = [], theme: 'light' | 'dark' = 'light') =>
+    request<Record<string, unknown>>('/dashboard-data', {
+      method: 'POST',
+      body: JSON.stringify({ plots, theme }),
+    }),
+
+  downloadDashboardStandalone: async (name: string): Promise<Blob> => {
+    const res = await apiFetch(`/dashboards/${encodeURIComponent(name)}/standalone`);
+    if (!res.ok) throw await responseError(res);
+    return res.blob();
+  },
+
+  rewriteInputs: (
+    values: Record<string, number | string>,
+    eescode?: string,
+    applyToSession?: boolean,
+  ) =>
+    request<InputRewriteResponse>('/inputs', {
+      method: 'POST',
+      body: JSON.stringify({
+        values,
+        ...(eescode !== undefined ? { eescode } : {}),
+        ...(applyToSession !== undefined ? { applyToSession } : {}),
+      }),
+    }),
+
+  // Saved plots (`plots.json`, docs/plans/dashboards.md §4.1)
+  getSavedPlots: () => request<SavedPlotsDocument>('/plots'),
+
+  putSavedPlot: (id: string, spec: SavedPlotSpec) =>
+    request<{ success: boolean; id: string }>(`/plots/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(spec),
+    }),
+
+  deleteSavedPlot: (id: string) =>
+    request<{ success: boolean; id: string }>(`/plots/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };

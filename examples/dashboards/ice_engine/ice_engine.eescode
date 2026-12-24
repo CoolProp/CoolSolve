@@ -1,0 +1,116 @@
+"Single-cylinder four-stroke internal combustion engine with Wiebe combustion
+(intake, compression, combustion, expansion: theta = -360 to +180 deg).
+
+Adjustable operating inputs:
+  - R_v      : compression ratio [-]
+  - N_rpm    : engine speed [rpm]
+  - p_out    : intake manifold pressure [Pa]
+  - theta_s  : spark / ignition start angle [deg]
+  - theta_d  : combustion duration [deg]
+"
+
+PROCEDURE weibe(theta, theta_s, theta_d, a_weibe, n_weibe : x_b, x_dot_b)
+    x_b = 1 - exp(-a_weibe * ((theta - theta_s) / theta_d)^n_weibe)
+    x_dot_b = n_weibe * a_weibe / theta_d * (((theta - theta_s) / theta_d)^(n_weibe - 1)) * exp(-a_weibe * ((theta - theta_s) / theta_d)^n_weibe)
+    IF theta < theta_s THEN
+        x_b = 0
+        x_dot_b = 0
+    ENDIF
+    IF theta > (theta_s + theta_d) THEN
+        x_b = 1
+        x_dot_b = 0
+    ENDIF
+END
+
+"--- Adjustable inputs ---"
+R_v = 10 [-]            "compression ratio [-]"
+N_rpm = 3000 [rpm]      "engine speed [rpm]"
+p_out = 100000 [Pa]     "intake manifold pressure [Pa]"
+theta_s = -20 [deg]     "start of combustion [deg]"
+theta_d = 40 [deg]      "combustion duration [deg]"
+
+"--- Geometry & fuel parameters ---"
+D = 0.1 [m]             "cylinder bore [m]"
+L = 0.1 [m]             "piston stroke [m]"
+B = 0.15 [m]            "connecting rod length [m]"
+A_v = 6.4E-4 [m^2]      "intake valve area [m^2]"
+T_out = 300 [K]         "intake air temperature [K]"
+MM_mel = 29 [kg/kmol]   "molar mass of charge [kg/kmol]"
+f = 14.6 [-]            "stoichiometric air-fuel ratio [-]"
+LHV = 43E6 [J/kg]       "fuel lower heating value [J/kg]"
+n_c = 4 [-]             "number of cylinders [-]"
+i = 0.5 [-]             "cycles per revolution (4-stroke) [-]"
+a_weibe = 5.14 [-]      "Wiebe efficiency parameter [-]"
+n_weibe = 3 [-]         "Wiebe form factor [-]"
+
+N = N_rpm / 60          "engine speed [rev/s]"
+
+"--- Geometric volumes ---"
+V_s = PI * D^2 / 4 * L
+V_c = V_s / (R_v - 1)
+V_bdc = V_s + V_c
+
+"--- Gas properties ---"
+r_mel = R# / MM_mel
+gamma = 1.3
+rho_out = p_out / (r_mel * T_out)
+C_v = r_mel / (gamma - 1)
+C_d = 0.7
+c_son = sqrt(gamma * r_mel * T_out)
+
+"--- Slider-crank kinematics (theta [deg]) ---"
+R = L / 2
+C_m = 2 * L * N
+y = B + R - (R * cos(theta) + sqrt(B^2 - R^2 * sin(theta)^2))
+C = C_m * PI / 2 * sin(theta) * (1 + cos(theta) / sqrt((B / R)^2 - sin(theta)^2))
+V = V_c + y * PI * D^2 / 4  "cylinder volume [m^3]"
+V_dot = C * PI * D^2 / 4
+
+"--- Valve & cycle timing ---"
+theta_ivo = -360
+theta_ivc = -180
+theta_evo = 180
+
+"--- Initial charge at TDC intake ---"
+T_c = 1200
+rho_residuel = p_out / (r_mel * T_c)
+m_residuel = V_c * rho_residuel
+m_s = V_s * rho_out
+p_start = p_out
+Q_comb = (m - m_residuel) / f * LHV  "heat of the fresh charge trapped at intake closing [J]"
+
+"--- Crank-angle integration: intake (-360) through expansion (+180) ---"
+p = p_start + INTEGRAL(p_dot_scaled, theta, -360, 180, 2)  "cylinder pressure [Pa]"
+m = m_residuel + INTEGRAL(M_dot_scaled, theta, -360, 180, 2)  "in-cylinder gas mass [kg]"
+Q_tot = INTEGRAL(Q_dot_weibe_deg, theta, -360, 180, 2)  "cumulative combustion heat [J]"
+W_tot = INTEGRAL(W_dot_scaled, theta, -360, 180, 2)  "cumulative piston work [J]"
+Q_tot_w = INTEGRAL(Q_dot_w_scaled, theta, -360, 180, 2)  "cumulative wall heat loss [J]"
+
+p_dot_scaled = p_dot / (360 * N)
+M_dot_scaled = M_dot / (360 * N)
+W_dot_scaled = W_dot / (360 * N)
+Q_dot_w_scaled = Q_dot_w / (360 * N)
+
+"--- Instantaneous cylinder energy & mass balance ---"
+CALL weibe(theta, theta_s, theta_d, a_weibe, n_weibe : x_b, x_dot_b)
+M_dot = IF(theta - theta_ivo, IF(theta_ivc - theta, IF(p - p_out, 0, C_d * A_v * p_out / c_son * gamma * (2 / (gamma + 1))^((gamma + 1) / (2 * (gamma - 1)))), 0), 0)
+Q_dot_weibe_deg = x_dot_b * Q_comb
+Q_dot_weibe = Q_dot_weibe_deg * 360 * N
+A_w = PI * D * y + 2 * PI * D^2 / 4
+U_w = 500
+T_w = 400
+Q_dot_w = A_w * U_w * (T - T_w)
+p * V = m * r_mel * T
+Q_dot_mel = M_dot * (C_v * (T_out - T) + r_mel * T_out)
+Q_dot_net = Q_dot_weibe - Q_dot_w + Q_dot_mel
+p_dot = -gamma * p / V * V_dot + ((gamma - 1) / V) * Q_dot_net + M_dot / m * p
+W_dot = p * V_dot
+
+"--- Cycle performance ---"
+"The exhaust stroke, not integrated, is taken at the intake pressure"
+W_cycle = W_tot - p_out * V_s  "indicated work of the closed cycle [J]"
+eta_eng = W_cycle / Q_comb  "indicated thermal efficiency [-]"
+IMEP = W_cycle / V_s  "indicated mean effective pressure [Pa]"
+W_dot_eng = W_cycle * i * n_c * N  "indicated power (4 cylinders) [W]"
+
+$IntegralTable theta:2 p T V m M_dot x_b W_tot Q_tot

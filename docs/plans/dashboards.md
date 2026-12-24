@@ -1,8 +1,10 @@
 # Dashboards plan
 
-**Status:** proposal, 2026-11-20, not started (Phase 0 done: this plan, a prototype runtime and
-two example dashboards in [`dashboards/`](dashboards/)). Amended 2026-11-21 (R15): actions on any
-element and preset buttons, actions from pop-up windows, dashboards that open in a pop-up window;
+**Status:** implemented — **Phases 0–7 done in CoolSolve** (external `CoolSolve_Library` repo
+follow-ups: mirror `cmake/embed_library.cmake` allow-list in `CoolSolve_Library/tools/build_index.py`
+`EMBED_FILES`, add dashboards for the test models `CSL-0025`, `CSL-0345`, `CSL-0339`, `CSL-0024`,
+`CSL-0009`, and run the multi-LLM prompt evaluation of §10.5). Amended 2026-11-21 (R15): actions on
+any element and preset buttons, actions from pop-up windows, dashboards that open in a pop-up window;
 then, after the merge into `main`, diagrams built on the CoolPlot Diagrams tab (`diagrams.json`,
 server-drawn SVG) instead of Plotly.
 **Scope:** GUI, server, CLI, ZIP bundle, model library. No change to the language or the solver.
@@ -51,7 +53,7 @@ template, opened live in the GUI or on its own as a snapshot, and saved with the
 | R4 | Easy for an LLM to write from good instructions (given when the user clicks *Add dashboard*); doable by hand by editing a simple HTML template, not inside the GUI | §4.3, §4.5, §10 |
 | R5 | Variables placed on a schematic, at the right place whatever the window size | §5.6, D4 |
 | R6 | Variables are outputs (read from the results) or inputs; inputs follow the rule of the parametric table: only isolated, directly defined variables | §7 |
-| R7 | `INTEGRAL` models: animate plots, diagrams and schematics, live, from the integral table, with proper animation buttons; animated drawings (e.g. an internal combustion engine) | §8, example `dashboards/engine.html` |
+| R7 | `INTEGRAL` models: animate plots, diagrams and schematics, live, from the integral table, with proper animation buttons; animated drawings (e.g. an internal combustion engine) | §8, example `engine.html` (§18) |
 | R8 | Users are encouraged to go through an LLM with clear instructions; better still if the LLM can run the `coolsolve` binary | §10.3 |
 | R9 | The important GUI buttons (Solve, Update guesses, …) can be placed on a dashboard; they do nothing when the page is not served by the GUI | §5.2 (`cs-button`), §5.3 (`data-cs-action`), §9.3, §9.4 |
 | R10 | The plan is in `docs/` but not served online | header of this file, D1 |
@@ -150,6 +152,7 @@ and exportable as a single file that anyone opens in a browser.
   cycle). Tab menu: rename, duplicate, delete, *edit in the Diagrams tab* (diagrams: the tab then
   edits that definition, through the selector coolplot_integration.md §3.4 announced), *pop out*
   (its own window), *copy name* (to paste in a dashboard).
+  *As built:* saved plots have no *pop out*; a dashboard holding one `<cs-plot ref>` covers the need.
 - The bottom tab bar scrolls horizontally when it is full; the panel can be maximised
   (double-click on its header) so that a tab fills the window.
 - Both files are in the bundle (§9.7), and the LaTeX report already draws every definition of
@@ -232,8 +235,8 @@ The GUI never calls an LLM itself (D16): no API key, no cost, works offline and 
 
 The contract is what an author — a person or an LLM — writes. It is small on purpose: a few custom
 elements, a few `data-cs-*` attributes, a safe expression language and one JavaScript hook; the
-rest is ordinary HTML, CSS and SVG. The prototype `dashboards/coolsolve-dashboard.js` implements it
-(Plotly aside) and the two examples use every part of it.
+rest is ordinary HTML, CSS and SVG. The contract as built is in
+[`docs/dashboards.md`](../dashboards.md); this section is the design.
 
 ### 5.1 File
 
@@ -359,7 +362,7 @@ the text grows and shrinks with the drawing (D4). The rest of the page (cards, p
 uses normal responsive CSS.
 
 Checked with the prototype at 1280 px and at 375 px wide: the labels stay on their state points,
-no horizontal scroll (`dashboards/heat_pump.html`).
+no horizontal scroll (`heat_pump.html`, §18).
 
 ### 5.7 Units
 
@@ -512,7 +515,7 @@ Everything bound to a name follows the player: `cs-value`, the `data-cs-*` bindi
 visibility, rotations, translations, flows), the cursors of the plots (`cursor`: a marker on a p–V
 loop, a vertical line on a time plot, a point on a CoolPlot diagram placed through its `axes`,
 §9.10), and the `onFrame` functions (mechanisms). Steady values stay as solved. See
-`dashboards/engine.html`: crank, rod, piston and intake valve follow the crank angle, the gas
+`engine.html` (§18): crank, rod, piston and intake valve follow the crank angle, the gas
 colour follows its temperature, the spark and the flame show at the right angles, the intake flow
 moves while the valve is open, the p–V loop and the pressure and temperature curves carry the
 cursor.
@@ -646,7 +649,7 @@ its opaque origin, cannot join it (§9.2).
 | Message | From | Meaning |
 |---|---|---|
 | `who-owns` | pop-up | At load: which window owns the editor? |
-| `owner` | editor window | I own the editor (at load, on focus, in answer to `who-owns`) |
+| `owner {takeover?}` | editor window | I own the editor (at load, on focus, in answer to `who-owns`; `takeover`: after an `owner-gone`) |
 | `owner-gone` | editor window | Sent on `pagehide` (closed or reloaded) |
 | `action {id, dashboard, action}` | pop-up | Carry out this action |
 | `set-input {id, dashboard, values}` | pop-up | Apply these input changes (§7.3) |
@@ -656,7 +659,8 @@ its opaque origin, cannot join it (§9.2).
 | `code-changed` | editor window | The code changed (the list of inputs may have changed) |
 
 If two windows with an editor share a session (a cookie session open in two tabs), the one focused
-last claims ownership with `owner` and the other yields. Same browser only; a second device would
+last claims ownership with `owner` and the other yields; of those that take over together after an
+`owner-gone`, the one with the lowest window ID keeps it. Same browser only; a second device would
 need server events (`GET /api/v1/session/events`, SSE), listed in §14.
 
 **Without an editor window.** When a pop-up has no owner (no answer to `who-owns`, an
@@ -885,10 +889,10 @@ the dashboards restore what the import dropped).
 
 | Model | Kind | Exercises | Dashboard |
 |---|---|---|---|
-| `CSL-0025` *heat_pump_cycle_r22_30kw* (55 eq.) | steady, R22 | values on a schematic, numeric inputs, *Solve* / *Update guesses*, its p-h diagram (CoolPlot, the cycle from the arrays `P[i]`, `h[i]`) in `diagrams.json`, pipes coloured by temperature, flows moving with the mass flow, a warning limit | `dashboards/heat_pump.html` (prototype); to become the library's `dashboards/main.html` |
+| `CSL-0025` *heat_pump_cycle_r22_30kw* (55 eq.) | steady, R22 | values on a schematic, numeric inputs, *Solve* / *Update guesses*, its p-h diagram (CoolPlot, the cycle from the arrays `P[i]`, `h[i]`) in `diagrams.json`, pipes coloured by temperature, flows moving with the mass flow, a warning limit | `heat_pump.html` (§18); to become the library's `dashboards/main.html` |
 | `CSL-0345` *r134a_isenthalpic_throttle* (16 eq., variant R1234yf) | steady | the input-rule extension: **string input** (radio R134a / R1234yf) and **array-element inputs** (`T[1]`, `P[1]`); parity with the radio button and edit boxes of the EES Diagram window | throttle sketch, inlet/outlet states, T-h diagram |
 | `CSL-0339` *gas_spring_oscillator* (28 eq.) | dynamic (time, 5 s) | the EES animation of the original (`Ball.top`): `data-cs-translate`, colour by gas temperature, `realtime` player, L(t) and P(t) with cursors. The file has no `$IntegralTable`: the checker must tell which line to add for P and T | ball in a tube over a bottle |
-| `CSL-0024` *single_cylinder_engine_weibe* (72 eq.) | dynamic (crank angle) | a mechanism drawn by `onFrame`, declarative show / rotate / fill / flow, p–V loop on log axes with a cursor, a band for the combustion window | `dashboards/engine.html` (prototype), on a variant integrating from −360° to +180° (below) |
+| `CSL-0024` *single_cylinder_engine_weibe* (72 eq.) | dynamic (crank angle) | a mechanism drawn by `onFrame`, declarative show / rotate / fill / flow, p–V loop on log axes with a cursor, a band for the combustion window | `engine.html` (§18), on a variant integrating from −360° to +180° (below) |
 | `CSL-0009` *dhw_tank_dynamic* (20 eq.) | dynamic, 18 000 rows | a large integral table (decimation of exports, interpolation speed), schedules shown with `data-cs-show` (heater on, tap draw), tank colour by temperature, 5 h played in 15 s | tank, heater, tap, T(t), heat flows |
 | `CSL-0019` *orc_simple_r245fa* (182 eq.) | steady, large | about forty labels on a P&ID-like schematic, speed of the data builder and of the page, a T-s diagram | stretch goal |
 
@@ -913,13 +917,13 @@ Sizes are rough.
 | Phase | Content | Done when |
 |---|---|---|
 | **0 — Plan and prototype** *(done)* | This plan; prototype runtime and two examples (§18) | — |
-| **1 — Contract, runtime, standalone export** | `gui/src/dashboard/` (port of the prototype, Plotly charts, ~1 500 lines TS); `src/dashboard.cpp`: data builder (live result or `.sol`), checker, exporter (~1 200 lines C++); `--dashboard-check`, `--dashboard-export`; `docs/dashboards.md` (contract reference) | An agent makes a standalone dashboard of a library model with the CLI alone |
-| **2 — GUI host and bundle** | Session state, routes (§9.5), bundle and disk folder (§9.7), toolbar menu, bottom tabs, sandboxed host and message bridge, `sessionActions.ts` shared with the toolbar, buttons and `data-cs-action`, live updates, pop-up windows (`open="window"`, *Always open in a window*), `BroadcastChannel`, editor ownership and the pop-up fallback (§9.4), presentation mode | A dashboard of a bundle opens in the GUI, solves from its button — also from its pop-up window, and still after the main window was closed — follows a solve made in the editor, and survives a download/upload round trip |
-| **3 — Inputs** | `src/model_inputs.cpp` (detection with array elements and strings, rewrite), parametric study on the shared detection, `/api/v1/inputs`, undoable editor edits, `autosolve`, *Reset inputs*, string widgets, `data-cs-set` presets | `CSL-0345`: the radio button switches the refrigerant, the editor shows it, Ctrl+Z undoes it; a preset button of `CSL-0025` sets two inputs and solves once |
-| **4 — Diagrams and saved plots** | *Save* on the Diagrams tab (several definitions in `diagrams.json`, the selector of the tab: *Multiple diagrams* of gui.md §14.4) and on the Parametric and Integral plots (`plots.json`); bottom tabs (`DiagramView`, `gui/src/plots/figures.ts`); scenes in the data at the size and theme a dashboard asks (§9.10), ids prefixed, state tooltips; diagrams in the standalone export and in `--dashboard-export`; `cs-plot ref` | The p-h diagram of `CSL-0025` is a bottom tab and is in its dashboard, live and in the standalone file |
-| **5 — Animation** | Player complete (`realtime`, events, `CoolSolve.player`), `data-cs-translate` / `data-cs-scale-y`, cursors on all plot kinds (on diagrams through the `axes` mapping), parametric player (with the run's cycle drawn over a diagram, §8.4) | `CSL-0339`, `CSL-0024` (variant) and `CSL-0009` animate smoothly |
-| **6 — LLM workflow** | Prompt builder, `--dashboard-prompt`, *Add dashboard* dialog (three routes), templates, fix-up prompt, evaluation (§10.5) | A user without HTML knowledge makes the dashboard of a test model through an assistant in a few minutes |
-| **7 — Library** | Allow-list on both sides, loader, `model.json`, *View dashboard* from the `.sol`, dashboards of the test models (library workflow) | The test models have their dashboards on the public library pages |
+| **1 — Contract, runtime, standalone export** *(done)* | `gui/src/dashboard/` (TypeScript runtime built via `vite.dashboard.config.ts` to `dist/dashboard/coolsolve-dashboard.js` + `plotly.js`), `gui/src/plots/figures.ts`, `src/model_inputs.cpp` (early implementation so Phase 1 data builder & checker share the real input rule), `src/dashboard.cpp` (`.sol` parser, HTML inspector, data builder, static checker, deterministic standalone exporter), `--dashboard-check`, `--dashboard-export` (`--from-sol`, `--dashboard-max-rows`), `docs/dashboards.md` (embedded in every build via `cmake/embed_dashboard_doc.cmake`), `examples/dashboards/`, `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py` | Verified: Catch2 `[dashboard]` (140 assertions) + Chromium standalone test (17 checks incl. prototypes `heat_pump.html` & `engine.html`) |
+| **2 — GUI host and bundle** *(done)* | Session state (`dashboards`, `dashboardAssets`, `savedPlots`, `sessionId`), REST routes (`/api/v1/dashboards/*`, `/api/v1/dashboard-data`, `/d/{sid}/*` with path-scoped CSP `http(s)://<host>/d/<sid>/` + `sandbox allow-scripts` + `connect-src 'none'`), ZIP bundle round-trip + disk folder auto-discovery, `DashboardMenu`, `DashboardTab`, `DashboardHost`, `DashboardWindow`, `sessionActions.ts`, `sessionChannel.ts`, presentation mode, `tests/test_dashboard_api.py`, `tests/test_gui_dashboards.py` | Verified: API (29/29), Chromium GUI + OOPIF security + pop-up + closed-editor fallback (13/13), bundle (65/65), security (64/64), shortcuts (29/29) |
+| **3 — Inputs** *(done)* | Shared `src/model_inputs.cpp` wired into `/api/v1/parse` & parametric sweep, `POST /api/v1/inputs`, undoable per-line Monaco edits (`applyUndoableEditorEdit`), `autosolve` (400 ms debounce), *Reset inputs*, string radio/select widgets, `data-cs-set` presets, closed-editor server-side input rewrite fallback, multi-tab `owner-gone` ownership reclaim | Verified: `test_parametric_api.py` (64/64), `test_dashboard_api.py` (33/33), Chromium `test_gui_dashboards.py` (18/18: preset + single undo, string radio + autosolve + undo, reset inputs) |
+| **4 — Diagrams and saved plots** *(done)* | *Save* (pin) button & multiple-definitions selector on Diagrams tab, *Save plot* on Parametric & Integral tabs (both refactored onto `gui/src/plots/figures.ts`), `GET/PUT/DELETE /api/v1/plots` (`plots.json` round-trip), `SavedPlotTab` bottom tabs (`DiagramView` + Plotly with Copy name, Edit in Diagrams tab, Rename, Duplicate, Delete), scenes in `dashboard-data` & standalone exports | Verified: `test_dashboard_api.py` (39/39), `test_gui_dashboards.py` (21/21), `test_diagram_api.py` (142/142), `test_gui_diagrams.py` (85/85) |
+| **5 — Animation** *(done)* | Player complete (`realtime`, `CoolSolve.player.onChange` & `cs-player-change` DOM events, `play`/`pause`/`seek`), composed `data-cs-translate` / `data-cs-rotate` / `data-cs-scale-y`, cursors on all plot kinds (Plotly `restyle`/`relayout` and CoolPlot diagrams via `axes`), parametric player with smooth linear run interpolation & live cycle overlay over CoolPlot diagrams, 18k-row export decimation | Verified: `test_dashboard_standalone.py` (20/20 checks in Chromium incl. oscillator translate+rotate+scale-y, diagram cursor, parametric cycle overlay, 18k-row decimation, prototype `engine.html`) |
+| **6 — LLM workflow** *(done)* | `buildDashboardPrompt()` in `src/dashboard.cpp` (using canonical `docs/dashboards.md` contract markers), CLI `--dashboard-prompt` (`--request`, `--no-code`), `POST /api/v1/dashboards/prompt`, 4 model-aware templates (`gui/src/dashboard/templates.ts`), 3-route *Add dashboard* dialog (`AddDashboardModal.tsx` with AI prompt, live checker + fix-up prompt, templates, and import) *(multi-LLM external evaluation §10.5 left to follow-up tuning)* | Verified: Catch2 `[dashboard]` (150 assertions), CLI `test_dashboard_standalone.py` (21/21), API `test_dashboard_api.py` (40/40), Chromium `test_gui_dashboards.py` (23/23) |
+| **7 — Library** *(CoolSolve side done)* | `cmake/embed_library.cmake` allow-list (`diagrams.json`, `plots.json`, `dashboards/*.html`, `dashboards/assets/*`), `LibraryStore` loader & `listDashboards()` / `loadModelByFolder()` / menu metadata, `loadLibraryModelInto()` restoring diagrams/plots/dashboards, `renderLibraryDashboardSnapshot()`, cached CSP-sandboxed `GET /library/<model>/dashboards/<name>.html` from embedded `.sol` (no solve), *View dashboard* link in `docs/docs.html` `libraryBanner()`, documentation pass (§17) *(library-repo `EMBED_FILES` & per-model dashboards belong to `CoolSolve_Library`)* | Verified: Catch2 `[library]` + `[dashboard]` unit tests + `test_library_api.py --auto` |
 | **8 — Ideas** | A selection from §14 | — |
 
 Phase 6 needs only Phase 1 for the CLI loop and Phase 2 for the dialog: it can run in parallel with
@@ -1006,7 +1010,7 @@ Taken while hesitating, without asking (R14). Each can be revisited; the alterna
 | D11 | **Manual solve** by default; `autosolve` per dashboard | Always solve on change | Many library models take seconds; a slider that solves at each move would freeze the page |
 | D12 | Animation is a **playback of the integral table** in the browser, interpolated; *follow the solve* later | Re-solving per frame; streaming during the solve | "Live, but using the results of the integral table" (the request); smooth, instant, works in standalone files |
 | D13 | The bundle carries the runtime and `results.js` (generated, ignored at import), not Plotly | Nothing generated in the bundle; Plotly in every bundle | The unzipped folder opens offline from `file://` for a few kB; 1.4 MB in every bundle is too much, and the standalone export covers offline plots |
-| D14 | Dashboards and saved plots are **bottom-panel tabs**, with pop-out and presentation; a dashboard may ask to open in its pop-up window (D24) | A right-panel tab; a separate page only | The request places saved diagrams at the bottom; one place for both; the panel is resizable and maximisable, and pop-out gives a full window |
+| D14 | Dashboards and saved plots are **bottom-panel tabs**, with pop-out and presentation; a dashboard may ask to open in its pop-up window (D24). As built: no pop-out for saved plots (§4.1) | A right-panel tab; a separate page only | The request places saved diagrams at the bottom; one place for both; the panel is resizable and maximisable, and pop-out gives a full window |
 | D15 | Buttons: `solve` (with *Try Harder*), `update-guesses`, `stop`, `reset-inputs` | Also *Save*, *Open*, *Debug solve* | The actions that make sense while exploring; file actions stay in the toolbar (a dashboard must not trigger downloads) |
 | D16 | The GUI **does not call an LLM**: it generates the prompt, the user pastes it; the contract text has one source, `docs/dashboards.md` (markers), embedded in every build | Built-in LLM calls with an API key; a separate authoring guide | No key, no cost, offline, provider-neutral; one text for users and LLMs cannot drift |
 | D17 | CLI options `--dashboard-prompt`, `--dashboard-check`, `--dashboard-export` | Sub-commands (`coolsolve dashboard check`) | Consistent with the existing long options of `main.cpp` |
@@ -1022,9 +1026,11 @@ Taken while hesitating, without asking (R14). Each can be revisited; the alterna
 
 ## 16. Risks and open questions
 
-- **CSP and opaque origins.** `'self'` in a policy of a sandboxed document must still match the
-  server's URLs for the runtime and assets (it is the URL's origin in CSP 3); to verify on Chromium,
-  Firefox and Safari in Phase 2. Fallback: inline the runtime into the served document.
+- **CSP and opaque origins.** *(Resolved in Phase 2, verified in Chromium OOPIF)* Sandboxed
+  `/d/<sid>/<name>.html` responses send `sandbox allow-scripts`, `connect-src 'none'`, and
+  `script-src` / `style-src` / `img-src` scoped to `'self' http://<host>/d/<sid>/ https://<host>/d/<sid>/`:
+  Chromium loads the session's runtime, Plotly and assets inside the opaque-origin iframe while
+  blocking every API route (`fetch('/api/v1/files/eescode')` fails) and external host.
 - **CoolPlot SVG in a page.** Labels are laid out by the server with its font metrics (`Inter,
   'Helvetica Neue', Arial, 'DejaVu Sans'`); a viewer without these fonts may see labels shift a
   little. Several charts on one page share ids unless prefixed (done by the prototype). The cost
@@ -1074,35 +1080,12 @@ Taken while hesitating, without asking (R14). Each can be revisited; the alterna
 
 ## 18. The example files
 
-In [`dashboards/`](dashboards/), next to this plan (not served either):
-
-| File | What |
-|---|---|
-| `coolsolve-dashboard.js` | Prototype runtime (plain JavaScript, no dependency): stage scaling, `cs-value`, `cs-input`, `cs-button`, `cs-status`, `cs-plot` (diagrams: the CoolPlot SVG with state tooltips placed through its axes; columns: small SVG charts instead of Plotly), `cs-player`, the `data-cs-*` bindings, `data-cs-action` and `data-cs-set`, `CoolSolve.action` / `setInput(s)` / `onStatus` / `hosted`, the `cs-hosted` / `cs-standalone` classes, the expression language, units, problem badge, layout helper (<kbd>L</kbd>), and the host protocol of §9.3 (`data`, `status` with available actions and *Try Harder*) |
-| `engine.html` + `engine.results.js` | `CSL-0024` animated: slider-crank mechanism, valves, spark, flame, gas coloured by temperature, p–V loop and p(θ), T(θ) with cursors, player (the "animated internal combustion engine" of the request) |
-| `heat_pump.html` + `heat_pump.results.js` | `CSL-0025`: values on the schematic at the four states, COP, pipes coloured by temperature with moving flows, inputs and buttons, two preset buttons (`data-cs-set` + `data-cs-action="solve"`), a compressor that solves when clicked with a *click to solve* hint shown in the GUI only (all disabled standalone), saved P-h diagram |
-
-**Opening them.** Double-click the `.html` file (it reads its `*.results.js` from the same folder,
-`file://` is fine), or serve the folder: `python3 -m http.server -d docs/plans/dashboards`. Keys:
-space (play/pause), ←/→ (step), <kbd>L</kbd> (layout helper; drag a label, its new tag is copied).
-
-**Where the data come from.** `heat_pump.results.js`: the `.sol` baseline of `CSL-0025`, and its
-p-h diagram drawn by CoolSolve 0.5.0 (`coolsolve --no-sol --diagram diagrams.json -o ph.svg
-heat_pump_cycle_r22_30kw.eescode`) from this definition:
-
-```json
-{"format": "coolsolve-diagrams", "version": 1, "diagrams": [
- {"name": "ph", "fluid": "R22",
-  "spec": {"diagram": "ph", "units": "engineering", "limits": "ACHP",
-           "isolines": [{"key": "T", "num": 8}, {"key": "s", "num": 8}, {"key": "Q", "num": 5}],
-           "settings": {"labels": {"mode": "rails", "symbols": "unicode"}}},
-  "cycles": [{"name": "Cycle", "numbers": true, "arrays": {"p": "P", "h": "h"}, "closed": true}]}]}
-```
-
-(`"units": "engineering"` draws kJ/kg and bar; the Diagrams tab stores the model's units, which
-the server, the report and dashboards draw as stored.) `engine.results.js`: a CLI run of `CSL-0024`
-with the integration window extended to +180° (§11). Inputs were detected with the rule of §7.1,
-units taken from the comments of the model. They follow the data contract of §6.
+The plan came with a prototype runtime (plain JavaScript), removed now that `gui/src/dashboard/`
+replaces it (git history keeps it). Its two hand-written pages, `heat_pump.html` (`CSL-0025`) and
+`engine.html` (`CSL-0024`), with their `*.results.js` snapshots, are test fixtures in
+[`tests/fixtures/dashboards/`](../../tests/fixtures/dashboards/); the `dashboards/*.html` names of
+these two pages above refer to them. The data of the snapshots come from the `.sol` baseline of
+`CSL-0025` and from a run of `CSL-0024` with the integration window extended to +180° (§11).
 
 **Sketch of a generated prompt** (`CSL-0025`, abbreviated):
 

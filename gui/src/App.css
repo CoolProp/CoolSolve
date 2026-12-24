@@ -358,6 +358,24 @@ body {
   display: flex;
   align-items: center;
   cursor: pointer;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.bottom-panel-header .tab-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* !important: the pane has an inline display */
+.bottom-maximized > .split-pane-first,
+.bottom-maximized > .split-divider {
+  display: none !important;
+}
+
+.split-dragging iframe {
+  pointer-events: none;
 }
 
 /* Console */
@@ -1551,4 +1569,582 @@ body {
 .stats-empty-hint {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+/* ============================================================================
+   Dashboards (toolbar menu, bottom tabs, sandboxed host, pop-up window)
+   ============================================================================ */
+.dashboard-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.dashboard-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-color);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.dashboard-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 220px;
+  max-width: 300px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  padding: 4px 0;
+  z-index: 200;
+}
+
+.dashboard-dropdown-section {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+  padding: 4px 12px 2px;
+}
+
+.dashboard-dropdown-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dashboard-dropdown-item:hover {
+  background: var(--bg-tertiary);
+}
+
+.dashboard-dropdown-item.active {
+  color: var(--accent-color);
+  font-weight: 600;
+}
+
+.dashboard-dropdown-item.danger {
+  color: var(--error-color);
+}
+
+.dashboard-item-hint {
+  margin-left: auto;
+  opacity: 0.6;
+}
+
+.dashboard-dropdown-sep {
+  height: 1px;
+  background: var(--border-color);
+  margin: 4px 0;
+}
+
+.dashboard-tab-btn,
+.saved-plot-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dashboard-tab {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--panel-bg);
+}
+
+.dashboard-tab-bar,
+.dashboard-popup-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+  min-height: 32px;
+}
+
+.dashboard-tab-title,
+.dashboard-popup-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dashboard-tab-notice {
+  font-size: 11px;
+  color: var(--warning-color);
+}
+
+.dashboard-tab-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.dashboard-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.dashboard-bar-btn:hover {
+  background: var(--bg-tertiary);
+}
+
+.dashboard-bar-btn.active {
+  border-color: var(--accent-color);
+  color: var(--accent-color);
+}
+
+.dashboard-bar-btn.primary {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: #ffffff;
+}
+
+.dashboard-host-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+}
+
+.dashboard-iframe {
+  width: 100%;
+  height: 100%;
+  flex: 1;
+  border: none;
+  background: var(--bg-primary);
+}
+
+.dashboard-empty,
+.dashboard-popped-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.dashboard-popped-buttons {
+  display: flex;
+  gap: 8px;
+}
+
+.dashboard-popup-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.dashboard-popup-status {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dashboard-popup-status.state-solved {
+  color: var(--success-color);
+  background: var(--success-bg);
+}
+
+.dashboard-popup-status.state-failed {
+  color: var(--error-color);
+  background: var(--error-bg);
+}
+
+/* Saved diagrams and saved plots (Phase 4) */
+.diagram-selector-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.diagram-selector-bar select {
+  font-size: 12px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+}
+
+.diagram-save-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.diagram-save-input {
+  width: 120px;
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--accent-color);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+}
+
+.diagram-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  font-size: 11px;
+  border: 1px solid var(--border-color);
+  border-radius: 3px;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.diagram-pin-btn:hover {
+  background: var(--bg-tertiary);
+}
+
+.saved-diagram-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.saved-plotly-host {
+  flex: 1;
+  min-height: 180px;
+  padding: 6px;
+}
+
+/* Add Dashboard modal dialog (Phase 6) */
+.dash-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 16px;
+}
+
+.dash-modal {
+  width: min(760px, 95vw);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.3);
+  overflow: hidden;
+}
+
+.dash-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.dash-modal-header h2 {
+  font-size: 15px;
+  margin: 0;
+}
+
+.dash-modal-close {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 4px;
+}
+
+.dash-modal-close:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.dash-modal-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  padding: 0 12px;
+  gap: 4px;
+}
+
+.dash-modal-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dash-modal-tab.active {
+  color: var(--accent-color);
+  border-bottom-color: var(--accent-color);
+}
+
+.dash-modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dash-field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dash-field-row input {
+  flex: 1;
+  max-width: 240px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.dash-field-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.dash-field-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dash-route-ai,
+.dash-route-template,
+.dash-route-import {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dash-route-ai textarea,
+.dash-route-template textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.dash-code-box {
+  font-family: 'Menlo', 'Monaco', 'Courier New', monospace;
+  font-size: 11px !important;
+}
+
+.dash-options-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 12px;
+}
+
+.dash-options-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.dash-template-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.dash-template-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.dash-template-card strong {
+  font-size: 12px;
+}
+
+.dash-template-card span {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.dash-template-card.active {
+  border-color: var(--accent-color);
+  background: color-mix(in srgb, var(--accent-color) 10%, var(--bg-secondary));
+}
+
+.dash-dropzone {
+  border: 2px dashed var(--border-color);
+  border-radius: 8px;
+  padding: 28px 16px;
+  text-align: center;
+  cursor: pointer;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.dash-dropzone:hover {
+  border-color: var(--accent-color);
+  color: var(--text-primary);
+}
+
+.dash-dropzone-meta {
+  font-size: 11px;
+  color: var(--accent-color);
+}
+
+.dash-check-box {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 12px;
+  background: var(--bg-secondary);
+}
+
+.dash-check-box.has-errors {
+  border-color: var(--error-color);
+}
+
+.dash-check-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dash-check-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--success-color);
+  font-weight: 600;
+}
+
+.dash-check-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning-color);
+  font-weight: 600;
+}
+
+.dash-check-list {
+  margin: 8px 0 0 18px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dash-check-list .sev-error strong {
+  color: var(--error-color);
+}
+
+.dash-check-list .sev-warning strong {
+  color: var(--warning-color);
+}
+
+.dash-check-sugg {
+  color: var(--text-secondary);
+}
+
+.dash-modal-error {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--error-bg);
+  color: var(--error-color);
+  font-size: 12px;
+}
+
+.dash-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 6px;
 }

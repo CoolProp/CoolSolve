@@ -19,6 +19,8 @@
 #include "coolsolve/zip_bundle.h"
 #include "coolsolve/diagram/engine.h"
 #include "coolsolve/diagram/states.h"
+#include "coolsolve/dashboard.h"
+#include "coolsolve/model_inputs.h"
 
 #include <httplib.h>
 #include "CoolProp.h"
@@ -37,6 +39,7 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <random>
+#include <regex>
 #include <set>
 #include <numeric>
 #include <algorithm>
@@ -107,23 +110,70 @@ static std::string base64Decode(const std::string& encoded) {
     return out;
 }
 
+// Lower-case copy (host names and file names are compared case-insensitively).
+static std::string toLowerCopy(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
+    return s;
+}
+
 // ============================================================================
 // MIME type helper
 // ============================================================================
 static std::string getMimeType(const std::string& path) {
-    if (endsWith(path, ".html")) return "text/html";
-    if (endsWith(path, ".css"))  return "text/css";
-    if (endsWith(path, ".js"))   return "application/javascript";
-    if (endsWith(path, ".mjs"))  return "application/javascript";
-    if (endsWith(path, ".json")) return "application/json";
-    if (endsWith(path, ".svg"))  return "image/svg+xml";
-    if (endsWith(path, ".png"))  return "image/png";
-    if (endsWith(path, ".ico"))  return "image/x-icon";
-    if (endsWith(path, ".woff")) return "font/woff";
-    if (endsWith(path, ".woff2")) return "font/woff2";
-    if (endsWith(path, ".ttf")) return "font/ttf";
-    if (endsWith(path, ".map")) return "application/json";
+    const std::string p = toLowerCopy(path);
+    if (endsWith(p, ".html")) return "text/html";
+    if (endsWith(p, ".css"))  return "text/css";
+    if (endsWith(p, ".js"))   return "application/javascript";
+    if (endsWith(p, ".mjs"))  return "application/javascript";
+    if (endsWith(p, ".json")) return "application/json";
+    if (endsWith(p, ".svg"))  return "image/svg+xml";
+    if (endsWith(p, ".png"))  return "image/png";
+    if (endsWith(p, ".jpg") || endsWith(p, ".jpeg")) return "image/jpeg";
+    if (endsWith(p, ".webp")) return "image/webp";
+    if (endsWith(p, ".ico"))  return "image/x-icon";
+    if (endsWith(p, ".woff")) return "font/woff";
+    if (endsWith(p, ".woff2")) return "font/woff2";
+    if (endsWith(p, ".ttf")) return "font/ttf";
+    if (endsWith(p, ".map")) return "application/json";
     return "application/octet-stream";
+}
+
+// ============================================================================
+// Dashboard files
+// ============================================================================
+static constexpr std::size_t kMaxDashboardAssetBytes = std::size_t(10) << 20;
+
+// An asset name is also written into JSON answers: it must be UTF-8 text without control characters.
+static bool isAcceptedAssetName(const std::string& file) {
+    if (!isValidDashboardAssetName(file)) return false;
+    if (std::any_of(file.begin(), file.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; })) return false;
+    try {
+        checkUtf8Text("asset name", file);
+    } catch (const ZipBundleError&) {
+        return false;
+    }
+    return true;
+}
+
+// plots.json: {"plots": [...]} or the bare array; each plot has a usable string "id" and, if any, a string "title".
+static void checkSavedPlots(const json& doc) {
+    const json& plots = doc.is_object() && doc.contains("plots") ? doc["plots"] : doc;
+    if (!plots.is_array()) throw std::runtime_error("Expected {\"plots\": [...]}");
+    for (const auto& p : plots) {
+        if (!p.is_object() || !p.contains("id") || !p["id"].is_string() ||
+            !isValidDashboardName(p["id"].get<std::string>()) || (p.contains("title") && !p["title"].is_string()))
+            throw std::runtime_error("Each saved plot is an object with a string \"id\" (letters, digits, '_' or "
+                                     "'-') and, if any, a string \"title\"");
+    }
+}
+
+static bool isSavedPlotsText(const std::string& text) {
+    try {
+        checkSavedPlots(json::parse(text));
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
 }
 
 // ============================================================================
@@ -138,19 +188,33 @@ struct InferredVariable {
     bool isArray = false;
 };
 
+/// Verdict of the last solve, after the verification of its solution: the status of the dashboard data.
+struct SolveVerdict {
+    std::string state;     ///< "solved" or "failed"; empty until a solve has ended.
+    std::string message;
+    std::string solvedAt;  ///< ISO 8601 UTC.
+};
+
 // ============================================================================
 // Snapshot for Back button (one-level undo for model loading)
 // ============================================================================
 struct SessionSnapshot {
     std::string eescodeContent;
+    std::string solvedCode;
     std::string initialsContent;
     std::string solContent;
     std::string confContent;
     std::string openFilePath;
     std::string modelName;
+    std::string modelTitle;
     std::string libraryId;
     std::string debugDir;
     bool hasResult = false;
+    SolveVerdict verdict;
+    std::string parametricResult;
+    std::string integralResult;
+    std::string integralCSV;
+    std::string integralCsvName;
     SolveResult lastResult;
     CoolSolveRunner::PipelineTiming lastTiming;
     std::vector<InferredVariable> inferredVariables;
@@ -161,15 +225,23 @@ struct SessionSnapshot {
     bool latexReportAvailable = false;
     std::string diagramDefinitions;
     json diagramStates;
+    std::map<std::string, std::string> dashboards;
+    std::map<std::string, std::string> dashboardAssets;
+    std::string savedPlots;
 };
 
 // ============================================================================
 // Session state
 // ============================================================================
 struct Session {
-    std::string eescodeContent;                 // Current .eescode source
+    std::string sessionId;                      // 32-hex-char session identifier (for /d/{sid}/... and BroadcastChannel)
+    // The model source and the last .sol output are replaced by requests and the solve thread while
+    // others read them: only through eescode()/sol(), which copy under textMutex.
+    mutable std::mutex textMutex;
+    std::string eescodeText;                    // Current .eescode source
+    std::string solvedCode;                     // The source of the last solve, or of the model as loaded (with its .sol)
+    std::string solText;                        // Last .sol output
     std::string initialsContent;                // Current .initials content
-    std::string solContent;                     // Last .sol output
     std::string confContent;                    // coolsolve.conf content
 
     // Lookup tables: table name → CSV content (no path, pure data)
@@ -181,6 +253,7 @@ struct Session {
     
     std::string openFilePath;                   // Path of currently open .eescode file
     std::string modelName;                      // User-facing model name (for ZIP filename and page title)
+    std::string modelTitle;                     // Title of a library model, empty otherwise
     std::string libraryId;                      // ID ("CSL-0012") when the model was opened from the library
     std::chrono::steady_clock::time_point lastAccess = std::chrono::steady_clock::now();  // SessionManager only
     
@@ -201,6 +274,7 @@ struct Session {
     CoolSolveRunner::PipelineTiming lastTiming;
     DiagnosticCollector lastDiagnostics;
     bool hasResult = false;
+    SolveVerdict verdict;
     
     // Inferred variable data (for thermodynamic diagrams)
     std::vector<InferredVariable> inferredVariables;
@@ -234,16 +308,106 @@ struct Session {
     // The thermodynamic states of the last solved model by fluid (diagram/states.h, GET /api/v1/diagram/states):
     // computed with the inferred variables, kept and reset with them; under diagramMutex
     json diagramStates;
-    
+
+    // Dashboards (`dashboards/*.html`, `dashboards/assets/*`) and saved plots (`plots.json`).
+    std::mutex dashboardMutex;
+    std::map<std::string, std::string> dashboards;       // name -> HTML source
+    std::map<std::string, std::string> dashboardAssets;  // filename -> raw bytes
+    std::string savedPlots;                              // JSON text of plots.json
+
+    std::string eescode() const {
+        std::lock_guard<std::mutex> lock(textMutex);
+        return eescodeText;
+    }
+    void setEescode(std::string text) {
+        std::lock_guard<std::mutex> lock(textMutex);
+        eescodeText = std::move(text);
+    }
+    void setSolvedCode(std::string text) {
+        std::lock_guard<std::mutex> lock(textMutex);
+        solvedCode = std::move(text);
+    }
+    /// The source of a model that is opened: its .sol, if any, belongs to it.
+    void loadEescode(const std::string& text) {
+        setEescode(text);
+        setSolvedCode(text);
+    }
+    bool changedSinceSolve() const {
+        std::lock_guard<std::mutex> lock(textMutex);
+        return eescodeText != solvedCode;
+    }
+    std::string sol() const {
+        std::lock_guard<std::mutex> lock(textMutex);
+        return solText;
+    }
+    void setSol(std::string text) {
+        std::lock_guard<std::mutex> lock(textMutex);
+        solText = std::move(text);
+    }
+
+    // Drop everything that belongs to the current model (New, Open, library open). The caller saves
+    // the Back snapshot first and sets the new model's content afterwards.
+    void clearModel() {
+        loadEescode({});
+        setSol({});
+        initialsContent.clear();
+        confContent.clear();
+        openFilePath.clear();
+        modelName.clear();
+        modelTitle.clear();
+        libraryId.clear();
+        debugDir.clear();
+        // Lookup tables must not accumulate when the user opens another model.
+        lookupTableCSVs.clear();
+        projectFiles.clear();
+        inferredVariables.clear();
+        modelFluids.clear();
+        latexReportContent.clear();
+        latexReportAvailable = false;
+        {
+            std::lock_guard<std::mutex> lock(diagramMutex);
+            diagramDefinitions.clear();
+            diagramStates = json();
+        }
+        {
+            std::lock_guard<std::mutex> lock(dashboardMutex);
+            dashboards.clear();
+            dashboardAssets.clear();
+            savedPlots.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(resultMutex);
+            hasResult = false;
+            lastResult = SolveResult{};
+            lastTiming = CoolSolveRunner::PipelineTiming{};
+            verdict = {};
+        }
+        {
+            std::lock_guard<std::mutex> lock(integralMutex);
+            lastIntegralResult.clear();
+            lastIntegralCSV.clear();
+            lastIntegralCsvName.clear();
+        }
+        {
+            std::lock_guard<std::mutex> lock(parametricMutex);
+            lastParametricResult.clear();
+        }
+    }
+
     // Save current state as snapshot (for Back button)
     void saveSnapshot() {
         auto snap = std::make_unique<SessionSnapshot>();
-        snap->eescodeContent = eescodeContent;
+        snap->eescodeContent = eescode();
+        {
+            std::lock_guard<std::mutex> lock(textMutex);
+            snap->solvedCode = solvedCode;
+        }
         snap->initialsContent = initialsContent;
-        snap->solContent = solContent;
+        snap->solContent = sol();
         snap->confContent = confContent;
         snap->openFilePath = openFilePath;
         snap->modelName = modelName;
+        snap->modelTitle = modelTitle;
         snap->libraryId = libraryId;
         snap->debugDir = debugDir;
         snap->inferredVariables = inferredVariables;
@@ -258,12 +422,29 @@ struct Session {
             snap->diagramStates = diagramStates;
         }
         {
+            std::lock_guard<std::mutex> lock(dashboardMutex);
+            snap->dashboards = dashboards;
+            snap->dashboardAssets = dashboardAssets;
+            snap->savedPlots = savedPlots;
+        }
+        {
             std::lock_guard<std::mutex> lock(resultMutex);
             snap->hasResult = hasResult;
+            snap->verdict = verdict;
             if (hasResult) {
                 snap->lastResult = lastResult;
                 snap->lastTiming = lastTiming;
             }
+        }
+        {
+            std::lock_guard<std::mutex> lock(integralMutex);
+            snap->integralResult = lastIntegralResult;
+            snap->integralCSV = lastIntegralCSV;
+            snap->integralCsvName = lastIntegralCsvName;
+        }
+        {
+            std::lock_guard<std::mutex> lock(parametricMutex);
+            snap->parametricResult = lastParametricResult;
         }
         previousState = std::move(snap);
     }
@@ -271,12 +452,14 @@ struct Session {
     // Restore state from snapshot (Back button)
     bool restoreSnapshot() {
         if (!previousState) return false;
-        eescodeContent = previousState->eescodeContent;
+        setEescode(previousState->eescodeContent);
+        setSolvedCode(previousState->solvedCode);
         initialsContent = previousState->initialsContent;
-        solContent = previousState->solContent;
+        setSol(previousState->solContent);
         confContent = previousState->confContent;
         openFilePath = previousState->openFilePath;
         modelName = previousState->modelName;
+        modelTitle = previousState->modelTitle;
         libraryId = previousState->libraryId;
         debugDir = previousState->debugDir;
         inferredVariables = previousState->inferredVariables;
@@ -291,8 +474,15 @@ struct Session {
             diagramStates = previousState->diagramStates;
         }
         {
+            std::lock_guard<std::mutex> lock(dashboardMutex);
+            dashboards = previousState->dashboards;
+            dashboardAssets = previousState->dashboardAssets;
+            savedPlots = previousState->savedPlots;
+        }
+        {
             std::lock_guard<std::mutex> lock(resultMutex);
             hasResult = previousState->hasResult;
+            verdict = previousState->verdict;
             if (previousState->hasResult) {
                 lastResult = previousState->lastResult;
                 lastTiming = previousState->lastTiming;
@@ -300,6 +490,16 @@ struct Session {
                 lastResult = SolveResult{};
                 lastTiming = CoolSolveRunner::PipelineTiming{};
             }
+        }
+        {
+            std::lock_guard<std::mutex> lock(integralMutex);
+            lastIntegralResult = previousState->integralResult;
+            lastIntegralCSV = previousState->integralCSV;
+            lastIntegralCsvName = previousState->integralCsvName;
+        }
+        {
+            std::lock_guard<std::mutex> lock(parametricMutex);
+            lastParametricResult = previousState->parametricResult;
         }
         previousState.reset();
         return true;
@@ -367,6 +567,7 @@ public:
         auto it = sessions_.find(sessionId);
         if (it == sessions_.end()) {
             auto s = std::make_shared<Session>();
+            s->sessionId = sessionId;
             s->tempDir = fs::temp_directory_path() / "coolsolve_sessions" / sessionId;
             fs::create_directories(s->tempDir);
             it = sessions_.emplace(sessionId, std::move(s)).first;
@@ -376,6 +577,14 @@ public:
         std::shared_ptr<Session> session = it->second;
         sweepIdle(now);
         return session;
+    }
+
+    std::shared_ptr<Session> find(const std::string& sessionId) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = sessions_.find(sessionId);
+        if (it == sessions_.end()) return nullptr;
+        it->second->lastAccess = std::chrono::steady_clock::now();
+        return it->second;
     }
 };
 
@@ -443,10 +652,15 @@ static std::string getClientIP(const httplib::Request& req) {
 // Cross-site request guard
 // ============================================================================
 
-// Lower-case copy (host names and file names are compared case-insensitively).
-static std::string toLowerCopy(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
-    return s;
+/// The host the browser used according to X-Forwarded-Host, empty without one. A chain of
+/// proxies lists several: the first one is the browser's.
+static std::string forwardedHost(const httplib::Request& req) {
+    std::string forwarded = req.get_header_value("X-Forwarded-Host");
+    const auto comma = forwarded.find(',');
+    if (comma != std::string::npos) forwarded.erase(comma);
+    const auto b = forwarded.find_first_not_of(" \t");
+    const auto e = forwarded.find_last_not_of(" \t");
+    return b == std::string::npos ? std::string() : forwarded.substr(b, e - b + 1);
 }
 
 /// True when the request was not sent by a page of another web site.
@@ -469,14 +683,7 @@ static bool isSameOriginRequest(const httplib::Request& req) {
     if (originHost.empty()) return false;
 
     if (toLowerCopy(req.get_header_value("Host")) == originHost) return true;
-    // X-Forwarded-Host may list several proxies: the first one is the host the browser used
-    std::string forwarded = req.get_header_value("X-Forwarded-Host");
-    const auto comma = forwarded.find(',');
-    if (comma != std::string::npos) forwarded.erase(comma);
-    const auto b = forwarded.find_first_not_of(" \t");
-    const auto e = forwarded.find_last_not_of(" \t");
-    if (b == std::string::npos) return false;
-    return toLowerCopy(forwarded.substr(b, e - b + 1)) == originHost;
+    return toLowerCopy(forwardedHost(req)) == originHost;
 }
 
 /// Host name of a Host header value, lower case: "Example.com:8550" -> "example.com",
@@ -583,11 +790,76 @@ static std::string pickMainEescode(const std::map<std::string, std::string>& fil
 }
 
 static std::string readFileToString(const std::string& path) {
-    std::ifstream f(path);
+    std::ifstream f(path, std::ios::binary);
     if (!f.is_open()) return "";
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
+}
+
+// ============================================================================
+// Helpers: Load diagrams.json, plots.json, dashboards/*.html, dashboards/assets/* from disk
+// ============================================================================
+struct DashboardFiles {
+    std::map<std::string, std::string> html;    // name -> source
+    std::map<std::string, std::string> assets;  // filename -> raw bytes
+};
+
+// dashboards/*.html and dashboards/assets/* of the model folder `dir`. What cannot be read or served
+// is left out: an unreadable folder must not stop the model from opening.
+static DashboardFiles readDashboardFolder(const fs::path& dir) {
+    DashboardFiles files;
+    const fs::path dashDir = dir / "dashboards";
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dashDir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        auto p = entry.path();
+        if (toLowerCopy(p.extension().string()) != ".html") continue;
+        std::string name = p.stem().string();
+        if (!isValidDashboardName(name)) continue;
+        std::string html = readFileToString(p.string());
+        try {
+            checkUtf8Text(p.filename().string(), html);
+            files.html[name] = std::move(html);
+        } catch (const ZipBundleError&) {}
+    }
+    for (const auto& entry : fs::directory_iterator(dashDir / "assets", ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        std::string fname = entry.path().filename().string();
+        if (!isAcceptedAssetName(fname)) continue;
+        files.assets[fname] = readFileToString(entry.path().string());
+    }
+    return files;
+}
+
+static void loadDashboardsFromDisk(Session& session, const fs::path& dir) {
+    if (dir.empty() || !fs::exists(dir) || !fs::is_directory(dir)) return;
+
+    // diagrams.json
+    fs::path diagPath = dir / "diagrams.json";
+    if (fs::is_regular_file(diagPath)) {
+        std::string txt = readFileToString(diagPath.string());
+        try {
+            diagram::checkDefinitions(json::parse(txt));
+            std::lock_guard<std::mutex> lock(session.diagramMutex);
+            session.diagramDefinitions = txt;
+        } catch (...) {}
+    }
+
+    // plots.json
+    fs::path plotsPath = dir / "plots.json";
+    if (fs::is_regular_file(plotsPath)) {
+        std::string txt = readFileToString(plotsPath.string());
+        if (isSavedPlotsText(txt)) {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            session.savedPlots = txt;
+        }
+    }
+
+    DashboardFiles files = readDashboardFolder(dir);
+    std::lock_guard<std::mutex> lock(session.dashboardMutex);
+    session.dashboards = std::move(files.html);
+    session.dashboardAssets = std::move(files.assets);
 }
 
 // ============================================================================
@@ -619,7 +891,7 @@ static void discoverCompanionFiles(Session& session) {
     // .sol
     fs::path solPath = dir / (stem + ".sol");
     if (fs::exists(solPath)) {
-        session.solContent = readFileToString(solPath.string());
+        session.setSol(readFileToString(solPath.string()));
     }
     
     // coolsolve.conf
@@ -647,6 +919,9 @@ static void discoverCompanionFiles(Session& session) {
             session.lookupTableCSVs[tableName] = readFileToString(p.string());
         }
     }
+
+    // Companion diagrams.json, plots.json, dashboards/*.html, dashboards/assets/*
+    loadDashboardsFromDisk(session, dir);
 }
 
 // ============================================================================
@@ -657,29 +932,7 @@ static void discoverCompanionFiles(Session& session) {
 // content. Shared by "open a file from disk" and "open a library model".
 static void beginModel(Session& session) {
     session.saveSnapshot();
-    session.initialsContent.clear();
-    session.solContent.clear();
-    session.confContent.clear();
-    session.debugDir.clear();
-    // Lookup tables must not accumulate when the user opens another model.
-    session.lookupTableCSVs.clear();
-    session.projectFiles.clear();
-    session.libraryId.clear();
-    {
-        std::lock_guard<std::mutex> lock(session.diagramMutex);
-        session.diagramDefinitions.clear();
-    }
-    {
-        std::lock_guard<std::mutex> lock(session.resultMutex);
-        session.hasResult = false;
-        session.lastResult = SolveResult{};
-    }
-    {
-        std::lock_guard<std::mutex> lock(session.integralMutex);
-        session.lastIntegralResult.clear();
-        session.lastIntegralCSV.clear();
-        session.lastIntegralCsvName.clear();
-    }
+    session.clearModel();
 }
 
 // ============================================================================
@@ -739,12 +992,29 @@ static json includesToJSON(const std::vector<IncludeInfo>& includes) {
 static void loadLibraryModelInto(Session& session, const LibraryModel& model) {
     session.libraryId = model.id;
     session.modelName = fs::path(model.file).stem().string();
-    session.eescodeContent = model.eescode;
+    session.modelTitle = model.title;
+    session.loadEescode(model.eescode);
     session.initialsContent = model.initials;
-    session.solContent = model.sol;
+    session.setSol(model.sol);
     session.confContent = model.conf;
     session.lookupTableCSVs = model.tables;
     session.openFilePath.clear();  // the model lives in the binary, not on disk
+    {
+        std::lock_guard<std::mutex> lock(session.diagramMutex);
+        session.diagramDefinitions.clear();
+        if (!model.diagramsJson.empty()) {
+            try {
+                diagram::checkDefinitions(json::parse(model.diagramsJson));
+                session.diagramDefinitions = model.diagramsJson;
+            } catch (...) {}
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(session.dashboardMutex);
+        session.savedPlots = isSavedPlotsText(model.plotsJson) ? model.plotsJson : std::string();
+        session.dashboards = model.dashboards;
+        session.dashboardAssets = model.dashboardAssets;
+    }
 }
 
 // ============================================================================
@@ -964,6 +1234,9 @@ int startServer(const ServerOptions& options) {
         return sessionMgr.getOrCreate(sid);
     };
     
+    // No request is larger than the largest project ZIP
+    svr.set_payload_max_length(kZipBundleMaxBytes);
+
     // CoolProp warmup state
     std::atomic<bool> coolpropReady{false};
     
@@ -1078,10 +1351,11 @@ int startServer(const ServerOptions& options) {
     svr.Get("/api/v1/files/eescode", [&](const httplib::Request& req, httplib::Response& res) {
         auto& session = *getSession(req, res);
         json j = {
-            {"content", session.eescodeContent},
+            {"content", session.eescode()},
             {"filePath", session.openFilePath},
             {"modelName", session.modelName},
-            {"libraryId", session.libraryId}
+            {"libraryId", session.libraryId},
+            {"changedSinceSolve", session.changedSinceSolve()}
         };
         res.set_content(j.dump(), "application/json");
     });
@@ -1091,7 +1365,7 @@ int startServer(const ServerOptions& options) {
         auto& session = *getSession(req, res);
         try {
             auto body = json::parse(req.body);
-            session.eescodeContent = body.value("content", "");
+            session.setEescode(body.value("content", ""));
             json j = {{"success", true}};
             res.set_content(j.dump(), "application/json");
         } catch (const std::exception& e) {
@@ -1126,7 +1400,7 @@ int startServer(const ServerOptions& options) {
     // GET /api/v1/files/sol - Get .sol content
     svr.Get("/api/v1/files/sol", [&](const httplib::Request& req, httplib::Response& res) {
         auto& session = *getSession(req, res);
-        json j = {{"content", session.solContent}};
+        json j = {{"content", session.sol()}};
         res.set_content(j.dump(), "application/json");
     });
     
@@ -1177,7 +1451,7 @@ int startServer(const ServerOptions& options) {
             beginModel(session);
             session.openFilePath = filePath;
             session.modelName = fs::path(filePath).stem().string();
-            session.eescodeContent = readFileToString(filePath);
+            session.loadEescode(readFileToString(filePath));
 
             // Auto-discover companion files
             discoverCompanionFiles(session);
@@ -1187,7 +1461,7 @@ int startServer(const ServerOptions& options) {
                 {"filePath", filePath},
                 {"modelName", session.modelName},
                 {"hasInitials", !session.initialsContent.empty()},
-                {"hasSol", !session.solContent.empty()},
+                {"hasSol", !session.sol().empty()},
                 {"hasConf", !session.confContent.empty()}
             };
             res.set_content(j.dump(), "application/json");
@@ -1203,7 +1477,7 @@ int startServer(const ServerOptions& options) {
     // ================================================================
     svr.Post("/api/v1/new", [&](const httplib::Request& req, httplib::Response& res) {
         auto& session = *getSession(req, res);
-        bool hadContent = !session.eescodeContent.empty();
+        bool hadContent = !session.eescode().empty();
         
         // Save snapshot for Back button (if there was content)
         if (hadContent) {
@@ -1211,55 +1485,11 @@ int startServer(const ServerOptions& options) {
         }
         
         // Clear all model state
-        session.eescodeContent.clear();
-        session.initialsContent.clear();
-        session.solContent.clear();
-        session.confContent.clear();
-        session.openFilePath.clear();
-        session.libraryId.clear();
-        session.modelName.clear();
-        // Clear lookup tables — otherwise they leak from the previous model
-        // into the "new" empty session and reappear in the GUI as soon as
-        // the table list is refreshed (e.g. after creating a new table).
-        session.lookupTableCSVs.clear();
-        session.projectFiles.clear();
-        {
-            std::lock_guard<std::mutex> lock(session.diagramMutex);
-            session.diagramDefinitions.clear();
-        }
-
-        // Clear debug
         if (!session.debugDir.empty()) {
             std::error_code ec;
             fs::remove_all(session.debugDir, ec);
-            session.debugDir.clear();
         }
-        
-        // Clear solve result
-        {
-            std::lock_guard<std::mutex> lock(session.resultMutex);
-            session.hasResult = false;
-            session.lastResult = SolveResult{};
-            session.lastTiming = CoolSolveRunner::PipelineTiming{};
-        }
-        {
-            std::lock_guard<std::mutex> lock(session.integralMutex);
-            session.lastIntegralResult.clear();
-            session.lastIntegralCSV.clear();
-            session.lastIntegralCsvName.clear();
-        }
-
-        // Clear inference data
-        session.inferredVariables.clear();
-        session.modelFluids.clear();
-        {
-            std::lock_guard<std::mutex> lock(session.diagramMutex);
-            session.diagramStates = json();
-        }
-        
-        // Clear LaTeX report
-        session.latexReportContent.clear();
-        session.latexReportAvailable = false;
+        session.clearModel();
         
         json j = {{"success", true}, {"hadContent", hadContent}};
         res.set_content(j.dump(), "application/json");
@@ -1311,7 +1541,7 @@ int startServer(const ServerOptions& options) {
         auto& session = *getSession(req, res);
         try {
             auto body = json::parse(req.body);
-            std::string source = body.value("source", session.eescodeContent);
+            std::string source = body.value("source", session.eescode());
             
             EESParser parser;
             parser.setIncludeResolver(includeResolverFor(session));
@@ -1345,35 +1575,10 @@ int startServer(const ServerOptions& options) {
                     // Non-fatal: inference failure shouldn't block parse results
                 }
                 
-                // Detect imposed variables: equations of the form `var = number`
-                // These are candidates for parametric sensitivity analysis.
-                std::set<std::string, CaseInsensitiveLess> imposedVars;
-                std::map<std::string, double, CaseInsensitiveLess> imposedValues;
-                for (const auto& eq : ir.getEquations()) {
-                    if (!eq.lhs || !eq.rhs) continue;
-                    // Check: LHS is a plain variable, RHS is a number (or -number)
-                    if (eq.lhs->is<Variable>()) {
-                        const auto& var = eq.lhs->as<Variable>();
-                        if (var.indices.empty()) {  // scalar only
-                            double val = 0.0;
-                            bool isImposed = false;
-                            if (eq.rhs->is<NumberLiteral>()) {
-                                val = eq.rhs->as<NumberLiteral>().value;
-                                isImposed = true;
-                            } else if (eq.rhs->is<UnaryOp>()) {
-                                const auto& uop = eq.rhs->as<UnaryOp>();
-                                if (uop.op == "-" && uop.operand && uop.operand->is<NumberLiteral>()) {
-                                    val = -uop.operand->as<NumberLiteral>().value;
-                                    isImposed = true;
-                                }
-                            }
-                            if (isImposed) {
-                                imposedVars.insert(var.name);
-                                imposedValues[var.name] = val;
-                            }
-                        }
-                    }
-                }
+                // Detect directly defined constant inputs using shared findModelInputs() (§7.1):
+                // numeric scalars & constant-index array elements are sweepable (`isImposed`),
+                // string constants are exposed as string inputs for dashboards.
+                const auto modelInputs = findModelInputs(ir, source);
                 
                 // Extract model fluids from inference
                 std::set<std::string> fluidSet;
@@ -1412,9 +1617,15 @@ int startServer(const ServerOptions& options) {
                             varObj["unitSource"] = "";
                         }
                         // Is this variable directly imposed (var = constant)?
-                        varObj["isImposed"] = imposedVars.count(name) > 0;
-                        if (imposedVars.count(name) > 0) {
-                            varObj["imposedValue"] = imposedValues[name];
+                        const ModelInput* inp = findModelInputByName(modelInputs, name);
+                        varObj["isImposed"] = (inp != nullptr && !inp->isString);
+                        if (inp && !inp->isString) {
+                            varObj["imposedValue"] = inp->numericValue;
+                        }
+                        if (inp && inp->isString) {
+                            varObj["isStringInput"] = true;
+                            varObj["imposedStringValue"] = inp->stringValue;
+                            if (!inp->options.empty()) varObj["stringOptions"] = inp->options;
                         }
                         variables.push_back(varObj);
                         if (!info.inferredFluid.empty()) {
@@ -1469,7 +1680,7 @@ int startServer(const ServerOptions& options) {
         
         try {
             // Parse optional body overrides
-            std::string eesSource = session.eescodeContent;
+            std::string eesSource = session.eescode();
             std::string initials = session.initialsContent;
             bool enableTracing = false;
             bool deepSearch = false;
@@ -1490,7 +1701,8 @@ int startServer(const ServerOptions& options) {
             }
             
             // Clear previous debug output and .sol before new solve
-            session.solContent.clear();
+            session.setSol({});
+            session.setSolvedCode(eesSource);
             session.latexReportContent.clear();
             session.latexReportAvailable = false;
             if (!session.debugDir.empty()) {
@@ -1502,6 +1714,7 @@ int startServer(const ServerOptions& options) {
                 std::lock_guard<std::mutex> lock(session.resultMutex);
                 session.hasResult = false;
                 session.lastResult = SolveResult{};
+                session.verdict = {};
             }
             {
                 // A new solve supersedes any previous integral trajectory
@@ -1583,6 +1796,13 @@ int startServer(const ServerOptions& options) {
                     entry.clientIp = usageClientIp;
                     entry.version = COOLSOLVE_VERSION;
                     appendUsageLog(usageLogPath, entry);
+                };
+
+                // Stored before the final event, so that the dashboard data requested on it see it
+                auto setVerdict = [&session](bool solved, std::string message) {
+                    std::lock_guard<std::mutex> lock(session.resultMutex);
+                    session.verdict = {solved ? "solved" : "failed", std::move(message),
+                                       formatUtcTimestamp(std::time(nullptr))};
                 };
 
                 try {
@@ -1690,6 +1910,7 @@ int startServer(const ServerOptions& options) {
                         finalEvt["type"] = "error";
                         finalEvt["message"] = errMsg.str();
                         finalEvt["result"] = resultJson;
+                        setVerdict(false, errMsg.str());
                         session.addProgressEvent(finalEvt.dump());
 
                         logAttempt("parse_error", -1, -1);
@@ -1793,7 +2014,7 @@ int startServer(const ServerOptions& options) {
                         for (const auto& [name, val] : solveResult.stringVariables) {
                             solStream << name << " = '" << val << "'\n";
                         }
-                        session.solContent = solStream.str();
+                        session.setSol(solStream.str());
                     }
                     
                     // Generate LaTeX report if enabled (lightweight string generation only)
@@ -1891,6 +2112,13 @@ int startServer(const ServerOptions& options) {
                     finalEvt["type"] = solutionValid ? "done" : "error";
                     finalEvt["message"] = solutionValid ? "Solve completed successfully" : "Solve failed";
                     finalEvt["result"] = resultJson;
+                    if (solutionValid) {
+                        setVerdict(true, "Solved in " + std::to_string(static_cast<int>(
+                                             std::round(runner.getTiming().total_time_ms))) + " ms");
+                    } else {
+                        const std::string error = resultJson.value("errorMessage", "");
+                        setVerdict(false, error.empty() ? resultJson.value("status", "") : error);
+                    }
                     session.addProgressEvent(finalEvt.dump());
 
                     // Record the attempt in the usage log (success or failure)
@@ -1906,6 +2134,7 @@ int startServer(const ServerOptions& options) {
                     json errEvt;
                     errEvt["type"] = "error";
                     errEvt["message"] = std::string("Solve error: ") + e.what();
+                    setVerdict(false, errEvt["message"]);
                     session.addProgressEvent(errEvt.dump());
                     logAttempt("failed", -1, -1);
                 }
@@ -2073,7 +2302,7 @@ int startServer(const ServerOptions& options) {
             auto body = json::parse(req.body);
             
             // Required parameters
-            std::string eescode = body.value("eescode", session.eescodeContent);
+            std::string eescode = body.value("eescode", session.eescode());
             std::string initials = body.value("initials", session.initialsContent);
             std::string confContent = body.value("conf", session.confContent);
             
@@ -2132,9 +2361,32 @@ int startServer(const ServerOptions& options) {
                 }
             }
             
-            // For each grid point, we modify the eescode by replacing the
-            // imposed equation "var = old_value" with "var = new_value".
-            // This is done via regex replacement in the source text.
+            // For each grid point, the constants of the swept variables are rewritten on the lines where
+            // the parser found them (rewriteModelInputs, shared with POST /api/v1/inputs): parse once,
+            // and refuse the study before its first point when one of them cannot be rewritten.
+            auto parametricIncludes = includeResolverFor(session);
+            EESParser inputParser;
+            inputParser.setIncludeResolver(parametricIncludes);
+            const auto parsedInputs = inputParser.parse(eescode);
+            if (!parsedInputs.success) {
+                res.status = 400;
+                const std::string msg = parsedInputs.errors.empty() ? "Parse error" : parsedInputs.errors[0].message;
+                res.set_content(json{{"error", "Cannot sweep: " + msg}}.dump(), "application/json");
+                return;
+            }
+            const auto inputsIr = std::make_shared<const IR>(IR::fromAST(parsedInputs.program));
+            auto rewritePoint = [](const std::string& source, const IR& ir,
+                                   const std::vector<std::pair<std::string, double>>& overrides) {
+                std::vector<InputUpdate> updates;
+                for (const auto& [name, value] : overrides) updates.push_back({name, false, value, ""});
+                return rewriteModelInputs(source, ir, updates);
+            };
+            if (const auto rw = rewritePoint(eescode, *inputsIr, grid.front().overrides); !rw.ok()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Cannot sweep: " + rw.errors.front()}, {"errors", rw.errors}}.dump(),
+                                "application/json");
+                return;
+            }
             
             // ---- Spiral reordering when updateGuesses is enabled ----
             // Strategy: start from the grid point closest to the original
@@ -2249,12 +2501,12 @@ int startServer(const ServerOptions& options) {
             
             // Snapshot the lookup table CSVs and the included files for safe use in the background thread
             auto parametricLookupCSVs = session.lookupTableCSVs;
-            auto parametricIncludes = includeResolverFor(session);
 
             // Launch parametric study in background thread
             std::thread([sessionPtr, eescode, initials, confContent, 
                          grid, sweeps, tmpDir, tmpEes, tmpConf,
-                         timeoutPerPoint, updateGuesses, parametricLookupCSVs, parametricIncludes]() {
+                         timeoutPerPoint, updateGuesses, parametricLookupCSVs, parametricIncludes,
+                         inputsIr, rewritePoint]() {
                 auto& session = *sessionPtr;
                 
                 session.addProgressEvent("{\"type\":\"start\",\"message\":\"Parametric study started\"}");
@@ -2299,47 +2551,6 @@ int startServer(const ServerOptions& options) {
                 };
                 
                 auto baseInitials = parseInitialsStr(initials);
-                
-                // Helper: replace imposed value in eescode
-                // Uses case-insensitive regex matching for variable name.
-                // We use regex_search + manual string surgery instead of
-                // regex_replace to avoid backreference ambiguity (e.g. "$31"
-                // would be interpreted as group 31 instead of group 3 + "1").
-                auto replaceImposedValue = [](const std::string& source, 
-                                              const std::string& varName, 
-                                              double newValue) -> std::string {
-                    std::string escapedName;
-                    for (char c : varName) {
-                        // every character that is special in a regex, `|` and `\` included: both are
-                        // characters of EES names (K|star, dU\dtau)
-                        if (std::strchr("[](){}.+*?|^$\\", c) != nullptr && c != '\0') {
-                            escapedName += '\\';
-                        }
-                        escapedName += c;
-                    }
-                    std::string pattern = "(^|\\n)(\\s*)" + escapedName + 
-                                          "(\\s*=\\s*)-?[0-9]+\\.?[0-9]*([eE][+-]?[0-9]+)?";
-                    std::regex re(pattern, std::regex_constants::icase);
-                    
-                    std::ostringstream valOss;
-                    valOss << std::setprecision(15) << newValue;
-                    std::string valStr = valOss.str();
-                    
-                    // Manual match-and-replace to avoid $N ambiguity
-                    std::string result;
-                    auto it = source.cbegin();
-                    std::smatch m;
-                    while (std::regex_search(it, source.cend(), m, re)) {
-                        // Append text before match
-                        result.append(it, it + m.position(0));
-                        // Rebuild the matched region with the new value
-                        result += m[1].str() + m[2].str() + varName + m[3].str() + valStr;
-                        it += m.position(0) + m[0].length();
-                    }
-                    // Append remainder
-                    result.append(it, source.cend());
-                    return result;
-                };
                 
                 // ============================================================
                 // Performance optimisation: factor out invariant pipeline
@@ -2417,10 +2628,7 @@ int startServer(const ServerOptions& options) {
                     }
                     
                     // Modify the eescode: replace each imposed value
-                    std::string modifiedEescode = eescode;
-                    for (const auto& [varName, newVal] : gp.overrides) {
-                        modifiedEescode = replaceImposedValue(modifiedEescode, varName, newVal);
-                    }
+                    const std::string modifiedEescode = rewritePoint(eescode, *inputsIr, gp.overrides).eescode;
                     
                     // Write modified eescode
                     writeStringToFile(tmpEes.string(), modifiedEescode);
@@ -2680,13 +2888,14 @@ int startServer(const ServerOptions& options) {
     // ================================================================
     svr.Post("/api/v1/update-guesses", [&](const httplib::Request& req, httplib::Response& res) {
         auto& session = *getSession(req, res);
-        if (session.solContent.empty()) {
+        const std::string solution = session.sol();
+        if (solution.empty()) {
             res.status = 400;
             json j = {{"error", "No solution available to use as guesses"}};
             res.set_content(j.dump(), "application/json");
             return;
         }
-        session.initialsContent = session.solContent;
+        session.initialsContent = solution;
         json j = {{"success", true}};
         res.set_content(j.dump(), "application/json");
     });
@@ -2963,6 +3172,905 @@ int startServer(const ServerOptions& options) {
     });
 
     // ================================================================
+    // Dashboards (docs/dashboards.md, docs/plans/dashboards.md §9.5)
+    // ================================================================
+    // `code` is the caller's copy of the model source, so that the IR and the source it reports match
+    auto parseSessionForDashboard = [&](Session& session,
+                                        const std::string& code,
+                                        std::unique_ptr<IR>& irOut,
+                                        std::unique_ptr<ParseResult>& parseOut) {
+        if (code.empty()) return;
+        EESParser parser;
+        parser.setIncludeResolver(includeResolverFor(session));
+        auto pr = std::make_unique<ParseResult>(parser.parse(code));
+        if (pr->success) {
+            try {
+                irOut = std::make_unique<IR>(IR::fromAST(pr->program));
+                try { inferVariables(*irOut); } catch (...) {}
+            } catch (...) {}
+        }
+        parseOut = std::move(pr);
+    };
+
+    auto buildSessionDashboardData = [&](Session& session,
+                                         const std::vector<RequestedPlot>& requestedPlots,
+                                         const std::string& theme,
+                                         bool snapshot,  // export or results.js, not the hosted view
+                                         std::vector<std::string>* warnings) -> json {
+        const std::string code = session.eescode();
+        std::unique_ptr<IR> irPtr;
+        std::unique_ptr<ParseResult> parsePtr;
+        parseSessionForDashboard(session, code, irPtr, parsePtr);
+
+        DashboardDataInput dataIn;
+        dataIn.modelName = session.modelName.empty() ? "model" : session.modelName;
+        dataIn.modelTitle = session.modelTitle;  // empty: the builder takes the model name
+        dataIn.libraryId = session.libraryId;
+        dataIn.ir = irPtr.get();
+        dataIn.sourceCode = code;
+        dataIn.maxIntegralRows = snapshot ? 5000 : 0;
+        dataIn.requestedPlots = requestedPlots;
+        dataIn.coolpropBackend = sessionCoolPropBackend(session);
+        dataIn.theme = theme;
+        dataIn.embedBothThemes = snapshot && theme == "auto";
+        dataIn.solvedValuesFirst = snapshot;
+
+        // Solve result snapshot (or fallback to .sol when unsolved)
+        SolveResult resultCopy;
+        SolveVerdict verdict;
+        bool hasRes = false;
+        {
+            std::lock_guard<std::mutex> lock(session.resultMutex);
+            hasRes = session.hasResult;
+            if (hasRes) resultCopy = session.lastResult;
+            verdict = session.verdict;
+        }
+
+        std::optional<SolFileData> solParsed;
+        if (hasRes) {
+            dataIn.numericVarsCI = &resultCopy.variables;
+            dataIn.stringVarsCI = &resultCopy.stringVariables;
+        } else if (const std::string solution = session.sol(); !solution.empty()) {
+            solParsed = parseSolText(solution);
+            dataIn.numericVarsCI = &solParsed->variables;
+            dataIn.stringVarsCI = &solParsed->stringVariables;
+            dataIn.extraUnits = &solParsed->units;
+        }
+
+        if (!verdict.state.empty()) {
+            dataIn.statusState = verdict.state;
+            dataIn.statusMessage = verdict.message;
+            dataIn.solvedAt = verdict.solvedAt;
+            dataIn.canTryHarder = verdict.state == "failed" && hasRes &&
+                                  resultCopy.status != SolverStatus::ParseFailed &&
+                                  resultCopy.status != SolverStatus::InvalidInput;
+        } else if (session.solving.load()) {
+            dataIn.statusState = "solving";
+            dataIn.statusMessage = "Solving...";
+        } else if (solParsed) {
+            dataIn.statusState = "solved";
+            dataIn.statusMessage = "Loaded from .sol";
+        } else {
+            dataIn.statusState = "unsolved";
+            dataIn.statusMessage = "Not yet solved";
+        }
+
+        // Integral table (live CSV or .sol # IntegralTable)
+        std::optional<IntegralTable> integralHolder;
+        {
+            std::string csv;
+            {
+                std::lock_guard<std::mutex> lock(session.integralMutex);
+                csv = session.lastIntegralCSV;
+            }
+            if (!csv.empty()) {
+                auto parsed = parseSolText("# IntegralTable\n" + csv);
+                if (parsed.integralTable && parsed.integralTable->numRows() > 0) {
+                    integralHolder = std::move(parsed.integralTable);
+                }
+            } else if (solParsed && solParsed->integralTable && solParsed->integralTable->numRows() > 0) {
+                integralHolder = solParsed->integralTable;
+            }
+            if (integralHolder) dataIn.integralTable = &(*integralHolder);
+        }
+
+        // Parametric study (if present)
+        {
+            std::string paramText;
+            {
+                std::lock_guard<std::mutex> lock(session.parametricMutex);
+                paramText = session.lastParametricResult;
+            }
+            if (!paramText.empty()) {
+                try {
+                    auto pj = json::parse(paramText);
+                    if (pj.is_object() && pj.contains("sweepVariables") && pj.contains("results") &&
+                        pj["sweepVariables"].is_array() && pj["results"].is_array()) {
+                        json sweep = json::array();
+                        for (const auto& sv : pj["sweepVariables"]) {
+                            if (sv.is_object() && sv.contains("name")) sweep.push_back(sv["name"]);
+                        }
+                        json runs = json::array();
+                        for (const auto& pt : pj["results"]) {
+                            if (!pt.is_object() || !pt.value("success", false)) continue;
+                            json run = json::object();
+                            if (pt.contains("variables") && pt["variables"].is_object()) {
+                                for (const auto& [k, v] : pt["variables"].items()) {
+                                    if (v.is_number()) run[k] = v;
+                                }
+                            }
+                            if (pt.contains("overrides") && pt["overrides"].is_object()) {
+                                for (const auto& [k, v] : pt["overrides"].items()) {
+                                    if (v.is_number()) run[k] = v;
+                                }
+                            }
+                            if (!run.empty()) runs.push_back(std::move(run));
+                        }
+                        if (!sweep.empty() && !runs.empty()) {
+                            dataIn.parametricStudy = {{"sweep", std::move(sweep)}, {"runs", std::move(runs)}};
+                        }
+                    }
+                } catch (...) {}
+            }
+        }
+
+        // Diagrams & saved plots
+        {
+            std::string diagText;
+            {
+                std::lock_guard<std::mutex> lock(session.diagramMutex);
+                diagText = session.diagramDefinitions;
+            }
+            if (!diagText.empty()) {
+                try { dataIn.diagramDefinitions = json::parse(diagText); } catch (...) {}
+            }
+        }
+        {
+            std::string plotsText;
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                plotsText = session.savedPlots;
+            }
+            if (!plotsText.empty()) {
+                try { dataIn.savedPlots = json::parse(plotsText); } catch (...) {}
+            }
+        }
+
+        return buildDashboardData(dataIn, warnings);
+    };
+
+    auto checkSessionDashboard = [&](Session& session, const std::string& html) -> DashboardCheckReport {
+        const std::string code = session.eescode();
+        std::unique_ptr<IR> irPtr;
+        std::unique_ptr<ParseResult> parsePtr;
+        parseSessionForDashboard(session, code, irPtr, parsePtr);
+
+        DashboardCheckContext ctx;
+        ctx.ir = irPtr.get();
+        ctx.program = parsePtr ? &parsePtr->program : nullptr;
+        ctx.sourceCode = code;
+        ctx.checkAssets = true;
+        {
+            std::lock_guard<std::mutex> lock(session.diagramMutex);
+            if (!session.diagramDefinitions.empty()) {
+                try { ctx.diagramDefinitions = json::parse(session.diagramDefinitions); } catch (...) {}
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            if (!session.savedPlots.empty()) {
+                try { ctx.savedPlots = json::parse(session.savedPlots); } catch (...) {}
+            }
+            for (const auto& [fname, _] : session.dashboardAssets) {
+                ctx.availableAssets.insert(fname);
+            }
+        }
+        return checkDashboard(html, ctx);
+    };
+
+    svr.Get("/api/v1/dashboards", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        json list = json::array();
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            for (const auto& [name, html] : session.dashboards) {
+                auto insp = inspectDashboardHtml(html);
+                list.push_back({
+                    {"name", name},
+                    {"title", insp.meta.title.empty() ? name : insp.meta.title},
+                    {"open", insp.meta.openMode},
+                    {"windowSize", insp.meta.windowSize},
+                    {"stageWidth", insp.meta.stageWidth},
+                    {"stageHeight", insp.meta.stageHeight},
+                    {"autosolve", insp.meta.autosolve},
+                    {"bytes", html.size()},
+                });
+            }
+        }
+        json j = {{"sessionId", session.sessionId}, {"dashboards", std::move(list)}};
+        res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    });
+
+    svr.Post("/api/v1/dashboards/check", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        std::string html = req.body;
+        if (req.get_header_value("Content-Type").find("application/json") != std::string::npos) {
+            try {
+                auto body = json::parse(req.body);
+                html = body.value("html", "");
+            } catch (const std::exception& e) {
+                res.status = 400;
+                res.set_content(json{{"error", std::string("Invalid JSON: ") + e.what()}}.dump(), "application/json");
+                return;
+            }
+        }
+        auto report = checkSessionDashboard(session, html);
+        // A page that is not UTF-8 puts its bytes into the messages
+        res.set_content(report.toJson().dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    });
+
+    svr.Post("/api/v1/dashboards/prompt", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        try {
+            json body = req.body.empty() ? json::object() : json::parse(req.body);
+            const std::string code = session.eescode();
+            std::unique_ptr<IR> irPtr;
+            std::unique_ptr<ParseResult> parsePtr;
+            parseSessionForDashboard(session, code, irPtr, parsePtr);
+
+            DashboardPromptInput pin;
+            pin.modelName = session.modelName.empty() ? "model" : session.modelName;
+            pin.modelTitle = session.modelTitle.empty() ? pin.modelName : session.modelTitle;
+            pin.request = body.value("request", "");
+            pin.dashboardName = body.value("dashboardName", "main");
+            pin.includeCode = body.value("includeCode", true);
+            pin.includeValues = body.value("includeValues", true);
+            pin.includeCliCommands = false;
+            pin.ir = irPtr.get();
+            pin.program = parsePtr ? &parsePtr->program : nullptr;
+            pin.sourceCode = code;
+
+            SolveResult resultCopy;
+            bool hasRes = false;
+            {
+                std::lock_guard<std::mutex> lock(session.resultMutex);
+                hasRes = session.hasResult;
+                if (hasRes) resultCopy = session.lastResult;
+            }
+            std::optional<SolFileData> solParsed;
+            if (hasRes) {
+                pin.numericVarsCI = &resultCopy.variables;
+                pin.stringVarsCI = &resultCopy.stringVariables;
+            } else if (const std::string solution = session.sol(); !solution.empty()) {
+                solParsed = parseSolText(solution);
+                pin.numericVarsCI = &solParsed->variables;
+                pin.stringVarsCI = &solParsed->stringVariables;
+                pin.extraUnits = &solParsed->units;
+            }
+
+            std::optional<IntegralTable> integralHolder;
+            {
+                std::string csv;
+                {
+                    std::lock_guard<std::mutex> lock(session.integralMutex);
+                    csv = session.lastIntegralCSV;
+                }
+                if (!csv.empty()) {
+                    auto p = parseSolText("# IntegralTable\n" + csv);
+                    if (p.integralTable && p.integralTable->numRows() > 0) integralHolder = std::move(p.integralTable);
+                } else if (solParsed && solParsed->integralTable && solParsed->integralTable->numRows() > 0) {
+                    integralHolder = solParsed->integralTable;
+                }
+                if (integralHolder) pin.integralTable = &(*integralHolder);
+            }
+
+            {
+                std::lock_guard<std::mutex> lock(session.diagramMutex);
+                if (!session.diagramDefinitions.empty()) {
+                    try { pin.diagramDefinitions = json::parse(session.diagramDefinitions); } catch (...) {}
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                if (!session.savedPlots.empty()) {
+                    try { pin.savedPlots = json::parse(session.savedPlots); } catch (...) {}
+                }
+            }
+            {
+                std::string paramText;
+                {
+                    std::lock_guard<std::mutex> lock(session.parametricMutex);
+                    paramText = session.lastParametricResult;
+                }
+                if (!paramText.empty()) {
+                    try {
+                        auto pj = json::parse(paramText);
+                        if (pj.is_object() && pj.contains("sweepVariables") && pj.contains("results")) {
+                            json sweep = json::array();
+                            for (const auto& sv : pj["sweepVariables"]) {
+                                if (sv.is_object() && sv.contains("name")) sweep.push_back(sv["name"]);
+                            }
+                            pin.parametricStudy = {{"sweep", std::move(sweep)}, {"runs", pj["results"]}};
+                        }
+                    } catch (...) {}
+                }
+            }
+
+            std::string prompt = buildDashboardPrompt(pin);
+            res.set_content(json{{"prompt", std::move(prompt)}}.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", e.what()}}.dump(), "application/json");
+        }
+    });
+
+    svr.Put(R"(/api/v1/dashboards/assets/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string file = req.matches[1].str();
+        if (!isAcceptedAssetName(file)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid asset filename: " + file}}.dump(
+                                -1, ' ', false, json::error_handler_t::replace), "application/json");
+            return;
+        }
+        if (req.body.size() > kMaxDashboardAssetBytes) {
+            res.status = 413;
+            res.set_content(json{{"error", "Asset too large (10 MB at most): " + file}}.dump(), "application/json");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            session.dashboardAssets[file] = req.body;
+        }
+        res.set_content(json{{"success", true}, {"file", file}, {"bytes", req.body.size()}}.dump(), "application/json");
+    });
+
+    svr.Delete(R"(/api/v1/dashboards/assets/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string file = req.matches[1].str();
+        if (!isAcceptedAssetName(file)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid asset filename"}}.dump(), "application/json");
+            return;
+        }
+        bool existed = false;
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            existed = session.dashboardAssets.erase(file) > 0;
+        }
+        if (!existed) {
+            res.status = 404;
+            res.set_content(json{{"error", "Asset not found: " + file}}.dump(), "application/json");
+            return;
+        }
+        res.set_content(json{{"success", true}, {"file", file}}.dump(), "application/json");
+    });
+
+    svr.Get(R"(/api/v1/dashboards/([^/]+)/standalone)", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string name = req.matches[1].str();
+        if (!isValidDashboardName(name)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid dashboard name"}}.dump(), "application/json");
+            return;
+        }
+        std::string html;
+        std::map<std::string, std::string> assets;
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            auto it = session.dashboards.find(name);
+            if (it == session.dashboards.end()) {
+                res.status = 404;
+                res.set_content(json{{"error", "Dashboard not found: " + name}}.dump(), "application/json");
+                return;
+            }
+            html = it->second;
+            assets = session.dashboardAssets;
+        }
+        auto insp = inspectDashboardHtml(html);
+        std::vector<std::string> warnings;
+        json data = buildSessionDashboardData(session, insp.plotRefs, insp.meta.theme, true, &warnings);
+        try {
+            StandaloneExportOptions expOpts;
+            expOpts.assets = std::move(assets);
+            std::string standalone = exportStandaloneDashboard(html, data, expOpts);
+            res.set_header("Content-Disposition", "attachment; filename=\"" + name + "_standalone.html\"");
+            res.set_content(standalone, "text/html; charset=utf-8");
+        } catch (const std::exception& e) {
+            res.status = 500;
+            res.set_content(json{{"error", e.what()}}.dump(), "application/json");
+        }
+    });
+
+    svr.Get(R"(/api/v1/dashboards/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string name = req.matches[1].str();
+        if (!isValidDashboardName(name)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid dashboard name"}}.dump(), "application/json");
+            return;
+        }
+        std::string html;
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            auto it = session.dashboards.find(name);
+            if (it == session.dashboards.end()) {
+                res.status = 404;
+                res.set_content(json{{"error", "Dashboard not found: " + name}}.dump(), "application/json");
+                return;
+            }
+            html = it->second;
+        }
+        // The source, for the GUI: never a page to render on this origin
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_content(html, "text/plain; charset=utf-8");
+    });
+
+    // Re-read one dashboard and the assets from the folder of the model opened from disk (§4.5).
+    // Nothing else of the session changes.
+    svr.Post(R"(/api/v1/dashboards/([^/]+)/reload)", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string name = req.matches[1].str();
+        auto fail = [&res](int status, const std::string& message) {
+            res.status = status;
+            res.set_content(json{{"error", message}}.dump(), "application/json");
+        };
+        if (!isValidDashboardName(name)) return fail(400, "Invalid dashboard name");
+        if (session.openFilePath.empty())
+            return fail(409, "Nothing to reload: the model was not opened from a file on disk");
+        DashboardFiles files = readDashboardFolder(fs::path(session.openFilePath).parent_path());
+        const auto it = files.html.find(name);
+        if (it == files.html.end())
+            return fail(404, "dashboards/" + name + ".html is no longer in the model's folder, or cannot be read "
+                             "as UTF-8 text");
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            session.dashboards[name] = std::move(it->second);
+            for (auto& [file, bytes] : files.assets) session.dashboardAssets[file] = std::move(bytes);
+        }
+        res.set_content(json{{"success", true}}.dump(), "application/json");
+    });
+
+    svr.Put(R"(/api/v1/dashboards/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string name = req.matches[1].str();
+        if (!isValidDashboardName(name)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid dashboard name (use letters, digits, '_' or '-')"}}.dump(),
+                            "application/json");
+            return;
+        }
+        try {
+            checkUtf8Text("dashboards/" + name + ".html", req.body);
+        } catch (const ZipBundleError& e) {
+            res.status = 400;
+            res.set_content(json{{"error", e.what()}}.dump(), "application/json");
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            session.dashboards[name] = req.body;
+        }
+        auto insp = inspectDashboardHtml(req.body);
+        auto report = checkSessionDashboard(session, req.body);
+        json resp = {
+            {"success", true},
+            {"name", name},
+            {"meta", {
+                {"title", insp.meta.title.empty() ? name : insp.meta.title},
+                {"open", insp.meta.openMode},
+                {"windowSize", insp.meta.windowSize},
+                {"stageWidth", insp.meta.stageWidth},
+                {"stageHeight", insp.meta.stageHeight},
+                {"autosolve", insp.meta.autosolve},
+            }},
+            {"check", report.toJson()},
+        };
+        res.set_content(resp.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    });
+
+    svr.Delete(R"(/api/v1/dashboards/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string name = req.matches[1].str();
+        if (!isValidDashboardName(name)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid dashboard name"}}.dump(), "application/json");
+            return;
+        }
+        bool existed = false;
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            existed = session.dashboards.erase(name) > 0;
+        }
+        if (!existed) {
+            res.status = 404;
+            res.set_content(json{{"error", "Dashboard not found: " + name}}.dump(), "application/json");
+            return;
+        }
+        res.set_content(json{{"success", true}, {"name", name}}.dump(), "application/json");
+    });
+
+    auto handleDashboardData = [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        std::vector<RequestedPlot> reqPlots;
+        std::string theme = "light";
+        if (req.has_param("theme")) theme = req.get_param_value("theme");
+        if (req.method == "POST" && !req.body.empty()) {
+            try {
+                auto body = json::parse(req.body);
+                if (body.is_object()) {
+                    if (body.contains("theme") && body["theme"].is_string()) theme = body["theme"].get<std::string>();
+                    if (body.contains("plots") && body["plots"].is_array()) {
+                        for (const auto& p : body["plots"]) {
+                            if (!p.is_object()) continue;
+                            std::string ref = p.value("ref", "");
+                            if (ref.empty()) continue;
+                            double w = p.value("width", 640.0);
+                            double h = p.value("height", 440.0);
+                            if (!std::isfinite(w) || w <= 0) w = 640.0;
+                            if (!std::isfinite(h) || h <= 0) h = 440.0;
+                            reqPlots.push_back({ref, w, h});
+                        }
+                    }
+                }
+            } catch (const std::exception& e) {
+                res.status = 400;
+                res.set_content(json{{"error", std::string("Invalid JSON: ") + e.what()}}.dump(), "application/json");
+                return;
+            }
+        } else if (req.has_param("plots")) {
+            // Optional query syntax: ?plots=ph:640x440,ts:600x400
+            std::istringstream ss(req.get_param_value("plots"));
+            std::string tok;
+            while (std::getline(ss, tok, ',')) {
+                if (tok.empty()) continue;
+                RequestedPlot rp;
+                auto colon = tok.find(':');
+                if (colon == std::string::npos) {
+                    rp.ref = tok;
+                } else {
+                    rp.ref = tok.substr(0, colon);
+                    auto xPos = tok.find('x', colon + 1);
+                    if (xPos != std::string::npos) {
+                        try {
+                            rp.widthPt = std::stod(tok.substr(colon + 1, xPos - colon - 1));
+                            rp.heightPt = std::stod(tok.substr(xPos + 1));
+                        } catch (...) {}
+                    }
+                }
+                if (!rp.ref.empty()) reqPlots.push_back(std::move(rp));
+            }
+        }
+        std::vector<std::string> warnings;
+        json data = buildSessionDashboardData(session, reqPlots, theme, false, &warnings);
+        res.set_content(data.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+    };
+    svr.Get("/api/v1/dashboard-data", handleDashboardData);
+    svr.Post("/api/v1/dashboard-data", handleDashboardData);
+
+    // Saved plots (`plots.json`, docs/plans/dashboards.md §4.1, §9.5)
+    auto readSavedPlotsDoc = [&](Session& session) -> json {
+        std::string txt;
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            txt = session.savedPlots;
+        }
+        if (!txt.empty()) {
+            try {
+                json parsed = json::parse(txt);
+                if (parsed.is_object() && parsed.contains("plots") && parsed["plots"].is_array()) {
+                    return parsed;
+                }
+                if (parsed.is_array()) {
+                    return {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", parsed}};
+                }
+            } catch (...) {}
+        }
+        return {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", json::array()}};
+    };
+
+    svr.Get("/api/v1/plots", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        res.set_content(readSavedPlotsDoc(session).dump(), "application/json");
+    });
+
+    svr.Put("/api/v1/plots", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        try {
+            json body = json::parse(req.body);
+            json doc;
+            if (body.is_array()) {
+                doc = {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", body}};
+            } else if (body.is_object() && body.contains("plots") && body["plots"].is_array()) {
+                doc = {{"format", "coolsolve-plots"}, {"version", 1}, {"plots", body["plots"]}};
+            } else {
+                res.status = 400;
+                res.set_content(json{{"error", "Expected {\"plots\": [...]}"}}.dump(), "application/json");
+                return;
+            }
+            checkSavedPlots(doc);
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                session.savedPlots = doc.dump(2);
+            }
+            res.set_content(json{{"success", true}}.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", std::string("Invalid plots: ") + e.what()}}.dump(), "application/json");
+        }
+    });
+
+    svr.Put(R"(/api/v1/plots/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string id = req.matches[1].str();
+        if (!isValidDashboardName(id)) {
+            res.status = 400;
+            res.set_content(json{{"error", "Invalid plot id (use letters, digits, '_' or '-')"}}.dump(), "application/json");
+            return;
+        }
+        try {
+            json spec = json::parse(req.body);
+            if (!spec.is_object()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Plot spec must be a JSON object"}}.dump(), "application/json");
+                return;
+            }
+            spec["id"] = id;
+            checkSavedPlots(json::array({spec}));
+            json doc = readSavedPlotsDoc(session);
+            auto& arr = doc["plots"];
+            bool updated = false;
+            for (auto& item : arr) {
+                if (item.is_object() && item.value("id", "") == id) {
+                    item = spec;
+                    updated = true;
+                    break;
+                }
+            }
+            if (!updated) arr.push_back(spec);
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                session.savedPlots = doc.dump(2);
+            }
+            res.set_content(json{{"success", true}, {"id", id}}.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", std::string("Invalid plot: ") + e.what()}}.dump(), "application/json");
+        }
+    });
+
+    svr.Delete(R"(/api/v1/plots/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        const std::string id = req.matches[1].str();
+        json doc = readSavedPlotsDoc(session);
+        auto& arr = doc["plots"];
+        json next = json::array();
+        bool found = false;
+        for (auto& item : arr) {
+            if (item.is_object() && item.value("id", "") == id) {
+                found = true;
+            } else {
+                next.push_back(std::move(item));
+            }
+        }
+        if (!found) {
+            res.status = 404;
+            res.set_content(json{{"error", "Saved plot not found: " + id}}.dump(), "application/json");
+            return;
+        }
+        doc["plots"] = std::move(next);
+        {
+            std::lock_guard<std::mutex> lock(session.dashboardMutex);
+            session.savedPlots = doc.dump(2);
+        }
+        res.set_content(json{{"success", true}, {"id", id}}.dump(), "application/json");
+    });
+
+    // POST /api/v1/inputs — rewrite directly defined model inputs (§7.3, §9.5)
+    svr.Post("/api/v1/inputs", [&](const httplib::Request& req, httplib::Response& res) {
+        auto& session = *getSession(req, res);
+        try {
+            const json body = json::parse(req.body);
+            if (!body.is_object() || !body.contains("values") || !body["values"].is_object()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Expected JSON object with \"values\" map"}}.dump(), "application/json");
+                return;
+            }
+            const bool hasClientCode = body.contains("eescode") && body["eescode"].is_string();
+            const std::string code = hasClientCode ? body["eescode"].get<std::string>() : session.eescode();
+            const bool applyToSession = body.value("applyToSession", !hasClientCode);
+
+            if (code.empty()) {
+                res.status = 400;
+                res.set_content(json{{"error", "Model code is empty"}}.dump(), "application/json");
+                return;
+            }
+
+            EESParser parser;
+            parser.setIncludeResolver(includeResolverFor(session));
+            auto pr = parser.parse(code);
+            if (!pr.success) {
+                std::string msg = pr.errors.empty() ? "Parse error" : pr.errors[0].message;
+                res.status = 400;
+                res.set_content(json{{"error", "Cannot rewrite inputs: " + msg}}.dump(), "application/json");
+                return;
+            }
+
+            IR ir = IR::fromAST(pr.program);
+            std::vector<InputUpdate> updates;
+            for (const auto& [k, v] : body["values"].items()) {
+                InputUpdate upd;
+                upd.name = k;
+                if (v.is_string()) {
+                    upd.isString = true;
+                    upd.stringValue = v.get<std::string>();
+                } else if (v.is_number()) {
+                    upd.isString = false;
+                    upd.numericValue = v.get<double>();
+                } else {
+                    res.status = 400;
+                    res.set_content(json{{"error", "Input \"" + k + "\" value must be a number or string"}}.dump(),
+                                    "application/json");
+                    return;
+                }
+                updates.push_back(std::move(upd));
+            }
+
+            auto rw = rewriteModelInputs(code, ir, updates);
+            if (!rw.ok()) {
+                res.status = 400;
+                res.set_content(json{{"error", rw.errors.front()}, {"errors", rw.errors}}.dump(), "application/json");
+                return;
+            }
+
+            if (applyToSession) {
+                session.setEescode(rw.eescode);
+            }
+
+            json changed = json::array();
+            for (const auto& ch : rw.changed) {
+                changed.push_back({
+                    {"name", ch.name},
+                    {"line", ch.line},
+                    {"old", ch.oldValue},
+                    {"new", ch.newValue},
+                });
+            }
+            res.set_content(json{
+                {"success", true},
+                {"eescode", rw.eescode},
+                {"changed", std::move(changed)},
+            }.dump(), "application/json");
+        } catch (const std::exception& e) {
+            res.status = 400;
+            res.set_content(json{{"error", e.what()}}.dump(), "application/json");
+        }
+    });
+
+    // Sandboxed dashboard document & static assets: /d/{session}/... (§9.2, §9.5)
+    svr.Get(R"(/d/([0-9a-f]{32})/coolsolve-dashboard\.js)", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string sid = req.matches[1].str();
+        if (!isValidSessionId(sid) || !sessionMgr.find(sid)) {
+            res.status = 404;
+            res.set_content("Session not found", "text/plain");
+            return;
+        }
+        auto js = getDashboardRuntimeJs();
+        if (!js) {
+            res.status = 404;
+            res.set_content("Dashboard runtime not embedded", "text/plain");
+            return;
+        }
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(*js, "application/javascript; charset=utf-8");
+    });
+
+    svr.Get(R"(/d/([0-9a-f]{32})/plotly\.js)", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string sid = req.matches[1].str();
+        if (!isValidSessionId(sid) || !sessionMgr.find(sid)) {
+            res.status = 404;
+            res.set_content("Session not found", "text/plain");
+            return;
+        }
+        auto js = getDashboardPlotlyJs();
+        if (!js) {
+            res.status = 404;
+            res.set_content("Plotly bundle not embedded", "text/plain");
+            return;
+        }
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_header("Cache-Control", "public, max-age=3600");
+        res.set_content(*js, "application/javascript; charset=utf-8");
+    });
+
+    svr.Get(R"(/d/([0-9a-f]{32})/assets/([^/]+))", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string sid = req.matches[1].str();
+        const std::string file = req.matches[2].str();
+        if (!isValidSessionId(sid) || !isValidDashboardAssetName(file)) {
+            res.status = 400;
+            res.set_content("Invalid request", "text/plain");
+            return;
+        }
+        auto sessionPtr = sessionMgr.find(sid);
+        if (!sessionPtr) {
+            res.status = 404;
+            res.set_content("Session not found", "text/plain");
+            return;
+        }
+        std::string bytes;
+        {
+            std::lock_guard<std::mutex> lock(sessionPtr->dashboardMutex);
+            auto it = sessionPtr->dashboardAssets.find(file);
+            if (it == sessionPtr->dashboardAssets.end()) {
+                res.status = 404;
+                res.set_content("Asset not found", "text/plain");
+                return;
+            }
+            bytes = it->second;
+        }
+        // An SVG opened by its own address must not run its scripts on this origin
+        res.set_header("Content-Security-Policy",
+                       "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(bytes, getMimeType(file));
+    });
+
+    svr.Get(R"(/d/([0-9a-f]{32})/([^/]+)\.html)", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string sid = req.matches[1].str();
+        const std::string name = req.matches[2].str();
+        if (!isValidSessionId(sid) || !isValidDashboardName(name)) {
+            res.status = 400;
+            res.set_content("Invalid dashboard URL", "text/plain");
+            return;
+        }
+        auto sessionPtr = sessionMgr.find(sid);
+        if (!sessionPtr) {
+            res.status = 404;
+            res.set_content("Session not found", "text/plain");
+            return;
+        }
+        std::string html;
+        {
+            std::lock_guard<std::mutex> lock(sessionPtr->dashboardMutex);
+            auto it = sessionPtr->dashboards.find(name);
+            if (it == sessionPtr->dashboards.end()) {
+                res.status = 404;
+                res.set_content("Dashboard not found", "text/plain");
+                return;
+            }
+            html = it->second;
+        }
+        // Strict CSP (§9.2): sandboxed opaque origin, no network (`connect-src 'none'`),
+        // scripts/assets restricted to this session's `/d/<sid>/` path. 'self' would cover every
+        // GET route of the server, so the path is named with the host (both schemes: the server
+        // does not know whether a proxy speaks HTTPS). `frame-ancestors` lets the GUI frame the
+        // page even behind a proxy that adds X-Frame-Options: DENY.
+        // A policy cannot name an IPv6 address or a host with '_': these get 'self'.
+        std::string host = forwardedHost(req);
+        if (host.empty()) host = req.get_header_value("Host");
+        static const std::regex policyHost(R"([A-Za-z0-9.-]+(:[0-9]+)?)");
+        const std::string scopeUrls = std::regex_match(host, policyHost)
+            ? "http://" + host + "/d/" + sid + "/ https://" + host + "/d/" + sid + "/"
+            : "'self'";
+        const std::string csp =
+            "default-src 'none'; "
+            "script-src " + scopeUrls + " 'unsafe-inline'; "
+            "style-src " + scopeUrls + " 'unsafe-inline'; "
+            "img-src " + scopeUrls + " data: blob:; "
+            "font-src data:; "
+            "connect-src 'none'; "
+            "form-action 'none'; "
+            "frame-ancestors 'self'; "
+            "sandbox allow-scripts";
+        res.set_header("Content-Security-Policy", csp);
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_header("Cache-Control", "no-store");
+        res.set_content(html, "text/html; charset=utf-8");
+    });
+
+    // ================================================================
     // Model library: the CoolSolve Library snapshot embedded in the binary.
     //   GET  /api/v1/library/menu  verified models by taxonomy (toolbar menu) + snapshot info
     //   POST /api/v1/library/open  load a model folder into the session: {"id", "file"?}
@@ -3044,7 +4152,7 @@ int startServer(const ServerOptions& options) {
                 loadLibraryModelInto(*opened, model);
             } else {
                 opened->modelName = fs::path(source.fileName).stem().string();
-                opened->eescodeContent = source.content;
+                opened->loadEescode(source.content);
                 if (!session.openFilePath.empty()) {
                     opened->openFilePath = (fs::path(session.openFilePath).parent_path() / source.fileName).string();
                     discoverCompanionFiles(*opened);
@@ -3053,7 +4161,7 @@ int startServer(const ServerOptions& options) {
                     opened->projectFiles = session.projectFiles;
                     opened->projectFiles.erase(source.fileName);
                     const std::string stem = session.modelName.empty() ? "model" : session.modelName;
-                    opened->projectFiles[stem + ".eescode"] = session.eescodeContent;
+                    opened->projectFiles[stem + ".eescode"] = session.eescode();
                     opened->lookupTableCSVs = source.tables;
                     for (const auto& [file, _] : opened->projectFiles) {
                         const std::string prefix = fs::path(file).stem().string() + "-";
@@ -3074,6 +4182,55 @@ int startServer(const ServerOptions& options) {
 
     svr.Get("/library", [](const httplib::Request&, httplib::Response& res) {
         res.set_redirect("/library/");
+    });
+
+    // Cached standalone snapshots of library dashboards, built on the fly from the embedded
+    // `.sol` (values + `# IntegralTable`) and `diagrams.json` without solving (§4.4, §9.11).
+    auto libDashCacheMutex = std::make_shared<std::mutex>();
+    auto libDashCache = std::make_shared<std::map<std::string, std::string>>();
+    svr.Get(R"(/library/(models/.*)/dashboards/([A-Za-z0-9_-]+)\.html)",
+            [&library, libDashCacheMutex, libDashCache](const httplib::Request& req, httplib::Response& res) {
+        const std::string folder = req.matches[1].str();
+        const std::string dashName = req.matches[2].str();
+        if (folder.find("..") != std::string::npos || !isValidDashboardName(dashName)) {
+            res.status = 400;
+            res.set_content("Invalid dashboard path", "text/plain");
+            return;
+        }
+        const std::string cacheKey = folder + "/" + dashName;
+        std::string standaloneHtml;
+        {
+            std::lock_guard<std::mutex> lock(*libDashCacheMutex);
+            auto it = libDashCache->find(cacheKey);
+            if (it != libDashCache->end()) standaloneHtml = it->second;
+        }
+        if (standaloneHtml.empty()) {
+            LibraryModel model;
+            std::string error;
+            if (!library.loadModelByFolder(folder, model, error) || !model.dashboards.count(dashName)) {
+                res.status = 404;
+                res.set_content("Dashboard not found in the model library", "text/plain");
+                return;
+            }
+            try {
+                standaloneHtml = renderLibraryDashboardSnapshot(model, dashName);
+                std::lock_guard<std::mutex> lock(*libDashCacheMutex);
+                if (libDashCache->size() >= 64) libDashCache->clear();
+                (*libDashCache)[cacheKey] = standaloneHtml;
+            } catch (const std::exception& e) {
+                res.status = 500;
+                res.set_content(std::string("Dashboard snapshot failed: ") + e.what(), "text/plain");
+                return;
+            }
+        }
+        // Strictly sandboxed standalone snapshot (§9.2, D8): no network, no cookies, no parent access
+        res.set_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; "
+            "sandbox allow-scripts");
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_content(standaloneHtml, "text/html; charset=utf-8");
     });
 
     svr.Get("/library/(.*)", [&](const httplib::Request& req, httplib::Response& res) {
@@ -3197,12 +4354,14 @@ int startServer(const ServerOptions& options) {
         std::string stem = session.modelName.empty() ? "model" : session.modelName;
         
         std::vector<std::pair<std::string, std::string>> files;
-        if (!session.eescodeContent.empty())
-            files.push_back({stem + ".eescode", session.eescodeContent});
+        const std::string code = session.eescode();
+        const std::string solution = session.sol();
+        if (!code.empty())
+            files.push_back({stem + ".eescode", code});
         if (!session.initialsContent.empty())
             files.push_back({stem + ".initials", session.initialsContent});
-        if (!session.solContent.empty())
-            files.push_back({stem + ".sol", session.solContent});
+        if (!solution.empty())
+            files.push_back({stem + ".sol", solution});
         if (!session.confContent.empty())
             files.push_back({"coolsolve.conf", session.confContent});
 
@@ -3228,7 +4387,7 @@ int startServer(const ServerOptions& options) {
                 if (written.insert(toLowerCopy(file)).second) files.push_back({file, content});
             EESParser parser;
             parser.setIncludeResolver(includeResolverFor(session));
-            const auto parsed = parser.parse(session.eescodeContent);
+            const auto parsed = parser.parse(code);
             for (const auto& inc : parsed.includes) {
                 if (!written.insert(toLowerCopy(inc.source.fileName)).second) continue;
                 files.push_back({inc.source.fileName, inc.source.content});
@@ -3272,6 +4431,48 @@ int startServer(const ServerOptions& options) {
         {
             std::lock_guard<std::mutex> lock(session.diagramMutex);
             if (!session.diagramDefinitions.empty()) files.push_back({"diagrams.json", session.diagramDefinitions});
+        }
+
+        // Saved plots (`plots.json`) and dashboards (`dashboards/*.html`, `dashboards/assets/*`,
+        // plus generated `coolsolve-dashboard.js` and `results.js` for standalone file:// use, §9.7)
+        {
+            std::string plotsJson;
+            std::map<std::string, std::string> dashCopy;
+            std::map<std::string, std::string> assetsCopy;
+            {
+                std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                plotsJson = session.savedPlots;
+                dashCopy = session.dashboards;
+                assetsCopy = session.dashboardAssets;
+            }
+            if (!plotsJson.empty()) files.push_back({"plots.json", plotsJson});
+            for (const auto& [fname, bytes] : assetsCopy) {
+                files.push_back({"dashboards/assets/" + fname, bytes});
+            }
+            if (!dashCopy.empty()) {
+                std::vector<RequestedPlot> allPlots;
+                std::set<std::string> seenPlotRefs;
+                for (const auto& [dname, dhtml] : dashCopy) {
+                    files.push_back({"dashboards/" + dname + ".html", dhtml});
+                    auto insp = inspectDashboardHtml(dhtml);
+                    for (const auto& rp : insp.plotRefs) {
+                        if (seenPlotRefs.insert(rp.ref).second) allPlots.push_back(rp);
+                    }
+                }
+                if (auto rt = getDashboardRuntimeJs()) {
+                    files.push_back({"dashboards/coolsolve-dashboard.js", *rt});
+                }
+                // The snapshot is optional: it must never stop the model from being saved
+                try {
+                    std::vector<std::string> w;
+                    json snapData = buildSessionDashboardData(session, allPlots, "auto", true, &w);
+                    files.push_back({"dashboards/results.js",
+                                     "window.COOLSOLVE_DATA = " +
+                                         snapData.dump(-1, ' ', false, json::error_handler_t::replace) + ";\n"});
+                } catch (const std::exception& e) {
+                    std::cerr << "[Bundle] results.js left out: " << e.what() << "\n";
+                }
+            }
         }
 
         // Include the integral trajectory CSV if present
@@ -3326,7 +4527,9 @@ int startServer(const ServerOptions& options) {
             extracted = extractZipBundle(zipContent);
             for (const auto& [zname, zcontent] : extracted)
                 if (endsWith(zname, ".eescode") || endsWith(zname, ".initials") || endsWith(zname, ".sol") ||
-                    endsWith(zname, ".conf") || endsWith(zname, ".csv"))
+                    endsWith(zname, ".conf") || endsWith(zname, ".csv") ||
+                    zname == "plots.json" || zname == "diagrams.json" ||
+                    (startsWith(zname, "dashboards/") && endsWith(toLowerCopy(zname), ".html")))
                     checkUtf8Text(zname, zcontent);
         } catch (const ZipBundleError& e) {
             res.status = 400;
@@ -3353,40 +4556,15 @@ int startServer(const ServerOptions& options) {
         session.saveSnapshot();
         
         // Clear previous state
-        session.eescodeContent.clear();
-        session.initialsContent.clear();
-        session.solContent.clear();
-        session.confContent.clear();
-        session.openFilePath.clear();
-        session.libraryId.clear();
-        session.modelName.clear();
-        session.lookupTableCSVs.clear();
-        session.projectFiles.clear();
-        {
-            std::lock_guard<std::mutex> lock(session.diagramMutex);
-            session.diagramDefinitions.clear();
+        if (!session.debugDir.empty()) {
+            std::error_code ec;
+            fs::remove_all(session.debugDir, ec);
         }
+        session.clearModel();
         // Set model name from ZIP filename
         if (!zipFilename.empty()) {
             session.modelName = fs::path(zipFilename).stem().string();
         }
-        if (!session.debugDir.empty()) {
-            std::error_code ec;
-            fs::remove_all(session.debugDir, ec);
-            session.debugDir.clear();
-        }
-            {
-                std::lock_guard<std::mutex> lock(session.resultMutex);
-                session.hasResult = false;
-                session.lastResult = SolveResult{};
-            }
-            {
-                // A new solve supersedes any previous integral trajectory.
-                std::lock_guard<std::mutex> lock(session.integralMutex);
-                session.lastIntegralResult.clear();
-                session.lastIntegralCSV.clear();
-                session.lastIntegralCsvName.clear();
-            }
             
         // Extract files from ZIP
         json fileList = json::array();
@@ -3401,14 +4579,14 @@ int startServer(const ServerOptions& options) {
                 session.debugDir = debugDir.string();
                 hasDebug = true;
             } else if (endsWith(zname, ".eescode")) {
-                if (zname == mainEescode) session.eescodeContent = zcontent;
+                if (zname == mainEescode) session.loadEescode(zcontent);
                 else session.projectFiles[fs::path(zname).filename().string()] = zcontent;
                 fileList.push_back(zname);
             } else if (endsWith(zname, ".initials")) {
                 session.initialsContent = zcontent;
                 fileList.push_back(zname);
             } else if (endsWith(zname, ".sol")) {
-                session.solContent = zcontent;
+                session.setSol(zcontent);
                 fileList.push_back(zname);
             } else if (zname == "coolsolve.conf" || endsWith(zname, ".conf")) {
                 session.confContent = zcontent;
@@ -3425,6 +4603,30 @@ int startServer(const ServerOptions& options) {
                     session.diagramDefinitions = zcontent;
                     fileList.push_back(zname);
                 } catch (const std::exception&) {
+                }
+            } else if (zname == "plots.json") {
+                if (isSavedPlotsText(zcontent)) {
+                    std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                    session.savedPlots = zcontent;
+                    fileList.push_back(zname);
+                }
+            } else if (startsWith(zname, "dashboards/assets/") && zname.size() > 18) {
+                std::string fname = zname.substr(18);
+                if (isAcceptedAssetName(fname)) {
+                    std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                    session.dashboardAssets[fname] = zcontent;
+                    fileList.push_back(zname);
+                }
+            } else if (startsWith(zname, "dashboards/") && zname.size() > 11) {
+                std::string rel = zname.substr(11);
+                // Ignore generated runtime/snapshot files (dashboards/coolsolve-dashboard.js, dashboards/results.js)
+                if (rel.find('/') == std::string::npos && endsWith(toLowerCopy(rel), ".html")) {
+                    std::string dname = rel.substr(0, rel.size() - 5);
+                    if (isValidDashboardName(dname)) {
+                        std::lock_guard<std::mutex> lock(session.dashboardMutex);
+                        session.dashboards[dname] = zcontent;
+                        fileList.push_back(zname);
+                    }
                 }
             } else if (endsWith(zname, "_report.tex")) {
                 session.latexReportContent = zcontent;

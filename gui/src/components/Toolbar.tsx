@@ -15,41 +15,36 @@ import { showSessionModel } from '../utils/sessionModel';
 import { flushDiagramsPut } from '../utils/diagrams';
 import { downloadBlob } from '../utils/download';
 import { useFilePersistence } from '../hooks/useFilePersistence';
+import {
+  closeActiveSolveStream,
+  runSolve,
+  stopSolve,
+  updateGuesses,
+} from '../utils/sessionActions';
+import { broadcastSessionMessage, WINDOW_ID } from '../utils/sessionChannel';
 import LibraryMenu from './LibraryMenu';
-import type { SSEEvent, SolveResponse } from '../api/types';
+import DashboardMenu from './DashboardMenu';
 
 export default function Toolbar() {
   const solving = useModelStore((s) => s.solving);
-  const setSolving = useModelStore((s) => s.setSolving);
-  const setSolveResult = useModelStore((s) => s.setSolveResult);
   const addConsoleLine = useModelStore((s) => s.addConsoleLine);
-  const clearConsole = useModelStore((s) => s.clearConsole);
   const eescode = useModelStore((s) => s.eescode);
-  const initials = useModelStore((s) => s.initials);
   const modelName = useModelStore((s) => s.modelName);
   const dirty = useModelStore((s) => s.dirty);
   const libraryId = useModelStore((s) => s.libraryId);
   const setModelName = useModelStore((s) => s.setModelName);
   const setDirty = useModelStore((s) => s.setDirty);
-  const setLookupTables = useModelStore((s) => s.setLookupTables);
-  const setIntegralTable = useModelStore((s) => s.setIntegralTable);
-  const setIntegralCSV = useModelStore((s) => s.setIntegralCSV);
   const canGoBack = useModelStore((s) => s.canGoBack);
-  const setSol = useModelStore((s) => s.setSol);
-  const setInitials = useModelStore((s) => s.setInitials);
   const setCanGoBack = useModelStore((s) => s.setCanGoBack);
   const clearModel = useModelStore((s) => s.clearModel);
   const lastResult = useModelStore((s) => s.lastResult);
   const tryHarderAvailable = useModelStore((s) => s.tryHarderAvailable);
-  const setTryHarderAvailable = useModelStore((s) => s.setTryHarderAvailable);
   const deepSearchRunning = useModelStore((s) => s.deepSearchRunning);
-  const setDeepSearchRunning = useModelStore((s) => s.setDeepSearchRunning);
 
   const theme = useUIStore((s) => s.theme);
   const toggleTheme = useUIStore((s) => s.toggleTheme);
   const bottomPanelOpen = useUIStore((s) => s.bottomPanelOpen);
   const toggleBottomPanel = useUIStore((s) => s.toggleBottomPanel);
-  const setBottomPanelOpen = useUIStore((s) => s.setBottomPanelOpen);
 
   const {
     handleSave,
@@ -63,7 +58,6 @@ export default function Toolbar() {
   const [editingName, setEditingName] = useState(false);
   const [nameInput, setNameInput] = useState('');
   const nameInputRef = useRef<HTMLInputElement>(null);
-  const eventSourceRef = useRef<EventSource | null>(null);
 
   const displayName = activeFileName || modelName;
 
@@ -84,160 +78,16 @@ export default function Toolbar() {
   // Cleanup SSE on unmount
   useEffect(() => {
     return () => {
-      if (eventSourceRef.current) eventSourceRef.current.close();
+      closeActiveSolveStream();
     };
   }, []);
 
-  // Solve handler — async with SSE progress streaming.
-  //
-  // `deepSearch = true` triggers a "Try Harder" run: the backend swaps in the
-  // deep-search pipeline and forces tearing, symbolic reduction and equation
-  // scaling on.  This is exposed in the UI by morphing the primary "Solve"
-  // button into a "Try Harder" button after a failed solve (see
-  // tryHarderAvailable).
+  // Solve handler — delegates to shared sessionActions.ts (used by Toolbar, F2, and dashboards)
   const handleSolve = useCallback(
     async (debug = false, deepSearch = false) => {
-      if (!eescode.trim()) return;
-      setSolving(true);
-      setDeepSearchRunning(deepSearch);
-      // Starting a fresh solve clears the "Try Harder" affordance: it is only
-      // re-armed if this solve also fails (see the 'error' SSE branch below).
-      setTryHarderAvailable(false);
-      clearConsole();
-      setBottomPanelOpen(true);
-      addConsoleLine(deepSearch
-        ? '>>> Starting deep search (try harder)...'
-        : '>>> Starting solve...');
-
-      try {
-        // Save current content to backend
-        await api.putEescode(eescode);
-        if (initials) await api.putInitials(initials);
-
-        // Trigger async solve
-        await api.solve({ debug, deepSearch });
-
-        // Subscribe to SSE progress stream
-        if (eventSourceRef.current) eventSourceRef.current.close();
-        const es = api.subscribeSolveProgress((event: SSEEvent) => {
-          switch (event.type) {
-            case 'start':
-              addConsoleLine(`>>> ${event.message}`);
-              break;
-            case 'progress':
-              addConsoleLine(`    ${event.message}`);
-              break;
-            case 'block':
-              if (event.event === 'start') {
-                addConsoleLine(`    ${event.message}`);
-              } else if (event.event === 'done') {
-                addConsoleLine(`    ${event.message}`);
-              } else if (event.event === 'fail') {
-                addConsoleLine(`    ${event.message}`);
-              }
-              break;
-            case 'done': {
-              addConsoleLine(`>>> Solve SUCCESS`);
-              const result = event.result as SolveResponse;
-              if (result) {
-                setSolveResult(result);
-                addConsoleLine(`    Equations: ${result.equationCount}, Variables: ${result.variableCount}`);
-                addConsoleLine(`    Blocks: ${result.totalBlocks}, Largest: ${result.largestBlock}`);
-                addConsoleLine(`    Total iterations: ${result.totalIterations}`);
-                addConsoleLine(`    Time: ${result.timing.total_ms.toFixed(0)} ms (solve: ${result.timing.solve_ms.toFixed(0)} ms)`);
-                addConsoleLine(`    Variables solved: ${Object.keys(result.variables).length}`);
-                // Display diagnostics (warnings/info)
-                if (result.diagnostics && result.diagnostics.length > 0) {
-                  addConsoleLine(`--- Diagnostics (${result.diagnostics.length}) ---`);
-                  for (const d of result.diagnostics) {
-                    const loc = d.line ? ` (line ${d.line})` : '';
-                    addConsoleLine(`    [${d.severity}]${loc}: ${d.message}`);
-                  }
-                }
-                // Fetch .sol content
-                api.getSol().then((s) => setSol(s.content)).catch(() => {});
-                // Refresh lookup table list (tables may have been created/loaded)
-                api.getTables().then((r) => setLookupTables(r.tables)).catch(() => {});
-                // Integral trajectory: prefer the columnar JSON embedded in the
-                // solve response; fall back to fetching the CSV (e.g. if the
-                // result was large and stripped, or for restored sessions).
-                if (result.integralTable) {
-                  setIntegralTable(result.integralTable);
-                  setIntegralCSV('');
-                } else {
-                  setIntegralTable(null);
-                  api.getIntegralCSV().then((csv) => setIntegralCSV(csv ?? '')).catch(() => {});
-                }
-                // Auto-switch to the Integral tab when a trajectory was produced,
-                // so the user immediately sees the result.
-                if (result.integralTable) {
-                  setBottomPanelOpen(true);
-                }
-              }
-              setSolving(false);
-              setDeepSearchRunning(false);
-              es.close();
-              break;
-            }
-            case 'error': {
-              const result = event.result as SolveResponse | undefined;
-              if (result) {
-                setSolveResult(result);
-                // Provide user-friendly failure messages
-                if (result.isSquare === false) {
-                  addConsoleLine(`>>> Solve FAILED: System is not square (${result.equationCount} equations, ${result.variableCount} variables)`);
-                } else if (result.status === 'ParseFailed') {
-                  addConsoleLine(`>>> Solve FAILED: Parse error`);
-                } else {
-                  addConsoleLine(`>>> Solve FAILED: ${result.errorMessage || result.status}`);
-                }
-                if (result.detailedError) addConsoleLine(`    ${result.detailedError}`);
-                // Show failed blocks (but not for parse/structural failures)
-                if (result.status !== 'ParseFailed' && result.status !== 'InvalidInput') {
-                  for (const block of result.blockResults) {
-                    if (!block.success) {
-                      addConsoleLine(
-                        `    Block ${block.id}: ${block.status} (res=${block.maxResidual.toExponential(2)}) ${block.errorMessage}`
-                      );
-                    }
-                  }
-                }
-                // Display diagnostics
-                if (result.diagnostics && result.diagnostics.length > 0) {
-                  addConsoleLine(`--- Diagnostics (${result.diagnostics.length}) ---`);
-                  for (const d of result.diagnostics) {
-                    const loc = d.line ? ` (line ${d.line})` : '';
-                    addConsoleLine(`    [${d.severity}]${loc}: ${d.message}`);
-                  }
-                }
-                // Arm the "Try Harder" affordance only for failures that deep
-                // search can plausibly rescue (not parse errors, not
-                // non-square systems, and not while it is already running).
-                const rescueable =
-                  result.status !== 'ParseFailed' &&
-                  result.status !== 'InvalidInput' &&
-                  result.isSquare !== false &&
-                  !deepSearchRunning;
-                if (rescueable) setTryHarderAvailable(true);
-              } else {
-                addConsoleLine(`>>> ERROR: ${event.message}`);
-              }
-              setSolving(false);
-              setDeepSearchRunning(false);
-              es.close();
-              break;
-            }
-          }
-        });
-        eventSourceRef.current = es;
-
-      } catch (err: unknown) {
-        addConsoleLine(`>>> ERROR: ${toErrMsg(err)}`);
-        setSolving(false);
-        setDeepSearchRunning(false);
-      }
+      await runSolve(debug, deepSearch);
     },
-    [eescode, initials, setSolving, clearConsole, addConsoleLine, setSolveResult, setSol, setBottomPanelOpen, setLookupTables, setIntegralTable, setIntegralCSV, setDeepSearchRunning, setTryHarderAvailable, deepSearchRunning]
+    [],
   );
 
   // ================================================================
@@ -248,6 +98,9 @@ export default function Toolbar() {
       await flushDiagramsPut();  // the diagrams of the model left go into the Back snapshot
       const res = await api.newModel();
       clearModel();
+      broadcastSessionMessage(useModelStore.getState().sessionId, { type: 'model-changed', from: WINDOW_ID });
+      // The dashboard, diagram and plot tabs (`kind:name`) went with the model
+      if (useUIStore.getState().bottomTab.includes(':')) useUIStore.getState().setBottomTab('console');
       setCanGoBack(res.hadContent);
       addConsoleLine('>>> New model');
     } catch (err: unknown) {
@@ -275,25 +128,13 @@ export default function Toolbar() {
 
   // Stop/cancel solve
   const handleStopSolve = useCallback(async () => {
-    try {
-      await api.cancelSolve();
-      addConsoleLine('>>> Cancel requested...');
-    } catch (err: unknown) {
-      addConsoleLine(`>>> ${toErrMsg(err)}`);
-    }
-  }, [addConsoleLine]);
+    await stopSolve();
+  }, []);
 
   // Update guesses
   const handleUpdateGuesses = useCallback(async () => {
-    try {
-      await api.updateGuesses();
-      const init = await api.getInitials();
-      setInitials(init.content);
-      addConsoleLine('>>> Guesses updated from last solution');
-    } catch (err: unknown) {
-      addConsoleLine(`>>> ERROR: ${toErrMsg(err)}`);
-    }
-  }, [setInitials, addConsoleLine]);
+    await updateGuesses();
+  }, []);
 
   // Comment toggles
   const handleBraceComment = useCallback(() => {
@@ -437,8 +278,9 @@ export default function Toolbar() {
 
       <div className="toolbar-separator" />
 
-      {/* Model library (verified models, by taxonomy) */}
+      {/* Model library (verified models, by taxonomy) and model dashboards */}
       <LibraryMenu onOpen={(id) => { openLibraryModel(id); }} />
+      <DashboardMenu />
 
       <div className="toolbar-separator" />
 

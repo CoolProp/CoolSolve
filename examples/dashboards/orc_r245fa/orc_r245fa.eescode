@@ -1,0 +1,80 @@
+"Subcritical R245fa Organic Rankine Cycle (ORC) with optional recuperator.
+
+Adjustable operating inputs:
+  - T_ev        : evaporation temperature [°C]
+  - T_cd        : condensation temperature [°C]
+  - DELTAT_sh   : evaporator superheating [K]
+  - DELTAT_sc   : condenser subcooling [K]
+  - eta_exp     : expander isentropic efficiency [-]
+  - eta_pp      : pump isentropic efficiency [-]
+  - epsilon_rec : recuperator effectiveness (0 = basic cycle) [-]
+  - m_dot       : working-fluid mass flow rate [kg/s]
+"
+
+"--- Adjustable operating inputs ---"
+T_ev = 120 [°C]         "evaporation temperature [°C]"
+T_cd = 30 [°C]          "condensation temperature [°C]"
+DELTAT_sh = 10 [K]      "superheating at evaporator outlet [K]"
+DELTAT_sc = 5 [K]       "subcooling at condenser outlet [K]"
+eta_exp = 0.80 [-]      "expander isentropic efficiency [-]"
+eta_pp = 0.70 [-]       "pump isentropic efficiency [-]"
+epsilon_rec = 0.75 [-]  "recuperator effectiveness (0 = none) [-]"
+m_dot = 0.50 [kg/s]     "working-fluid mass flow rate [kg/s]"
+
+"--- Cycle pressures ---"
+P_ev = pressure(R245fa, T=T_ev, x=1)
+P_cd = pressure(R245fa, T=T_cd, x=0)
+r_p = P_ev / P_cd
+
+"State 1: pump inlet (subcooled liquid leaving condenser)"
+P[1] = P_cd
+T[1] = T_cd - DELTAT_sc
+h[1] = enthalpy(R245fa, P=P[1], T=T[1])
+s[1] = entropy(R245fa, P=P[1], T=T[1])
+
+"State 2: pump outlet"
+P[2] = P_ev
+h_2s = enthalpy(R245fa, P=P[2], s=s[1])
+h[2] = h[1] + (h_2s - h[1]) / eta_pp
+T[2] = temperature(R245fa, P=P[2], h=h[2])
+s[2] = entropy(R245fa, P=P[2], h=h[2])
+
+"State 4: expander inlet (superheated vapour leaving evaporator)"
+P[4] = P_ev
+T[4] = T_ev + DELTAT_sh
+h[4] = enthalpy(R245fa, P=P[4], T=T[4])
+s[4] = entropy(R245fa, P=P[4], T=T[4])
+
+"State 5: expander outlet"
+P[5] = P_cd
+h_5s = enthalpy(R245fa, P=P[5], s=s[4])
+h[5] = h[4] - eta_exp * (h[4] - h_5s)
+T[5] = temperature(R245fa, P=P[5], h=h[5])
+s[5] = entropy(R245fa, P=P[5], h=h[5])
+
+"Recuperator: sensible vapour desuperheating (5 -> 6) preheating liquid (2 -> 3)"
+h_5_sat = enthalpy(R245fa, P=P_cd, x=1)
+h_3_max = enthalpy(R245fa, P=P_ev, T=T[5])
+Q_dot_rec_max = m_dot * min(max(0, h[5] - h_5_sat), max(0, h_3_max - h[2]))
+Q_dot_rec = epsilon_rec * Q_dot_rec_max  "recuperator heat transfer rate [W]"
+
+"State 3: evaporator inlet (recuperator cold outlet)"
+P[3] = P_ev
+h[3] = h[2] + Q_dot_rec / m_dot
+T[3] = temperature(R245fa, P=P[3], h=h[3])
+s[3] = entropy(R245fa, P=P[3], h=h[3])
+
+"State 6: condenser inlet (recuperator hot outlet)"
+P[6] = P_cd
+h[6] = h[5] - Q_dot_rec / m_dot
+T[6] = temperature(R245fa, P=P[6], h=h[6])
+s[6] = entropy(R245fa, P=P[6], h=h[6])
+
+"--- Cycle energy flows & performance ---"
+W_dot_exp = m_dot * (h[4] - h[5])  "expander mechanical power [W]"
+W_dot_pp = m_dot * (h[2] - h[1])  "pump mechanical power [W]"
+W_dot_net = W_dot_exp - W_dot_pp  "net cycle power [W]"
+Q_dot_ev = m_dot * (h[4] - h[3])  "evaporator heat input [W]"
+Q_dot_cd = m_dot * (h[6] - h[1])  "condenser heat rejection [W]"
+eta_th = W_dot_net / Q_dot_ev  "cycle thermal efficiency [-]"
+BWR = W_dot_pp / W_dot_exp  "back-work ratio [-]"

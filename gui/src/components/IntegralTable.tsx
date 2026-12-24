@@ -18,9 +18,19 @@
  * `tests/test_integral_api.py`).
  */
 import { useMemo, useState, useCallback, useEffect } from 'react';
+import { Pin } from 'lucide-react';
 import Plot from './PlotlyChart';
+import { api } from '../api/client';
 import { useModelStore } from '../stores/modelStore';
-import type { IntegralTableData } from '../api/types';
+import { useUIStore } from '../stores/uiStore';
+import type { IntegralTableData, SavedPlotSpec } from '../api/types';
+import {
+  buildLineFigure,
+  DEFAULT_DARK_PLOT_THEME,
+  DEFAULT_LIGHT_PLOT_THEME,
+} from '../plots/figures';
+import { sanitizeRefName, suggestUniqueRefName, refNameForSave } from '../utils/diagrams';
+import { parseIntegralCsv } from '../utils/integralCsv';
 
 // ============================================================================
 // Helpers
@@ -32,57 +42,6 @@ function fmt(val: number): string {
   if (Number.isInteger(val) && Math.abs(val) < 1e9) return val.toString();
   if (Math.abs(val) < 0.01 || Math.abs(val) >= 1e6) return val.toExponential(4);
   return val.toPrecision(6);
-}
-
-/** Parse a CSV string (header row + numeric rows) into IntegralTableData. */
-function parseCSVToTable(csv: string, csvName: string): IntegralTableData | null {
-  if (!csv || !csv.trim()) return null;
-  const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return null;
-
-  // Split a CSV line respecting simple quoting (no embedded commas in quotes).
-  const splitLine = (line: string): string[] => {
-    const out: string[] = [];
-    let cur = '';
-    let inQuote = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        inQuote = !inQuote;
-      } else if (ch === ',' && !inQuote) {
-        out.push(cur);
-        cur = '';
-      } else {
-        cur += ch;
-      }
-    }
-    out.push(cur);
-    return out.map((s) => s.trim());
-  };
-
-  const header = splitLine(lines[0]);
-  if (header.length === 0) return null;
-
-  const data: Record<string, number[]> = {};
-  for (const col of header) data[col] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const cells = splitLine(lines[i]);
-    for (let c = 0; c < header.length; c++) {
-      const raw = cells[c] ?? '';
-      const num = Number(raw);
-      data[header[c]].push(Number.isFinite(num) ? num : NaN);
-    }
-  }
-
-  const numRows = data[header[0]].length;
-  return {
-    integrationVar: header[0],
-    columns: header,
-    data,
-    numRows,
-    csvName,
-  };
 }
 
 /** Build a CSV string from an IntegralTableData. */
@@ -101,6 +60,12 @@ function tableToCSV(table: IntegralTableData): string {
 export default function IntegralTable() {
   const integralTable = useModelStore((s) => s.integralTable);
   const integralCSV = useModelStore((s) => s.integralCSV);
+  const diagrams = useModelStore((s) => s.diagrams);
+  const savedPlots = useModelStore((s) => s.savedPlots);
+  const upsertSavedPlot = useModelStore((s) => s.upsertSavedPlot);
+  const addConsoleLine = useModelStore((s) => s.addConsoleLine);
+  const theme = useUIStore((s) => s.theme);
+  const setBottomTab = useUIStore((s) => s.setBottomTab);
 
   // Resolve the active table: prefer the live columnar JSON; fall back to
   // parsing the restored CSV (bundle round-trip).
@@ -108,13 +73,14 @@ export default function IntegralTable() {
     if (integralTable && integralTable.numRows > 0) return integralTable;
     if (integralCSV) {
       const name = integralTable?.csvName ?? 'model-integral.csv';
-      return parseCSVToTable(integralCSV, name);
+      return parseIntegralCsv(integralCSV, name);
     }
     return null;
   }, [integralTable, integralCSV]);
 
   // Plot Y-variable selector — default to the first non-integration column.
   const [plotYVar, setPlotYVar] = useState('');
+  const [savingName, setSavingName] = useState<string | null>(null);
 
   const plotCandidates = useMemo(() => {
     if (!table) return [];
@@ -133,26 +99,46 @@ export default function IntegralTable() {
     const x = table.data[table.integrationVar] ?? [];
     const y = table.data[plotYVar] ?? [];
     const n = Math.min(x.length, y.length);
-    return {
-      data: [{
-        x: x.slice(0, n),
-        y: y.slice(0, n),
-        type: 'scatter' as const,
-        mode: 'lines+markers' as const,
-        marker: { size: 5, color: '#3b82f6' },
-        line: { color: '#3b82f6', width: 2 },
-        name: plotYVar,
-      }],
-      layout: {
-        xaxis: { title: { text: table.integrationVar }, gridcolor: '#e5e7eb' },
-        yaxis: { title: { text: plotYVar }, gridcolor: '#e5e7eb' },
-        margin: { t: 20, r: 20, b: 45, l: 60 },
-        paper_bgcolor: 'transparent',
-        plot_bgcolor: 'transparent',
-        font: { family: 'system-ui, sans-serif', size: 11 },
+    const built = buildLineFigure(
+      {
+        xLabel: table.integrationVar,
+        yLabel: plotYVar,
+        series: [{ name: plotYVar, x: x.slice(0, n), y: y.slice(0, n) }],
       },
+      theme === 'dark' ? DEFAULT_DARK_PLOT_THEME : DEFAULT_LIGHT_PLOT_THEME,
+    );
+    return {
+      data: built.data as Plotly.Data[],
+      layout: built.layout as Partial<Plotly.Layout>,
     };
-  }, [table, plotYVar]);
+  }, [table, plotYVar, theme]);
+
+  const startSavePlot = useCallback(() => {
+    if (!table || !plotYVar) return;
+    const allRefs = [...diagrams.diagrams.map((d) => d.name), ...savedPlots.map((p) => p.id)];
+    setSavingName(suggestUniqueRefName(`${plotYVar}_vs_${table.integrationVar}`, allRefs));
+  }, [table, plotYVar, diagrams.diagrams, savedPlots]);
+
+  const confirmSavePlot = useCallback(async () => {
+    if (!table || !plotYVar || savingName === null) return;
+    const id = refNameForSave(
+      sanitizeRefName(savingName, `${plotYVar}_vs_${table.integrationVar}`),
+      diagrams.diagrams.map((d) => d.name),
+      savedPlots.map((p) => p.id),
+    );
+    const spec: SavedPlotSpec = {
+      id,
+      title: `${plotYVar} vs ${table.integrationVar}`,
+      kind: 'integral',
+      x: table.integrationVar,
+      y: [plotYVar],
+    };
+    setSavingName(null);
+    await api.putSavedPlot(id, spec).catch(() => {});
+    upsertSavedPlot(spec);
+    setBottomTab(`plot:${id}`);
+    addConsoleLine(`>>> Saved integral plot "${id}" (use <cs-plot ref="${id}"> in dashboards)`);
+  }, [table, plotYVar, savingName, diagrams.diagrams, savedPlots, upsertSavedPlot, setBottomTab, addConsoleLine]);
 
   // ---- Export CSV ----
   const handleExport = useCallback(() => {
@@ -220,6 +206,36 @@ export default function IntegralTable() {
                 <option key={n} value={n}>{n}</option>
               ))}
             </select>
+            {savingName !== null ? (
+              <span className="diagram-save-inline">
+                <input
+                  type="text"
+                  className="diagram-save-input"
+                  value={savingName}
+                  onChange={(e) => setSavingName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') { void confirmSavePlot(); }
+                    else if (e.key === 'Escape') setSavingName(null);
+                  }}
+                  autoFocus
+                />
+                <button type="button" className="dashboard-bar-btn primary" onClick={() => { void confirmSavePlot(); }}>
+                  Save
+                </button>
+                <button type="button" className="dashboard-bar-btn" onClick={() => setSavingName(null)}>
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="dashboard-bar-btn"
+                onClick={startSavePlot}
+                title="Save this integral plot as a bottom tab (and for dashboards)"
+              >
+                <Pin size={12} /> Save plot
+              </button>
+            )}
           </div>
           {plotData.data.length > 0 && (
             <div className="parametric-plot">

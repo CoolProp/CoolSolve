@@ -1,0 +1,41 @@
+"Simple R134a vapour-compression heat pump cycle for dashboard CLI tests"
+
+T_ev = 5 [°C]       "evaporation temperature [°C]"
+T_cond = 50 [°C]    "condensation temperature [°C]"
+eta_s = 0.75 [-]    "compressor isentropic efficiency [-]"
+Q_dot_cond = 10000 [W] "condenser heating capacity [W]"
+
+P_ev = pressure(R134a, T=T_ev, x=1)
+P_cond = pressure(R134a, T=T_cond, x=0)
+
+"State 1: compressor inlet (saturated vapour)"
+P[1] = P_ev
+T[1] = T_ev
+h[1] = enthalpy(R134a, P=P[1], x=1)
+s[1] = entropy(R134a, P=P[1], x=1)
+
+"State 2: compressor outlet"
+P[2] = P_cond
+h_2s = enthalpy(R134a, P=P[2], s=s[1])
+h[2] = h[1] + (h_2s - h[1]) / eta_s
+T[2] = temperature(R134a, P=P[2], h=h[2])
+s[2] = entropy(R134a, P=P[2], h=h[2])
+
+"State 3: condenser outlet (saturated liquid)"
+P[3] = P_cond
+T[3] = T_cond
+h[3] = enthalpy(R134a, P=P[3], x=0)
+s[3] = entropy(R134a, P=P[3], x=0)
+
+"State 4: evaporator inlet (isenthalpic expansion)"
+P[4] = P_ev
+h[4] = h[3]
+T[4] = temperature(R134a, P=P[4], h=h[4])
+s[4] = entropy(R134a, P=P[4], h=h[4])
+x_4 = quality(R134a, P=P[4], h=h[4])
+
+"Cycle performance"
+m_dot = Q_dot_cond / (h[2] - h[3])
+W_dot_cp = m_dot * (h[2] - h[1])
+Q_dot_ev = m_dot * (h[1] - h[4])
+COP = Q_dot_cond / W_dot_cp

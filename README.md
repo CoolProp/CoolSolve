@@ -63,7 +63,9 @@ Try CoolSolve in your browser: **[https://coolsolve.squoilin.eu/](https://coolso
 
 - **GUI & REST API**: Embedded single-page app (React/TypeScript) with a code editor, variable table, parametric studies, thermodynamic diagrams, and ZIP bundle round-trip (*Open* reads the ZIP files of any zip tool and says why when one cannot be opened). The server listens on this computer only unless started with `--host`, and refuses cross-site and DNS-rebinding requests. See [GUI & REST API](docs/gui.md).
 
-- **Thermodynamic Diagrams**: log(p)-h, T-s, h-s, p-s, p-ρ, T-ρ, p-T and T-h charts of the model's fluid — pure fluids, CoolProp mixtures, incompressible solutions at their concentration and ideal gases (on CoolSolve's EES/JANAF basis) — and psychrometric and Mollier charts of humid air, in the model's units, with isolines, themes, zoom and the solved cycle on top: states grouped from the model's property calls, or the elements of arrays (any number of overlays), paths along the processes (isobars through the dome, isentropes, …), values on hover. Drawn by the C++ core of [CoolPlot](https://github.com/CoolProp/CoolPlot) from lines computed by the pinned CoolProp (`CoolProp::Plot`) with the model's backend, with a badge naming the equation of state; downloads as SVG or PDF, vector figures in the LaTeX report, the chart spec for CoolPlot in Python, and `coolsolve --diagram` on the command line. The charts are saved with the model (`diagrams.json`). See [GUI §6.8](docs/gui.md) and [CoolPlot Integration](docs/coolplot_integration.md).
+- **Thermodynamic Diagrams**: log(p)-h, T-s, h-s, p-s, p-ρ, T-ρ, p-T and T-h charts of the model's fluid — pure fluids, CoolProp mixtures, incompressible solutions at their concentration and ideal gases (on CoolSolve's EES/JANAF basis) — and psychrometric and Mollier charts of humid air, in the model's units, with isolines, themes, zoom and the solved cycle on top: states grouped from the model's property calls, or the elements of arrays (any number of overlays), paths along the processes (isobars through the dome, isentropes, …), values on hover. Drawn by the C++ core of [CoolPlot](https://github.com/CoolProp/CoolPlot) from lines computed by the pinned CoolProp (`CoolProp::Plot`) with the model's backend, with a badge naming the equation of state; downloads as SVG or PDF, vector figures in the LaTeX report, the chart spec for CoolPlot in Python, and `coolsolve --diagram` on the command line. Multiple diagrams (`diagrams.json`) and saved parametric/integral plots (`plots.json`) can be pinned as bottom-panel tabs and embedded in dashboards. See [GUI §6.8](docs/gui.md) and [CoolPlot Integration](docs/coolplot_integration.md).
+
+- **HTML Dashboards**: HTML/SVG pages of a model (`dashboards/<name>.html`): values on a scaled schematic, inputs (sliders, numbers, choices) that rewrite their line of the model, GUI actions and presets, saved diagrams and charts, and playback of `INTEGRAL` trajectories and parametric sweeps. Shown in a sandboxed frame (bottom tab or pop-up window), checked against the model (`--dashboard-check`), exported as one offline HTML file (`--dashboard-export`), and written by hand, from a template or with an AI assistant (`--dashboard-prompt`). They travel in the ZIP bundle and in model-library folders. See [Dashboards](docs/dashboards.md).
 
 - **Model Library**: The GUI binary embeds the [CoolSolve Library](https://github.com/IntSusEnergySystems/CoolSolve_Library) — documented, verified EES models (cycles, components, heat transfer, HVAC, …). The toolbar **Library** button follows the library taxonomy and opens a whole model folder (code, initial values, lookup tables, configuration) in one click; the dashboard at `/library/` lists every model, blocked ones included, with an *Open in CoolSolve* link on each. The library is fetched at build time, always at its latest version. Any model imports the functions and procedures of a library model, or of another `.eescode` file of its folder, with **`$INCLUDE <name>`** — in the CLI and the GUI alike (a file of the folder takes precedence over a library model of the same name; the Library menu copies the line, an include bar opens each included file in its own window, the ZIP bundle carries them; e.g. `$INCLUDE hx_ees_function` for the EES `HX` function). See [Model Library Support](docs/model_library_support.md) and [Language Reference §7](docs/language_reference.md#include-functions-and-procedures-of-another-file).
 
@@ -83,6 +85,7 @@ Try CoolSolve in your browser: **[https://coolsolve.squoilin.eu/](https://coolso
 | [Symbolic Block Reduction](docs/symbolic_redecomposition.md) | Symbolic block reduction algorithm |
 | [Solid Phases (design study)](docs/solid_phase_properties.md) | Proposal for ice, dry ice, PCM and brine freezing properties coherent with CoolProp (not implemented) |
 | [GUI & REST API](docs/gui.md) | Web interface, REST API, and parametric studies |
+| [Dashboards](docs/dashboards.md) | HTML dashboards: v1 authoring contract, CLI validation and standalone export |
 | [CoolPlot Integration](docs/coolplot_integration.md) | The Diagrams tab on CoolPlot: architecture, REST contract, diagram definitions, phases and status |
 | [Deployment Guide](docs/deployment_ubuntu_apache.md) | Deploying CoolSolve on Ubuntu with Apache |
 | [Desktop Application](docs/desktop_app_options.md) | Installers for Windows, macOS (`.dmg`, built on GitHub Actions) and Linux (`.deb`), the release checklist, native-window options |
@@ -101,6 +104,8 @@ next — is the [Solver Roadmap](docs/solver_roadmap.md). The dynamic solver
 CoolSolve uses several file formats for input and verification:
 
 - **.eescode**: The EES source code to be parsed and solved.
+- **diagrams.json**, **plots.json**: saved thermodynamic diagrams and saved parametric/integral plots of a model, in its folder.
+- **dashboards/**: the HTML [dashboards](docs/dashboards.md) of the model, with their images in `dashboards/assets/`.
 - **.initials**: Initial values for variables, used to seed the solver or evaluator. Format: `variable=value` (one per line).
 - **coolsolve.conf**: Optional solver configuration, one `key = value` per line, placed in the **same folder** as the `.eescode` file: only the keys it sets override the defaults. Every key, with its default and when to change it, is documented in **[`examples/coolsolve.conf`](examples/coolsolve.conf)**; the GUI configuration editor edits the same keys. The groups of options:
   - **Convergence**: tolerances, iteration limits, line search, variable scaling, equation scaling (`enableEquationScaling`, for blocks whose equations have terms of very different sizes), timeout.
@@ -318,6 +323,9 @@ The debug folder contains:
 | `--no-superancillary` | Disable CoolProp superancillary functions |
 | `--diagram <file>` | Solve the model, then draw a diagram of a diagram definitions document (the `diagrams.json` of a ZIP bundle, saved by the Diagrams tab) with the solution, to `-o chart.svg` or `-o chart.pdf` (the format from the extension; the spec's page size, 576 × 432 pt by default). The PDF embeds TrueType fonts found on the system (e.g. DejaVu Sans) |
 | `--diagram-name <name>` | The diagram of the document to draw (default: the first one) |
+| `--dashboard-prompt` | Print an LLM dashboard authoring prompt for the model (uses `.sol` if present; `--request <text>`, `--no-code`) |
+| `--dashboard-check <file>` | Statically check a dashboard HTML file against the model (Markdown or `--format json`; exit 1 on errors) |
+| `--dashboard-export <file>` | Solve the model (or read `<model>.sol` with `--from-sol`) and write a single self-contained HTML dashboard to `-o <out.html>` (`--dashboard-max-rows <N>` decimates large integral tables, default 5000). The options in parentheses need their `--dashboard-*` command |
 | `--version` | Print the CoolSolve version, the CoolProp version and git revision, (GUI builds) the embedded model library commit, and the coolplot-core version with its CoolPlot commit |
 | `--gui [port]` | Start the GUI web server (default port: 8550); with an input file, open it in the GUI |
 | `--no-browser` | Do not open the browser automatically (with `--gui`) |
@@ -369,6 +377,13 @@ python3 ../tests/test_library_api.py --auto
 ./coolsolve_tests "[diagram]"
 python3 ../tests/test_diagram_api.py --auto
 python3 ../tests/test_gui_diagrams.py --auto
+
+# HTML dashboards & saved plots: C++ unit tests (inputs, checker, data builder, prompt, exporter),
+# CLI standalone + Chromium animation/prototype checks, REST API + bundle round-trip, and hosted GUI
+./coolsolve_tests "[dashboard]"
+python3 ../tests/test_dashboard_standalone.py ./coolsolve
+python3 ../tests/test_dashboard_api.py --auto
+python3 ../tests/test_gui_dashboards.py --auto
 
 # ZIP bundles: the reader on the archives of the usual zip tools (unit tests), and opening
 # them through the GUI server, with the messages of the ZIP files that cannot be opened
@@ -489,6 +504,8 @@ CoolSolve/
 │   ├── include_resolver.h      # `$INCLUDE <name>`: a file of the model folder, else a library model
 │   ├── zip_bundle.h            # The GUI's ZIP bundle: written by Save, read from any zip tool by Open
 │   ├── version.h               # CoolSolve / CoolProp version info (`--version`)
+│   ├── dashboard.h             # HTML dashboards: data builder, checker, standalone export, AI prompt
+│   ├── model_inputs.h          # Inputs of a model (set to a constant) and the rewriting of their lines
 │   └── solver.h                # Solver pipeline, all SolverOptions declarations
 ├── include/coolsolve/integral/
 │   └── *.h                     # Equation-based dynamic solver (IntegralProblem, IntegralTable, Integrator, IntegralSolver)
@@ -541,6 +558,8 @@ CoolSolve/
 │   ├── include_resolver.cpp    # Resolution of `$INCLUDE` names (project folder, library) for the CLI and the GUI
 │   ├── zip_bundle.cpp          # ZIP bundle writer and reader (miniz): Deflate, ZIP64, folders, code page 437 names, errors
 │   ├── version.cpp             # CoolSolve and CoolProp (version, git revision) at run time
+│   ├── dashboard.cpp           # HTML dashboards (data, checker, export, prompt, library snapshots)
+│   ├── model_inputs.cpp        # Detection and rewriting of model inputs (dashboards, parametric studies)
 │   └── solution_checker.cpp    # Post-solve equation-by-equation verification
 ├── tests/
 │   ├── test_parser.cpp         # Parser/IR unit tests (Catch2)
@@ -572,8 +591,13 @@ CoolSolve/
 │   ├── test_charconv_compat.cpp # The to_chars/from_chars substitute of coolplot-core on macOS vs the standard functions
 │   ├── test_ees_tools.py       # EES import tools (ees_extract.py, compare_solution.py) on synthetic files (plain Python, no build)
 │   ├── test_security_api.py    # GUI server guards: LaTeX compiler, cross-site requests, stats (REST)
+│   ├── test_dashboard.cpp      # Dashboards: inputs, checker, data builder, prompt, export
+│   ├── test_dashboard_standalone.py # Command line and exported pages (browser checks in headless Chromium)
+│   ├── test_dashboard_api.py   # Dashboard routes and bundle round-trip (REST, needs the GUI build)
+│   ├── test_gui_dashboards.py  # Dashboards in the GUI, headless Chromium (needs the GUI build)
+│   ├── fixtures/dashboards/    # Two hand-written dashboards with their results
 │   └── test_kinsol.cpp         # KINSOL solver unit tests (3 modes + config)
-├── cmake/                      # embed_assets / embed_library / embed_bibtex: GUI, docs, model library and CoolProp's bibliography embedded in the binary;
+├── cmake/                      # embed_assets / embed_library / embed_bibtex / embed_dashboard_doc: GUI, docs, model library, CoolProp's bibliography and the dashboard contract embedded in the binary;
 │                               # coolplot_charconv_compat.h: to_chars/from_chars of coolplot-core on macOS
 ├── tools/                      # EES import helpers: ees_extract.py, compare_solution.py (see docs/ees_import.md);
 │                               # update_coolsolve.sh: server update, run as root (see docs/deployment_ubuntu_apache.md)
@@ -582,6 +606,7 @@ CoolSolve/
 │                               # coolplot_fixtures.py: CoolPlot fixtures of the [diagram] tests
 │                               # zip_fixtures.py: ZIP fixtures of the [zip] tests
 └── examples/                   # Example .eescode files for the CLI and the regression tests
+    └── dashboards/             # Four models with their dashboards
 ```
 
 ## How It Works
