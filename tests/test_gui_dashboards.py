@@ -208,6 +208,38 @@ def dashboard_html(title: str, body: str) -> str:
     )
 
 
+def tab(title):
+    return f"[...document.querySelectorAll('.dashboard-tab-btn')].find(b => b.title === '{title}').click()"
+
+
+def click(action):
+    return f"document.querySelector('cs-button[action=\"{action}\"] button').click()"
+
+
+def set_box(name, value):
+    """Type a value in the number box of an input and leave it."""
+    return (
+        f"{{ const i = document.querySelector('cs-input[name=\"{name}\"] input[type=number]');"
+        f"i.value = '{value}'; i.dispatchEvent(new Event('change', {{bubbles: true}})); }} true"
+    )
+
+
+async def open_editor(page, sid):
+    """Show the model of the session `sid` in this page, an editor window."""
+    await page.wait_for("!!document.querySelector('.toolbar')")
+    await page.eval(f"sessionStorage.setItem('coolsolve_tab_session', '{sid}'); location.reload(); true")
+    await asyncio.sleep(0.3)
+    await page.wait_for("window.monaco?.editor?.getEditors().length > 0 && " + EDITOR_VALUE + " !== ''")
+
+
+async def open_popup(page, sid):
+    """Make this page the pop-up of the dashboard `main` of the session; returns its frame."""
+    await page.wait_for("!!document.querySelector('.toolbar')")
+    await page.eval(f"sessionStorage.setItem('coolsolve_tab_session', '{sid}'); location.href = '/?dashboard=main'; true")
+    await page.wait_for("!!document.querySelector('.dashboard-popup-header')")
+    return await page.find_dashboard_session()
+
+
 EDITOR_VALUE = "window.monaco.editor.getModels()[0].getValue()"
 PILL = "document.querySelector('cs-status .cs-pill')?.textContent"
 
@@ -252,9 +284,6 @@ async def test_editor_side(base: str):
         await asyncio.sleep(0.3)
         await page.wait_for("document.querySelectorAll('.dashboard-tab-btn').length === 2")
 
-    def tab(title):
-        return f"[...document.querySelectorAll('.dashboard-tab-btn')].find(b => b.title === '{title}').click()"
-
     async def open_dashboard(page):
         await page.eval(tab("Edit test"))
         ctx = await page.find_dashboard_session()
@@ -266,9 +295,6 @@ async def test_editor_side(base: str):
             "{ const i = document.querySelector('cs-input input[type=number]');"
             f"i.value = '{value}'; i.dispatchEvent(new Event('change', {{bubbles: true}})); }} true"
         )
-
-    def click(action):
-        return f"document.querySelector('cs-button[action=\"{action}\"] button').click()"
 
     def type_line(text):
         return (
@@ -459,6 +485,240 @@ async def test_editor_side(base: str):
     finally:
         server.shutdown()
         server.server_close()
+
+
+AB_DASHBOARD = (
+    '<cs-input name="a" min="-20" max="20" step="1"></cs-input><cs-value name="y"></cs-value>'
+    '<cs-button action="solve"></cs-button><cs-button action="reset-inputs"></cs-button>'
+)
+SHOWN_Y = "document.querySelector('cs-value[name=\"y\"] .cs-num').textContent"
+
+
+async def test_stale_results(base: str):
+    """An input changed after the solve is 'stale' in a pop-up on its own, and after a reload or a reconnection."""
+    sid = "aabbccddeeff00112233445566778801"
+    api(base, sid, "PUT", "/files/eescode", {"content": "a = 5\ny = ln(a) + 2\n"})
+    api(base, sid, "PUT", "/dashboards/main", dashboard_html("AB", AB_DASHBOARD), "text/html")
+    solve_button = "document.querySelector('cs-button[action=\"solve\"] button').textContent"
+
+    async with open_page(base + "/") as popup:
+        ctx = await open_popup(popup, sid)
+        await popup.wait_for("document.querySelector('.dashboard-popup-status').textContent.includes('editor closed')")
+
+        async def solve(value, state):
+            await popup.eval(set_box("a", value), ctx)
+            await popup.wait_for(PILL + " === 'stale'", timeout=5.0, session_id=ctx)
+            await popup.eval(click("solve"), ctx)
+            await popup.wait_for(PILL + f" === '{state}'", session_id=ctx)
+
+        await solve(-5, "failed")
+        await popup.wait_for(solve_button + " === 'Try Harder'", session_id=ctx)
+        await popup.eval(set_box("a", 4), ctx)
+        await popup.wait_for(PILL + " === 'stale'", timeout=5.0, session_id=ctx)
+        label = await popup.eval(solve_button, ctx)
+        check("Pop-up alone: a new input after a failure is solved normally, not by 'Try Harder'", label == "Solve", label)
+
+        await solve(6, "solved")
+        await popup.eval(click("reset-inputs"), ctx)
+        await popup.wait_for("document.querySelector('cs-input input[type=number]').value === '5'", session_id=ctx)
+        await asyncio.sleep(0.3)
+        state = await popup.eval(PILL, ctx)
+        check("Pop-up alone: Reset inputs shows 'stale'", state == "stale", state)
+
+        await popup.eval(set_box("a", 9), ctx)
+        await asyncio.sleep(0.4)
+        async with open_page(base + "/") as page:
+            await page.wait_for("!!document.querySelector('.toolbar')")
+            await page.eval(f"sessionStorage.setItem('coolsolve_tab_session', '{sid}'); location.href = '/?reconnect'; true")
+            await page.wait_for("window.monaco?.editor?.getEditors().length > 0 && " + EDITOR_VALUE + ".includes('a = 9')")
+            await page.eval(tab("AB"))
+            await popup.wait_for("!document.querySelector('.dashboard-popup-status').textContent.includes('editor closed')")
+            await asyncio.sleep(0.5)
+            ctx = await popup.find_dashboard_session()
+            state = await popup.eval(PILL, ctx)
+            check("An editor opened on changed inputs shows 'stale'", state == "stale",
+                  f"{state} y={await popup.eval(SHOWN_Y, ctx)}")
+
+    async with open_page(base + "/") as page:
+        await open_editor(page, sid)
+        await page.eval(tab("AB"))
+        ctx = await page.find_dashboard_session()
+        await page.eval(click("solve"), ctx)
+        await page.wait_for(PILL + " === 'solved'", session_id=ctx)
+        states = []
+        for value in (None, 1):
+            if value is not None:
+                await page.eval(set_box("a", value), ctx)
+                await page.wait_for(PILL + " === 'stale'", timeout=5.0, session_id=ctx)
+            await open_editor(page, sid)
+            await page.eval(tab("AB"))
+            ctx = await page.find_dashboard_session()
+            await asyncio.sleep(0.3)
+            states.append(await page.eval(PILL, ctx))
+        check("A reloaded editor shows 'solved', or 'stale' when the inputs changed", states == ["solved", "stale"], str(states))
+
+
+async def test_owner_closed(base: str):
+    """When the editor window that owns the session closes, exactly one of the others takes over."""
+    sid = "aabbccddeeff00112233445566778802"
+    api(base, sid, "PUT", "/files/eescode", {"content": "a = 5\ny = a + 2\n"})
+    api(base, sid, "PUT", "/dashboards/main", dashboard_html("AB", AB_DASHBOARD), "text/html")
+    async with contextlib.AsyncExitStack() as stack:
+        editors = [await stack.enter_async_context(open_page(base + "/")) for _ in range(4)]
+        popup = await stack.enter_async_context(open_page(base + "/"))
+        for page in editors:
+            await open_editor(page, sid)
+        await open_popup(popup, sid)
+        await popup.eval(
+            f"window.__ch = new BroadcastChannel('coolsolve-{sid}'); window.__owners = [];"
+            "window.__ch.onmessage = (e) => { if (e.data.type === 'owner') window.__owners.push(e.data.from); }; true"
+        )
+        owners = []
+        for closing in (3, 2):
+            await editors[closing].eval("window.dispatchEvent(new Event('focus')); true")
+            await asyncio.sleep(0.3)
+            await editors[closing].eval("location.href = 'about:blank'; true")
+            await asyncio.sleep(1.5)
+            await popup.eval("window.__owners = []; window.__ch.postMessage({type: 'who-owns', from: 'test'}); true")
+            await asyncio.sleep(0.4)
+            owners.append(await popup.eval("window.__owners.length"))
+        check("One editor takes over when the owner closes", owners == [1, 1], str(owners))
+
+
+async def test_stopped_integral(base: str):
+    """A stopped solve of an INTEGRAL model has no table: the page stays, with its focus, text and player position."""
+    sid = "aabbccddeeff00112233445566778803"
+    slow = (
+        "a = 5 [C]\nb = 1\ndxdt = enthalpy(R134a, T=a+x/1000, P=1e5)/1e6 - x\n"
+        "x = 0 + integral(dxdt, t, 0, 100, STEP)\n$IntegralTable t:1 x b\n"
+    )
+    api(base, sid, "PUT", "/files/eescode", {"content": slow.replace("STEP", "0.5")})
+    api(base, sid, "PUT", "/dashboards/main", dashboard_html(
+        "Player",
+        '<cs-input name="a" min="0" max="20" step="1"></cs-input><cs-input name="b" widget="number"></cs-input>'
+        '<cs-value name="b"></cs-value><cs-player></cs-player><cs-plot x="t" y="x"></cs-plot>'
+        '<cs-button action="solve"></cs-button><cs-button action="stop"></cs-button>'), "text/html")
+    async with open_page(base + "/") as page:
+        await open_editor(page, sid)
+        await page.eval(tab("Player"))
+        ctx = await page.find_dashboard_session()
+        await page.eval(click("solve"), ctx)
+        await page.wait_for(PILL + " === 'solved'", session_id=ctx)
+        await asyncio.sleep(1.0)  # the first table reloads the page
+        ctx = await page.find_dashboard_session()
+        await page.wait_for("CoolSolve.player.t1 === 100", session_id=ctx)
+        await page.eval("window.__samePage = true; CoolSolve.player.seek(40); true", ctx)
+        await page.eval("window.monaco.editor.getModels()[0].setValue("
+                        + json.dumps(slow.replace("STEP", "0.0004")) + "); true")
+        await page.eval(click("solve"), ctx)
+        await page.wait_for(PILL + " === 'solving'", session_id=ctx)
+        await page.eval("{ const i = document.querySelector('cs-input[name=\"b\"] input'); i.focus(); i.select(); } true", ctx)
+        await page.send("Input.insertText", {"text": "12"})
+        await asyncio.sleep(0.5)
+        await page.eval(click("stop"), ctx)
+        await asyncio.sleep(1.5)
+        ctx = await page.find_dashboard_session()
+        shown = await page.eval(
+            "[window.__samePage === true, " + PILL + ", document.querySelector('cs-input[name=\"b\"] input').value,"
+            " document.querySelector('cs-value[name=\"b\"] .cs-num').textContent,"
+            " document.querySelector('.cs-player-time')?.textContent, document.querySelectorAll('.cs-problems li').length]", ctx)
+        check("Stop keeps the page and the text being typed, and shows no trajectory",
+              shown == [True, "failed", "12", "1", "\u2014", 0], str(shown))
+
+        await page.eval("window.monaco.editor.getModels()[0].setValue("
+                        + json.dumps(slow.replace("STEP", "0.5")) + "); true")
+        await page.eval(click("solve"), ctx)
+        await page.wait_for(PILL + " === 'solved'", session_id=ctx)
+        await asyncio.sleep(0.5)
+        ctx = await page.find_dashboard_session()
+        shown = await page.eval("[window.__samePage === true, CoolSolve.player.t, CoolSolve.player.t1]", ctx)
+        check("The next solve brings the trajectory back at the same position", shown == [True, 40, 100], str(shown))
+
+        # Other columns are another page
+        await page.eval("window.monaco.editor.getModels()[0].setValue("
+                        + json.dumps(slow.replace("STEP", "0.5").replace("t:1 x b", "t:1 x")) + "); true")
+        await page.eval(click("solve"), ctx)
+        await asyncio.sleep(1.5)
+        ctx = await page.find_dashboard_session()
+        same = await page.eval("window.__samePage === true", ctx)
+        check("Other table columns still reload the page", not same)
+
+
+async def test_uploaded_table(base: str):
+    """The saved plot of a table read back from a ZIP, whose columns are named T[1,1], T[1,2]."""
+    import io
+    import zipfile
+
+    sid = "aabbccddeeff00112233445566778804"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("m.eescode", "k = 1\n")
+        zf.writestr("m-integral.csv", "t,T[1,1],T[1,2],y\n0,1,10,5\n1,2,20,6\n")
+        zf.writestr("plots.json", json.dumps({"plots": [
+            {"id": "saved", "title": "saved", "kind": "integral", "x": "t", "y": ["T[1,2]", "y"]}]}))
+    boundary = "coolsolve-test"
+    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="m.zip"\r\n'
+            "Content-Type: application/zip\r\n\r\n").encode() + buf.getvalue() + f"\r\n--{boundary}--\r\n".encode()
+    urllib.request.urlopen(urllib.request.Request(
+        base + "/api/v1/files/upload", data=body, method="POST",
+        headers={"X-CoolSolve-Session": sid, "Content-Type": f"multipart/form-data; boundary={boundary}"}), timeout=10).read()
+    async with open_page(base + "/") as page:
+        await open_editor(page, sid)
+        await page.eval("document.querySelector('.saved-plot-tab-btn').click()")
+        await page.wait_for("!!document.querySelector('.saved-plot-tab .js-plotly-plot')?.data")
+        series = await page.eval(
+            "document.querySelector('.saved-plot-tab .js-plotly-plot').data.map((s) => [s.name, [...s.x], [...s.y]])")
+        check("Saved plot of an uploaded table reads the column T[1,2]",
+              series == [["T[1,2]", [0, 1], [10, 20]], ["y", [0, 1], [5, 6]]], str(series))
+
+
+async def test_report_plots(base: str):
+    """The plots sent to the PDF report have a light grid, whatever the theme of the GUI."""
+    sid = "aabbccddeeff00112233445566778805"
+    api(base, sid, "PUT", "/files/eescode", {"content": "a = 5\ny = a^2 + 2\n"})
+    api(base, sid, "PUT", "/files/conf", {"content": "enableLatexReport = true\n"})
+    button = "[...document.querySelectorAll('.toolbar button')].find((b) => /PDF report/.test(b.title))"
+    grids = {}
+    async with open_page(base + "/") as page:
+        for theme in ("light", "dark"):
+            await page.wait_for("!!document.querySelector('.toolbar')")
+            await page.eval(f"localStorage.setItem('coolsolve-theme', '{theme}'); true")
+            await open_editor(page, sid)
+            await page.eval(
+                "{ const send = window.fetch; window.fetch = (u, i) => { if (!String(u).includes('/latex/compile')) return send(u, i);"
+                "window.__report = JSON.parse(i.body); return Promise.resolve(new Response('{}', {status: 500})); }; } true")
+            await page.eval("[...document.querySelectorAll('.toolbar button')].find((b) => /^Solve/.test(b.textContent.trim())).click()")
+            await page.wait_for(f"!!{button} && !{button}.disabled")
+            await page.eval("[...document.querySelectorAll('.bottom-panel-header .tab-btn')].find((b) => b.textContent === 'Parametric').click()")
+            select = "[...document.querySelectorAll('.bottom-panel select')].find((s) => [...s.options].some((o) => o.value === 'a'))"
+            await page.wait_for("!!" + select)
+            await page.eval(
+                f"{{ const s = {select};"
+                "Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'a');"
+                "s.dispatchEvent(new Event('change', {bubbles: true})); } true")
+            await asyncio.sleep(0.3)
+            await page.eval("[...document.querySelectorAll('.bottom-panel button')].find((b) => /^\\s*Run/.test(b.textContent)).click()")
+            await page.wait_for("!!document.querySelector('.js-plotly-plot')?.data")
+            await page.eval(f"{button}.click()")
+            await page.wait_for("window.__report?.plots?.length > 0")
+            # Pixels of the light grid (#e2e8f0) and of the light text (#0f172a), the color of a wrong grid
+            grids[theme] = await page.eval("""(async () => {
+              const image = new Image();
+              image.src = window.__report.plots[0].data;
+              await image.decode();
+              const canvas = Object.assign(document.createElement('canvas'), {width: image.width, height: image.height});
+              const g = canvas.getContext('2d');
+              g.drawImage(image, 0, 0);
+              const px = g.getImageData(0, 0, canvas.width, canvas.height).data;
+              let grid = 0, text = 0;
+              for (let i = 0; i < px.length; i += 4) {
+                if (px[i] === 0xe2 && px[i + 1] === 0xe8 && px[i + 2] === 0xf0) grid++;
+                if (px[i] === 0x0f && px[i + 1] === 0x17 && px[i + 2] === 0x2a) text++;
+              }
+              return [grid, text];
+            })()""")
+        await page.eval("localStorage.removeItem('coolsolve-theme'); true")
+    check("Report plots have the light grid in both themes", all(g > 10 * t for g, t in grids.values()), str(grids))
 
 
 async def run_browser_tests(base: str):
@@ -790,6 +1050,11 @@ async def run_browser_tests(base: str):
                     await popup.close()
 
             await test_editor_side(base)
+            await test_stale_results(base)
+            await test_owner_closed(base)
+            await test_stopped_integral(base)
+            await test_uploaded_table(base)
+            await test_report_plots(base)
         finally:
             proc.terminate()
             try:
