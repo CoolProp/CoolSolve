@@ -48,16 +48,19 @@ function escapeHtml(s: string): string {
 }
 
 /**
- * Unwrap a fenced ```html ... ``` block when a user pastes a full LLM reply
- * directly into the Add Dashboard dialog.
+ * Extract the page from a full LLM reply pasted into the Add Dashboard dialog: a block fenced as
+ * html (the closing fence may be missing), else a block or the tail of the text holding a page.
  */
 export function extractHtmlFromLlmAnswer(raw: string): string {
-  const trimmed = raw.trim();
-  const fence = trimmed.match(/```(?:html|htm)?\s*\r?\n([\s\S]*?)```/i);
-  if (fence && fence[1]) {
-    return fence[1].trim();
-  }
-  return trimmed;
+  const text = raw.trim();
+  const page = /<!doctype html|<html[\s>]/i;
+  const start = text.search(page);
+  if (start === 0) return text;
+  const html = text.match(/```html?[ \t]*\r?\n([\s\S]*?)(?:```|$)/i)?.[1];
+  if (html) return html.trim();
+  const blocks = [...text.matchAll(/```[\w-]*[ \t]*\r?\n([\s\S]*?)(?:```|$)/g)].map((m) => m[1]);
+  const block = blocks.find((b) => page.test(b)) ?? (start < 0 ? blocks[0] : undefined);
+  return (block ?? (start > 0 ? text.slice(start) : text)).trim();
 }
 
 function buildInputMarkup(vars: VariableInfo[], maxCount = 6): string {
