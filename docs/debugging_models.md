@@ -40,7 +40,7 @@ Before the diagnosis below, click **Try Harder** in the GUI (`F2` or `Ctrl+Enter
 2. from other starting values, spread over the temperatures and pressures that the model gives (unless `multiStartMode = never`);
 3. with the other methods (`deepSearchPipeline`), from the same guess values.
 
-It takes 60 s at most (`timeoutSeconds` changes that). The result does not depend on the number of `threads`. The console
+These attempts take 60 s at most, besides the time of *Solve* itself (`timeoutSeconds` limits the whole). The result does not depend on the number of `threads`. The console
 says which attempt solved the block (`V006`), and the debug folder lists them all.
 
 - **If it succeeds**, the guess values were the problem: copy the solution to the initials (*Update Guesses*), and

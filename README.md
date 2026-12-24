@@ -10,13 +10,13 @@ CoolSolve is a parser, structural analyzer, and equation solver using a language
 
 ## Try CoolSolve
 
-### Desktop Application (v0.5)
+### Desktop Application (v0.6)
 
 | Platform | Download |
 |----------|----------|
-| Windows 10/11 (x64) | **[CoolSolve_v0.5_Installer.exe](https://github.com/CoolProp/CoolSolve/releases/download/v0.5/CoolSolve_v0.5_Installer.exe)** |
-| macOS 12+ (Apple Silicon and Intel) | **[CoolSolve_v0.5_macOS_universal.dmg](https://github.com/CoolProp/CoolSolve/releases/download/v0.5/CoolSolve_v0.5_macOS_universal.dmg)** — not signed by Apple: on the first opening, *System Settings → Privacy & Security → Open Anyway* |
-| Ubuntu 22.04+ / Debian 12+ (x64) | **[coolsolve_0.5.0_amd64.deb](https://github.com/CoolProp/CoolSolve/releases/download/v0.5/coolsolve_0.5.0_amd64.deb)** — `sudo apt install ./coolsolve_0.5.0_amd64.deb` |
+| Windows 10/11 (x64) | **[CoolSolve_v0.6_Installer.exe](https://github.com/CoolProp/CoolSolve/releases/download/v0.6/CoolSolve_v0.6_Installer.exe)** |
+| macOS 12+ (Apple Silicon and Intel) | **[CoolSolve_v0.6_macOS_universal.dmg](https://github.com/CoolProp/CoolSolve/releases/download/v0.6/CoolSolve_v0.6_macOS_universal.dmg)** — not signed by Apple: on the first opening, *System Settings → Privacy & Security → Open Anyway* |
+| Ubuntu 22.04+ / Debian 12+ (x64) | **[coolsolve_0.6.0_amd64.deb](https://github.com/CoolProp/CoolSolve/releases/download/v0.6/coolsolve_0.6.0_amd64.deb)** — `sudo apt install ./coolsolve_0.6.0_amd64.deb` |
 
 The application runs its server in a console (Windows), Terminal (macOS) or terminal (Linux) window and opens the GUI
 in the default browser; closing that window stops CoolSolve. Installation details: [Version History](docs/versions.md#installing).

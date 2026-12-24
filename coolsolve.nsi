@@ -1,7 +1,7 @@
 !include "MUI2.nsh"
 
-!define VERSION "0.5"
-!define COOLPROP_VERSION "8.1.0dev (8eb3b778)"
+!define VERSION "0.6"
+!define COOLPROP_VERSION "8.1.0 (4e195377)"
 
 Name "CoolSolve ${VERSION}"
 OutFile "CoolSolve_v${VERSION}_Installer.exe"

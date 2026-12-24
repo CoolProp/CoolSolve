@@ -8,30 +8,38 @@ changes introduced.
 
 ---
 
-## Next release (unreleased)
+## v0.6 — December 2026 (current)
 
-Notes of the changes merged since v0.5, gathered for the next changelog.
+| Item | Detail |
+|------|--------|
+| **Windows installer** | **[CoolSolve v0.6 for Windows](https://github.com/CoolProp/CoolSolve/releases/download/v0.6/CoolSolve_v0.6_Installer.exe)** (Windows 10/11, x64) |
+| **macOS disk image** | **[CoolSolve v0.6 for macOS](https://github.com/CoolProp/CoolSolve/releases/download/v0.6/CoolSolve_v0.6_macOS_universal.dmg)** (macOS 12+, Apple Silicon and Intel; not signed by Apple, see *Installing*) |
+| **Linux package** | **[CoolSolve v0.6 for Debian/Ubuntu](https://github.com/CoolProp/CoolSolve/releases/download/v0.6/coolsolve_0.6.0_amd64.deb)** (Ubuntu 22.04+, Debian 12+, x64) |
+| **Release notes** | [GitHub release v0.6](https://github.com/CoolProp/CoolSolve/releases/tag/v0.6) |
+| **CoolProp** | 8.1.0, commit `4e195377` (22 November 2026) |
+| **Model library** | [CoolSolve Library](https://github.com/IntSusEnergySystems/CoolSolve_Library) tag `v0.6` (434 models, 381 verified), embedded in the GUI binary |
+| **Online demo** | [https://coolsolve.squoilin.eu/](https://coolsolve.squoilin.eu/) |
 
-### Security
+The two main novelties: a solver that solves more models in less time and no longer calls a stalled iteration a solution, and
+HTML dashboards of a model.
 
-- **LaTeX compilation**: `POST /api/v1/latex/compile` ran the compiler named in the request body, or in
-  `latexCompiler` of the session's `coolsolve.conf`, through the shell, so a client could run any command on the
-  server. Only `pdflatex`, `xelatex` and `lualatex` are accepted now (anything else: `400`), plot image names must
-  be plain `.png` names, and on Linux and macOS the compiler runs with `-no-shell-escape`. A `latexCompiler`
-  set to a full path or with extra arguments is now refused: use the bare name and put the TeX binaries on `PATH`.
-- **Cross-site requests**: the `Access-Control-Allow-Origin: *` header is gone, and a `POST`, `PUT` or `DELETE`
-  whose `Origin` names another site is refused (`403`). Scripts that send no `Origin` are not affected.
-- **DNS rebinding**: the server answers only to requests addressed to `localhost`, an IP address, or a name given
-  with the new option `--allowed-host <name>` (others: `403`). **Action for server deployments**: a reverse proxy
-  that forwards the browser's host name (Apache `ProxyPreserveHost On`, as in the
-  [Deployment Guide](deployment_ubuntu_apache.md)) needs `--allowed-host <your domain>` added to the service
-  command line, or every page returns `403`.
-- **LaTeX report**: the index of an array variable (`X[...]`) is now escaped in the generated `.tex` like the rest
-  of the name.
-- **Usage statistics**: `GET /api/v1/stats/log` and the `/stats` dashboard show client networks (`topNetworks`,
-  IPv4 /24 and IPv6 /48) instead of full client addresses (`topIps` is removed). The log file is unchanged.
+### Installing
+
+- **Windows**: run the installer. It is not signed: SmartScreen shows *Windows protected your PC*, click *More info*
+  → *Run anyway*. CoolSolve is in the Start Menu, and a double click on a `.eescode` file opens it.
+- **macOS**: open the `.dmg` and drag CoolSolve to Applications. The app is not signed by Apple: macOS refuses
+  the first opening. Go to *System Settings → Privacy & Security* and click *Open Anyway* (repeat if macOS asks
+  again), or run once in Terminal `xattr -dr com.apple.quarantine /Applications/CoolSolve.app`. CoolSolve opens a
+  Terminal window (the server; close it to stop CoolSolve) and the GUI in the browser. The command-line tool is
+  `/Applications/CoolSolve.app/Contents/MacOS/coolsolve`.
+- **Linux**: `sudo apt install ./coolsolve_0.6.0_amd64.deb`. *CoolSolve* is in the applications menu (Science)
+  and opens `.eescode` files; `coolsolve` is the command-line tool, `coolsolve --gui` the GUI.
+
+See [Desktop Application](desktop_app_options.md) for how the packages are built.
 
 ### Behaviour changes
+
+Model results can move, and a model that was wrongly called solved can fail: re-check models that use the items below.
 
 - **CoolProp 8.1.0** (`4e195377`, the release tag, was the 8.1.0dev commit `8eb3b778`): the examples and the 354
   library targets give the same results. What moves: the mixtures below, the transport properties of `LiBr`.
@@ -46,7 +54,8 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
   (`a = exp(1000)` was solved with `a = inf`).
 - **A variable that no equation determines is an error**, also when another equation is redundant: `C = 1000` written
   twice beside `T = TO + 5` was solved with `TO = 1`, its default guess. The message names the variables without an
-  equation and the equations that are too many. Two library models have this mistake (`CSL-0137`, `CSL-0260`).
+  equation and the equations that are too many. Two library models have this mistake and do not solve in this version (`CSL-0137`,
+  `CSL-0260`; their correction is in the roadmap of the library).
 - **`timeoutSeconds` is the time of a whole solve**, or of one point of a study (it was per block and per method), and
   accepts decimals. It also ends an evaluation that lasts, and so does *Stop*: a large block with a mixture, or a long user
   function, went on for a minute after either.
@@ -58,35 +67,6 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
   `deepSearchPipelineMode`, `tearingInnerIterations`, `multiStartEnabled` (write `multiStartMode`),
   `multiStartMaxRestarts`, `trEta`, `enableSymbolicReduction`, `debugReductionPath`. A value that a key cannot take gives
   the same warning. `multiStartNumCores` is now `threads`; the former name still works.
-
-### Fixed
-
-- **Near-azeotropic mixtures** (R410A, R404A, R507A written as their components, `'R32[0.6976]&R125[0.3024]'`): the
-  (T,P) flash called most two-phase states single-phase (quality ±100, enthalpies up to 179 kJ/kg off, no error) and
-  every (P,h) call failed (CoolProp #3427, fixed by #3571). The pseudo-pure `R410A`, `R404A`, `R507A` were not
-  concerned.
-- **Superancillaries off** (`--no-superancillary`): subcooled liquid R1234yf near saturation was a vapour (41.5 kg/m³
-  instead of 1085 kg/m³); n-octane had the same kind of error (CoolProp #3544).
-- **`MOLARMASS` of an incompressible** (`MEG`, `LiBr`, …) was NaN (SUCCESS, then a failed verification): an error
-  naming the call (CoolProp's incompressibles have no molar mass).
-- **`Chlorine`, `Chloroethene`, `EthyleneOxide`, `IsoHexane`** were refused as *not in CoolProp*: they are CoolProp
-  fluids. `IsoOctane` is not (the language reference listed it).
-- **Built-in constants and guess files**: a line `pi = ...` or `g# = ...` in a `.initials` file replaced the value of
-  the constant in the calculation. The constants now keep their value.
-- **String variables written twice**: the `.sol` and `.initials` files and the variable table of the GUI listed
-  each string variable also as the number 0 (`fluid$ = 0.0` beside `fluid$ = 'R22'`); it is now written once, as
-  its string (GitHub issue #4). A tool that compares `.sol` files should ignore the `name$ = 0.0` lines of older
-  ones, as the library regression of CoolSolve now does.
-- **Strings in `IF`**: `IF(s$, 'banana', 10, 20, 30)` read both strings as 0 and always took the "equal" branch,
-  without any message. `IF` compares and returns numbers, as in EES: a string where `IF` expects a number is now a
-  parse error, which names the condition that compares the strings, `IF(s$ = 'banana', X, Y)` (GitHub issue #9).
-- **Dynamic models**: the smallest step (`integralMinStep`) is tried before RK45 or BDF gives up; the initial value of a
-  state may call functions, properties and tables (`y = LOOKUP('c', 1, 1) + INTEGRAL(…)`); a `CALL ERROR` that only a trial
-  point of RK45 meets shortens the step instead of ending the run; the errors give the time with 12 digits (a year in
-  seconds was rounded).
-- **`coolpropCacheEnabled = false`** had no effect.
-- **Integral tab after opening a ZIP**: a table column of a 2-D array (`T[1,2]`) was read as two columns, which
-  shifted the values of the next ones.
 
 ### New
 
@@ -124,6 +104,8 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
   (`Ctrl+Shift+S`) picks another file, and *Open* remembers the file it read. The model takes the name of the
   file. A `*` in the toolbar and the tab title marks unsaved changes. Firefox and Safari download the bundle, as
   before.
+- **Model library**: 98 more models (434 instead of 336), most of them on heat transfer (conduction, radiation,
+  convection) and absorption cycles, and three high-temperature heat pumps with pure and mixed fluids.
 
 ### Solver
 
@@ -156,6 +138,54 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
   at the saturated liquid and vapour, for every pair of T, P, x, h, s, u, ρ; pseudo-pure fluids (R404A, R410A, Air)
   and mixtures keep the check and its differences. The results are unchanged; the Jacobians in the dome are exact.
 
+### Security
+
+- **LaTeX compilation**: `POST /api/v1/latex/compile` ran the compiler named in the request body, or in
+  `latexCompiler` of the session's `coolsolve.conf`, through the shell, so a client could run any command on the
+  server. Only `pdflatex`, `xelatex` and `lualatex` are accepted now (anything else: `400`), plot image names must
+  be plain `.png` names, and on Linux and macOS the compiler runs with `-no-shell-escape`. A `latexCompiler`
+  set to a full path or with extra arguments is now refused: use the bare name and put the TeX binaries on `PATH`.
+- **Cross-site requests**: the `Access-Control-Allow-Origin: *` header is gone, and a `POST`, `PUT` or `DELETE`
+  whose `Origin` names another site is refused (`403`). Scripts that send no `Origin` are not affected.
+- **DNS rebinding**: the server answers only to requests addressed to `localhost`, an IP address, or a name given
+  with the new option `--allowed-host <name>` (others: `403`). **Action for server deployments**: a reverse proxy
+  that forwards the browser's host name (Apache `ProxyPreserveHost On`, as in the
+  [Deployment Guide](deployment_ubuntu_apache.md)) needs `--allowed-host <your domain>` added to the service
+  command line, or every page returns `403`.
+- **LaTeX report**: the index of an array variable (`X[...]`) is now escaped in the generated `.tex` like the rest
+  of the name.
+- **Usage statistics**: `GET /api/v1/stats/log` and the `/stats` dashboard show client networks (`topNetworks`,
+  IPv4 /24 and IPv6 /48) instead of full client addresses (`topIps` is removed). The log file is unchanged.
+
+### Fixed
+
+- **Near-azeotropic mixtures** (R410A, R404A, R507A written as their components, `'R32[0.6976]&R125[0.3024]'`): the
+  (T,P) flash called most two-phase states single-phase (quality ±100, enthalpies up to 179 kJ/kg off, no error) and
+  every (P,h) call failed (CoolProp #3427, fixed by #3571). The pseudo-pure `R410A`, `R404A`, `R507A` were not
+  concerned.
+- **Superancillaries off** (`--no-superancillary`): subcooled liquid R1234yf near saturation was a vapour (41.5 kg/m³
+  instead of 1085 kg/m³); n-octane had the same kind of error (CoolProp #3544).
+- **`MOLARMASS` of an incompressible** (`MEG`, `LiBr`, …) was NaN (SUCCESS, then a failed verification): an error
+  naming the call (CoolProp's incompressibles have no molar mass).
+- **`Chlorine`, `Chloroethene`, `EthyleneOxide`, `IsoHexane`** were refused as *not in CoolProp*: they are CoolProp
+  fluids. `IsoOctane` is not (the language reference listed it).
+- **Built-in constants and guess files**: a line `pi = ...` or `g# = ...` in a `.initials` file replaced the value of
+  the constant in the calculation. The constants now keep their value.
+- **String variables written twice**: the `.sol` and `.initials` files and the variable table of the GUI listed
+  each string variable also as the number 0 (`fluid$ = 0.0` beside `fluid$ = 'R22'`); it is now written once, as
+  its string (GitHub issue #4). A tool that compares `.sol` files should ignore the `name$ = 0.0` lines of older
+  ones, as the library regression of CoolSolve now does.
+- **Strings in `IF`**: `IF(s$, 'banana', 10, 20, 30)` read both strings as 0 and always took the "equal" branch,
+  without any message. `IF` compares and returns numbers, as in EES: a string where `IF` expects a number is now a
+  parse error, which names the condition that compares the strings, `IF(s$ = 'banana', X, Y)` (GitHub issue #9).
+- **Dynamic models**: the smallest step (`integralMinStep`) is tried before RK45 or BDF gives up; the initial value of a
+  state may call functions, properties and tables (`y = LOOKUP('c', 1, 1) + INTEGRAL(…)`); a `CALL ERROR` that only a trial
+  point of RK45 meets shortens the step instead of ending the run; the errors give the time with 12 digits (a year in
+  seconds was rounded).
+- **`coolpropCacheEnabled = false`** had no effect.
+- **Integral tab after opening a ZIP**: a table column of a 2-D array (`T[1,2]`) was read as two columns, which
+  shifted the values of the next ones.
+
 ### Tests
 
 - **Benchmark of what the user runs**, *Solve* and *Try Harder* with and without guesses: `[policy-benchmark]` on the
@@ -172,7 +202,7 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 
 ---
 
-## v0.5 — November 2026 (current)
+## v0.5 — November 2026
 
 | Item | Detail |
 |------|--------|

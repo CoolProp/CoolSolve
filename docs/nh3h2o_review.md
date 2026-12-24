@@ -1,8 +1,7 @@
 # Review guide: the ammonia-water mixture (`NH3H2O`) on branch `feat/nh3h2o`
 
-**Status: not merged, not pushed.** The work is on the local branch `feat/nh3h2o` (from `main` @ `a77efaa`). It is **not** to be merged into
-`main` before the maintainer has reviewed the points of §3, because it touches the shared evaluator core (a few lines, listed
-below). This page lists what changed, what is shared core and what is private to the new module, what guarantees that the other
+**Status: merged**, in the releases since v0.4. The page was written for the review of the branch `feat/nh3h2o` (from `main` @
+`a77efaa`), which touches the shared evaluator core (a few lines, listed below). This page lists what changed, what is shared core and what is private to the new module, what guarantees that the other
 models are unaffected, and how to check it.
 
 ## 1. What the branch adds
