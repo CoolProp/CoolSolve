@@ -290,7 +290,6 @@ IntegralProblem extractIntegralProblem(const IR& ir,
         // through an INTEGRAL)
         bool userState = false;
         ExprPtr baseExpr;
-        std::vector<std::string> baseVariableList;
         if (ec.calls.size() == 1 && eq.lhs && eq.lhs->is<Variable>() &&
             eq.lhs->as<Variable>().indices.empty() && eq.rhs &&
             reachedAdditively(eq.rhs, ec.calls[0], +1)) {
@@ -306,7 +305,6 @@ IntegralProblem extractIntegralProblem(const IR& ir,
             for (const auto& v : baseVars)
                 if (integralLhsNames.count(v)) userState = false;   // base follows another state (or y itself)
             if (forceAuxiliary && forceAuxiliary->count(eq.id)) userState = false;
-            if (userState) baseVariableList.assign(baseVars.begin(), baseVars.end());
         }
 
         // Pass 2: one state per call.
@@ -329,7 +327,7 @@ IntegralProblem extractIntegralProblem(const IR& ir,
             if (userState) {
                 sv.name = eq.lhs->as<Variable>().name;
                 sv.baseExpr = baseExpr;
-                sv.baseVariables = baseVariableList;
+                sv.baseVar = internalName("__int_base_", callIndex + 1);
                 sv.tableName = sv.name;
             } else {
                 sv.name = internalName("__integral_", callIndex + 1);

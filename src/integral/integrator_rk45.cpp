@@ -12,9 +12,8 @@
  * when the scaled RMS error `err ≤ 1` and the next step size is updated with the
  * classic Hairer controller  h_new = h · fac · err^(−1/5)  (clamped).  DOPRI5 is
  * FSAL (First Same As Last): k7 of an accepted step equals k1 of the next one.
- * This implementation recomputes k1 each call for simplicity of the stateless
- * `step()` interface; the cost is one extra RHS evaluation per step, which is
- * irrelevant for the model-scale algebraic solves that dominate runtime.
+ * `step()` keeps nothing and asks for k1 again; `IntegralSolver` does not solve
+ * twice in a row at one point, so an accepted step costs six algebraic solves.
  */
 #include "integrators_internal.h"
 #include <cmath>
@@ -23,18 +22,37 @@
 namespace coolsolve {
 
 namespace {
+constexpr double kFacMin = 0.2, kFacMax = 5.0;   // bounds of the change of the step
+
 class RK45Integrator : public Integrator {
 public:
     StepResult step(double t, const Eigen::VectorXd& y,
                     const RHSFunction& rhs, double h,
                     const IntegratorOptions& opt) override {
+        const Eigen::VectorXd k1 = rhs(t, y);   // at the last accepted point: without a value there, no step helps
+        try {
+            return tryStep(t, y, k1, rhs, h, opt);
+        } catch (const RhsEvaluationError& e) {   // at a trial point: a shorter step may stay clear of it
+            StepResult r;
+            r.yNew = y;
+            r.accepted = false;
+            r.nextStep = kFacMin * h;
+            r.rejectReason = e.what();
+            return r;
+        }
+    }
+    const char* name() const override { return "RK45"; }
+    int order() const override { return 5; }  // high-order member of the pair
+
+private:
+    static StepResult tryStep(double t, const Eigen::VectorXd& y, const Eigen::VectorXd& k1,
+                              const RHSFunction& rhs, double h, const IntegratorOptions& opt) {
         StepResult r;
         const int n = static_cast<int>(y.size());
 
         // ---- Dormand-Prince Butcher tableau ----
         const double c2 = 1.0 / 5.0,    c3 = 3.0 / 10.0,  c4 = 4.0 / 5.0,
                      c5 = 8.0 / 9.0;
-        Eigen::VectorXd k1 = rhs(t, y);
         Eigen::VectorXd k2 = rhs(t + c2 * h, y + h * (1.0 / 5.0) * k1);
         Eigen::VectorXd k3 = rhs(t + c3 * h,
                                  y + h * (3.0 / 40.0 * k1 + 9.0 / 40.0 * k2));
@@ -77,6 +95,9 @@ public:
                                       + 22.0 / 525.0 * k6
                                       - 1.0 / 40.0 * k7);
 
+        if (!y5.allFinite() || !errVec.allFinite())
+            throw RhsEvaluationError("the right-hand side is not finite");
+
         // ---- Scaled RMS local error and step-size controller (Hairer II.4) ----
         double rel = opt.relTol > 0 ? opt.relTol : 1e-6;
         double abst = opt.absTol > 0 ? opt.absTol : 1e-9;
@@ -91,11 +112,10 @@ public:
 
         const double safety = 0.9;
         const double expo = -1.0 / 5.0;  // q = 4 (embedded order) => 1/(q+1)
-        const double facMin = 0.2, facMax = 5.0;
         double errSafe = err > 0 ? err : std::numeric_limits<double>::min();
         double factor = safety * std::pow(errSafe, expo);
-        if (!std::isfinite(factor)) factor = facMax;
-        factor = std::min(facMax, std::max(facMin, factor));
+        if (!std::isfinite(factor)) factor = kFacMax;
+        factor = std::min(kFacMax, std::max(kFacMin, factor));
 
         bool accepted = err <= 1.0;
         r.yNew = accepted ? y5 : y;  // on rejection, keep the previous state
@@ -103,11 +123,8 @@ public:
         r.errorEstimate = err;
         r.accepted = accepted;
         r.nextStep = h * factor;
-        r.rhsEvaluations = 7;
         return r;
     }
-    const char* name() const override { return "RK45"; }
-    int order() const override { return 5; }  // high-order member of the pair
 };
 }  // namespace
 

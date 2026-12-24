@@ -31,8 +31,8 @@ double newtonTolerance(double relTol) {
     return std::max(10.0 * kEps / relTol, std::min(0.03, std::sqrt(relTol)));
 }
 
-int RhsJacobian::compute(const RHSFunction& rhs, double t, const Eigen::VectorXd& y, const Eigen::VectorXd& f,
-                         double threshold) {
+void RhsJacobian::compute(const RHSFunction& rhs, double t, const Eigen::VectorXd& y, const Eigen::VectorXd& f,
+                          double threshold) {
     // Built aside: an evaluation that throws leaves the previous Jacobian and factors as they were
     const Eigen::Index n = y.size();
     Eigen::VectorXd factor = factor_.size() == n ? factor_ : Eigen::VectorXd::Constant(n, std::sqrt(kEps));
@@ -47,6 +47,7 @@ int RhsJacobian::compute(const RHSFunction& rhs, double t, const Eigen::VectorXd
         }
         Eigen::VectorXd yp = y;
         yp(j) += h;
+        ++evaluations_;
         const Eigen::VectorXd fp = rhs(t, yp);
         const Eigen::VectorXd diff = fp - f;
         Eigen::Index iMax = 0;
@@ -59,7 +60,6 @@ int RhsJacobian::compute(const RHSFunction& rhs, double t, const Eigen::VectorXd
     }
     J_ = std::move(J);
     factor_ = std::move(factor);
-    return static_cast<int>(n);
 }
 
 ImplicitStageResult solveImplicitStage(const RHSFunction& rhs, double tNew, const Eigen::VectorXd& yPredict, double c,
@@ -75,11 +75,10 @@ ImplicitStageResult solveImplicitStage(const RHSFunction& rhs, double tNew, cons
         Eigen::VectorXd f;
         try {
             f = rhs(tNew, r.y);
-        } catch (const std::exception& e) {
+        } catch (const RhsEvaluationError& e) {
             r.failure = e.what();
             return r;
         }
-        ++r.evaluations;
         if (!f.allFinite()) {
             r.failure = "the right-hand side is not finite";
             return r;
@@ -88,8 +87,8 @@ ImplicitStageResult solveImplicitStage(const RHSFunction& rhs, double tNew, cons
         r.residual = residual.size() ? residual.lpNorm<Eigen::Infinity>() : 0.0;
         if (renew) {
             try {
-                r.evaluations += renew(r.y, f);
-            } catch (const std::exception& e) {
+                renew(r.y, f);
+            } catch (const RhsEvaluationError& e) {
                 r.failure = e.what();
                 return r;
             }

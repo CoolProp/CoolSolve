@@ -71,7 +71,7 @@ public:
 
         // A point that is not the end of the last accepted step starts a new history
         const bool fresh = !started_ || t != t_ || y.size() != yLast_.size() || y != yLast_;
-        if (fresh) start(t, y, rhs, h, r);
+        if (fresh) start(t, y, rhs, h);
         const double hUse = fresh ? hAbs_ : h;   // the first step is chosen by the method, within h
         if (hUse != hAbs_) {
             changeDifferences(hUse / hAbs_);
@@ -98,13 +98,11 @@ public:
                 luValid_ = true;
             }
             stage = solveImplicitStage(rhs, tNew, yPredict, c, psi, lu_, predictScale, newtonTol_, kNewtonMaxIterations);
-            r.rhsEvaluations += stage.evaluations;
             if (stage.converged || jacobianCurrent_) break;
             try {
                 const Eigen::VectorXd f = rhs(tNew, yPredict);
-                ++r.rhsEvaluations;
-                r.rhsEvaluations += jacobian_.compute(rhs, tNew, yPredict, f, absTol_);
-            } catch (const std::exception& e) {
+                jacobian_.compute(rhs, tNew, yPredict, f, absTol_);
+            } catch (const RhsEvaluationError& e) {
                 stage.failure = e.what();
                 break;
             }
@@ -165,6 +163,7 @@ public:
     }
 
     const char* name() const override { return "BDF"; }
+    long long jacobianEvaluations() const override { return jacobian_.evaluations(); }
 
     bool denseOutput(double tq, Eigen::VectorXd& yq) const override {
         if (!hasStep_) return false;
@@ -185,12 +184,11 @@ private:
     }
 
     /// A new history at (t, y): order 1, the first step (at most h) and a Jacobian at the initial point.
-    void start(double t, const Eigen::VectorXd& y, const RHSFunction& rhs, double h, StepResult& r) {
+    void start(double t, const Eigen::VectorXd& y, const RHSFunction& rhs, double h) {
         const Eigen::Index n = y.size();
         const Eigen::VectorXd f0 = rhs(t, y);
-        ++r.rhsEvaluations;
-        hAbs_ = std::min(h, initialStep(rhs, t, y, f0, h, r));
-        r.rhsEvaluations += jacobian_.compute(rhs, t, y, f0, absTol_);
+        hAbs_ = std::min(h, initialStep(rhs, t, y, f0, h));
+        jacobian_.compute(rhs, t, y, f0, absTol_);
         D_ = Eigen::MatrixXd::Zero(kMaxOrder + 3, n);
         D_.row(0) = y.transpose();
         D_.row(1) = hAbs_ * f0.transpose();
@@ -208,7 +206,7 @@ private:
     /// The first step: the size at which an explicit step of order 1 would make an error of about 1% of the
     /// tolerance, from f and its change over a trial step (one evaluation; the trial step when it fails).
     double initialStep(const RHSFunction& rhs, double t, const Eigen::VectorXd& y, const Eigen::VectorXd& f0,
-                       double hMax, StepResult& r) const {
+                       double hMax) const {
         const Eigen::VectorXd scale = weights(y);
         const double d0 = weightedRmsNorm(y, scale);
         const double d1 = weightedRmsNorm(f0, scale);
@@ -216,8 +214,7 @@ private:
         Eigen::VectorXd f1;
         try {
             f1 = rhs(t + h0, y + h0 * f0);
-            ++r.rhsEvaluations;
-        } catch (const std::exception&) {
+        } catch (const RhsEvaluationError&) {
             return h0;
         }
         const double d2 = weightedRmsNorm(f1 - f0, scale) / h0;

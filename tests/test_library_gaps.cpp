@@ -4870,12 +4870,12 @@ TEST_CASE("CS-GAP-INTEGRAL-LOOKUP: negative tests", "[library-gaps][integral-loo
     auto column = runIntegral("y = integral(dydt, t, 0, 1, 0.5)\ndydt = interpolate('f', 't', 'nocol', t)\n", {}, tables);
     CHECK_FALSE(column.solveOk);
     CHECK(anyContains({column.message}, "column 'nocol' not found in table 'f'"));
-    // a lookup written inline in the initial value of a state is refused (it is not evaluated by the
-    // algebraic solver); the value written as a variable works
+    // CS-GAP-INTEGRAL-BASE-CALL: a call written inline in the initial value of a state (it was refused)
     const std::map<std::string, std::string> init = {{"c", "a,b\n5,7\n"}};
     auto inlineBase = runIntegral("y = lookup('c', 1, 1) + integral(dydt, t, 0, 2, 0.5)\ndydt = 3\n", {}, init);
-    CHECK_FALSE(inlineBase.solveOk);
-    CHECK(anyContains({inlineBase.message}, "Initial value of a state"));
+    REQUIRE(inlineBase.solveOk);
+    CHECK_THAT(inlineBase["y"], WithinAbs(11.0, 1e-9));
+    CHECK_FALSE(inlineBase.hasInternalVariable());
     auto viaVariable = runIntegral("y0 = lookup('c', 1, 1)\ny = y0 + integral(dydt, t, 0, 2, 0.5)\ndydt = 3\n", {}, init);
     REQUIRE(viaVariable.solveOk);
     CHECK_THAT(viaVariable["y"], WithinAbs(11.0, 1e-9));

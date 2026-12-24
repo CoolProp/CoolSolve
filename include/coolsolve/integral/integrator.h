@@ -23,6 +23,7 @@
 #include <Eigen/Dense>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace coolsolve {
@@ -63,6 +64,16 @@ struct IntegratorOptions {
 using RHSFunction = std::function<Eigen::VectorXd(double t, const Eigen::VectorXd& y)>;
 
 /**
+ * @brief Thrown by a right-hand side that has no value at the point asked.
+ *
+ * An adaptive method that meets it at a trial point rejects the step and tries a shorter one. Any other
+ * exception (an error raised by the model, an interruption) passes through the integrators and ends the march.
+ */
+struct RhsEvaluationError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+/**
  * @brief Result of a single integration step.
  */
 struct StepResult {
@@ -71,7 +82,6 @@ struct StepResult {
     double nextStep      = 0.0;    ///< Recommended next step (RK45 adaptive; = h for fixed).
     double errorEstimate = 0.0;    ///< Normalised local error (RK45, BDF); 0 for fixed-step.
     bool   accepted      = true;   ///< Whether the step satisfied the tolerance (RK45, BDF).
-    int    rhsEvaluations = 0;     ///< Number of RHS evaluations consumed, those of the Jacobians included.
     /// Why a step was rejected other than by its error estimate (an implicit iteration that did not converge,
     /// a right-hand side that could not be evaluated); empty otherwise.
     std::string rejectReason;
@@ -122,6 +132,9 @@ public:
      * @return false when the method has no interpolant (the caller interpolates between the steps itself).
      */
     virtual bool denseOutput(double /*tq*/, Eigen::VectorXd& /*yq*/) const { return false; }
+
+    /// Evaluations of the right-hand side made so far for the Jacobians of an implicit method, those that failed included.
+    virtual long long jacobianEvaluations() const { return 0; }
 };
 
 /**

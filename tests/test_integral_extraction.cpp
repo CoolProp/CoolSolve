@@ -166,7 +166,7 @@ bool mentionsIntegral(const ExprPtr& e) {
 }
 }  // namespace
 
-TEST_CASE("Extraction: the plain additive form is a user state, nothing internal", "[integral][extraction][integral-factor]") {
+TEST_CASE("Extraction: the plain additive form is a user state", "[integral][extraction][integral-factor]") {
     auto p = extractFrom(
         "y0 = 3\n"
         "y = y0 + integral(dydt, t, 0, 4, 0.1)\n"
@@ -178,7 +178,7 @@ TEST_CASE("Extraction: the plain additive form is a user state, nothing internal
     CHECK(p.states[0].tableName == "y");
     CHECK(p.states[0].integrandVar == "dydt");
     CHECK(p.rewrittenEquations.empty());
-    CHECK(p.internalNames.empty());
+    CHECK(p.internalNames == std::vector<std::string>{p.states[0].baseVar});   // its initial value
     CHECK(p.integrandEquations.empty());
     CHECK(p.auxEquationIds.empty());
     CHECK(p.integralEquationIds.size() == 1);
