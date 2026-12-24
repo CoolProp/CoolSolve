@@ -693,10 +693,12 @@ Build the release in a **separate build directory**, with the library tag:
 
 ```bash
 mkdir -p build-release && cd build-release
-cmake -DCMAKE_BUILD_TYPE=Release -DCOOLSOLVE_LIBRARY_TAG=vX.Y ..
+cmake --fresh -DCMAKE_BUILD_TYPE=Release -DCOOLSOLVE_LIBRARY_TAG=vX.Y ..
 make -j$(nproc) coolsolve coolsolve_tests
 ./coolsolve --version          # CoolSolve X.Y.0, the CoolProp pin, the commit of the library tag
 ```
+
+`--fresh` (CMake 3.24) forgets the cache of the former release, which keeps its CoolProp commit.
 
 A development build directory may embed something else than the tag: a cached `FETCHCONTENT_SOURCE_DIR_COOLSOLVELIBRARY`
 embeds a local checkout (`--version` then shows `<commit>+local-changes`) and `FETCHCONTENT_FULLY_DISCONNECTED`
