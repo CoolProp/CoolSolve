@@ -75,7 +75,7 @@ ImplicitStageResult solveImplicitStage(const RHSFunction& rhs, double tNew, cons
         Eigen::VectorXd f;
         try {
             f = rhs(tNew, r.y);
-        } catch (const std::exception& e) {
+        } catch (const RhsEvaluationError& e) {
             r.failure = e.what();
             return r;
         }
@@ -89,7 +89,7 @@ ImplicitStageResult solveImplicitStage(const RHSFunction& rhs, double tNew, cons
         if (renew) {
             try {
                 r.evaluations += renew(r.y, f);
-            } catch (const std::exception& e) {
+            } catch (const RhsEvaluationError& e) {
                 r.failure = e.what();
                 return r;
             }

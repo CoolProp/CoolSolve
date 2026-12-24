@@ -56,6 +56,31 @@ TEST_CASE("False success: a value that is not finite is an error at its source",
     CHECK(run.result().status == SolverStatus::EvaluationError);
 }
 
+TEST_CASE("False success: no value of a trajectory is infinite, undefined or invented", "[false-success][integral]") {
+    const std::string method = GENERATE("EulerExplicit", "EulerImplicit", "RK4", "RK45", "BDF");
+    const auto march = [&](const std::string& model) {
+        return runText(model, [&](SolverOptions& o) { o.integralMethod = method; });
+    };
+    const struct { std::string model, cause; } wrong[] = {
+        {"y = 1 + INTEGRAL(exp(1000), t, 0, 1, 0.25)\n", "integrand of y is not a finite number"},
+        {"den = 0\ny = 1/den + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "initial value of y is not a finite number"},
+        {"y = y0 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "not square"},   // nothing defines y0: it was 1
+        {"y = 1E308 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1.7E308\n", "y is not a finite number at t="}};
+    for (const auto& c : wrong) {
+        const auto run = march(c.model);
+        INFO(method << "\n" << c.model << run.result().errorMessage);
+        CHECK_FALSE(run.success);
+        CHECK(run.result().errorMessage.find(c.cause) != std::string::npos);
+        CHECK(run.result().errorMessage.find("__int") == std::string::npos);   // no internal name
+    }
+
+    // rate is infinite at y = 1, the default guess of a state: nothing is solved there. (y - 1)^2 = 299^2 + 2 t
+    const auto valid = march("y_0 = abs(-300)\nt_end = 2*y_0/y_0\ny = y_0 + INTEGRAL(rate, t, 0, t_end, 0.25)\nrate = 1/(y - 1)\n");
+    INFO(method << ": " << valid.result().errorMessage);
+    REQUIRE(valid.success);
+    CHECK_THAT(valid["y"], WithinAbs(1.0 + std::sqrt(299.0 * 299.0 + 4.0), 1e-7));
+}
+
 TEST_CASE("False success: a row of a trajectory that cannot be solved is not published", "[false-success][integral]") {
     // f has no value at t = 0.5, where no step of BDF ends: the row there held the z of t = 0.25
     const auto run = runText("FUNCTION f(t)\n f := t\n IF (t = 0.5) THEN CALL ERROR('no value')\nEND\n"

@@ -60,7 +60,7 @@ struct ImplicitStageResult {
 };
 
 /// Renews the factorisation used by solveImplicitStage at the iterate y, where f = f(t_new, y); returns the
-/// evaluations of the right-hand side it made. Throws when it cannot evaluate them.
+/// evaluations of the right-hand side it made. Throws RhsEvaluationError when it cannot evaluate them.
 using RenewIterationMatrix = std::function<int(const Eigen::VectorXd& y, const Eigen::VectorXd& f)>;
 
 /**
@@ -68,8 +68,8 @@ using RenewIterationMatrix = std::function<int(const Eigen::VectorXd& y, const E
  *
  * Converged when the weighted norm of the correction is 0, or when rate/(1 − rate)·‖dy‖ < \p tol (rate: the ratio
  * of two successive corrections). It stops without converging when the rate is 1 or more, when the error predicted
- * after the iterations left exceeds \p tol, after \p maxIterations, or when f is not finite or cannot be evaluated
- * (an exception of \p rhs, whose text is kept in `failure`).
+ * after the iterations left exceeds \p tol, after \p maxIterations, or when f is not finite or has no value
+ * (RhsEvaluationError, whose text is kept in `failure`).
  * @param lu  The factorisation of I − c·J
  * @param scale  The weights absTol + relTol·|y_predict|
  * @param renew  When given, renews \p lu at every iterate before its correction: the full Newton iteration, which

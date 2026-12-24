@@ -222,6 +222,7 @@ TEST_CASE("Integral e2e: pre-set cancel token aborts before integration",
     IntegralSolveResult r = solver.solve(iopt);
 
     REQUIRE(!r.success);
+    CHECK(r.status == SolverStatus::Cancelled);
     CHECK(r.totalSteps == 0);  // never reached the march loop
 }
 
@@ -251,6 +252,7 @@ TEST_CASE("Integral e2e: march loop stops promptly when cancelled mid-flight",
     worker.join();
 
     REQUIRE(!r.success);
+    CHECK(r.status == SolverStatus::Cancelled);
     // The march did not run to completion.
     CHECK(r.totalSteps < iopt.maxSteps);
 }

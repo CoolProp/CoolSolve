@@ -2,6 +2,7 @@
 #include "coolsolve/integral/integrator.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 using namespace coolsolve;
@@ -88,4 +89,21 @@ TEST_CASE("RK45: rejected step is retried at smaller h", "[integrator][rk45]") {
     if (!r.accepted) {
         CHECK(r.nextStep < 0.5);
     }
+}
+
+TEST_CASE("RK45: a trial point where f has no value shortens the step", "[integrator][rk45]") {
+    // f is defined up to t = 0.3: beyond it, no value (an exception) or not a number (the step proposed was 5 times longer)
+    const bool throws = GENERATE(true, false);
+    RHSFunction f = [&](double t, const Eigen::VectorXd& y) {
+        if (t > 0.3 && throws) throw RhsEvaluationError("no value");
+        return Eigen::VectorXd::Constant(y.size(), t > 0.3 ? std::nan("") : 1.0).eval();
+    };
+    auto ig = createIntegrator(IntegratorOptions::RK45);
+    const Eigen::VectorXd y0 = Eigen::VectorXd::Ones(1);
+    const StepResult r = ig->step(0.0, y0, f, 1.0, IntegratorOptions{});
+    CHECK_FALSE(r.accepted);
+    CHECK(r.nextStep < 1.0);
+    CHECK(r.yNew == y0);
+    CHECK_FALSE(r.rejectReason.empty());
+    if (throws) CHECK_THROWS_AS(ig->step(0.4, y0, f, 1.0, IntegratorOptions{}), RhsEvaluationError);   // the start itself
 }

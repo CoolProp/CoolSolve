@@ -210,7 +210,7 @@ TEST_CASE("BDF: the first step is chosen from f, within the step proposed", "[in
 TEST_CASE("BDF: a step whose iteration fails is rejected and halved, with the reason", "[integrator][bdf]") {
     // The right-hand side cannot be evaluated above y = 1.5: a step that tries it is rejected
     RHSFunction f = [](double, const Eigen::VectorXd& y) {
-        if (y(0) > 1.5) throw std::runtime_error("Algebraic solve failed at y > 1.5");
+        if (y(0) > 1.5) throw RhsEvaluationError("Algebraic solve failed at y > 1.5");
         return Eigen::VectorXd(Eigen::VectorXd::Constant(1, 1.0));
     };
     IntegratorOptions opt;
@@ -408,4 +408,35 @@ TEST_CASE("Integral march: a step below the resolution of the integration variab
     CHECK_FALSE(r.success);
     CHECK(r.totalSteps == 0);
     CHECK_THAT(r.errorMessage, ContainsSubstring("below the resolution of t"));
+}
+
+TEST_CASE("Integral march with RK45 and BDF: a trial point without a solution shortens the step, an error of the model ends it",
+          "[integral][bdf]") {
+    IntegratorOptions opt;
+    SECTION("no solution at a trial point: the next one starts from the last solution, not from the failed iterate") {
+        // y = 1 - (1 - t)^2 and w = 1 - t. The first step of RK45 tries y > 1, where w^2 = 1 - y has no root; from
+        // the iterate that is left there, the root found next was w < 0
+        auto m = buildModel("y = 0 + integral(dydt, t, 0, 0.99, 0.9)\ndydt = 2*w\nw^2 = 1 - y\n");
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        opt.method = IntegratorOptions::RK45;
+        const IntegralSolveResult r = solver.solve(opt);
+        INFO(r.errorMessage);
+        REQUIRE(r.success);
+        CHECK(r.rejectedSteps > 0);
+        CHECK_THAT(r.algebraicResult.variables.at("w"), WithinAbs(0.01, 1e-4));
+    }
+    SECTION("CALL ERROR in a trial step") {
+        auto m = buildModel(
+            "FUNCTION f(y)\n  IF (y > 1.5) THEN CALL ERROR('y is too large')\n  f := 1\nEND\n"
+            "y = 1 + integral(dydt, t, 0, 1)\ndydt = f(y)\n");
+        for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+            INFO(methodToString(method));
+            opt.method = method;
+            IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+            const IntegralSolveResult r = solver.solve(opt);
+            CHECK_FALSE(r.success);
+            CHECK(r.rejectedSteps == 0);
+            CHECK_THAT(r.errorMessage, ContainsSubstring("y is too large"));
+        }
+    }
 }

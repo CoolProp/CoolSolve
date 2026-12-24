@@ -104,7 +104,7 @@ public:
                 const Eigen::VectorXd f = rhs(tNew, yPredict);
                 ++r.rhsEvaluations;
                 r.rhsEvaluations += jacobian_.compute(rhs, tNew, yPredict, f, absTol_);
-            } catch (const std::exception& e) {
+            } catch (const RhsEvaluationError& e) {
                 stage.failure = e.what();
                 break;
             }
@@ -217,7 +217,7 @@ private:
         try {
             f1 = rhs(t + h0, y + h0 * f0);
             ++r.rhsEvaluations;
-        } catch (const std::exception&) {
+        } catch (const RhsEvaluationError&) {
             return h0;
         }
         const double d2 = weightedRmsNorm(f1 - f0, scale) / h0;

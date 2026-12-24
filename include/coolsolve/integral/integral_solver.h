@@ -21,6 +21,7 @@
 #include "coolsolve/structural_analysis.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -94,7 +95,7 @@ private:
     /// Program of the algebraic subsystem *without* the integrator-owned variables: the
     /// statements of the model minus the equations declaring a user state, with the INTEGRAL
     /// calls of the other equations replaced by their auxiliary states, plus the equations
-    /// defining the non-variable integrands.
+    /// defining the non-variable integrands and the initial values of the user states.
     Program baseProgram_;
     /// A square reduced system: `baseProgram_` + extra statements, with `v = <literal>` driver
     /// equations for the variables the integrator pins.
@@ -107,8 +108,8 @@ private:
     std::unique_ptr<ReducedSystem> buildReduced(const std::vector<StmtPtr>& extraStatements,
                                                 const std::vector<std::string>& driven) const;
 
-    /// Resolve symbolic limits/step: solve the model at the initial point (`t = lower limit`,
-    /// auxiliary states 0) and read them. Returns false and sets `error` on failure.
+    /// Resolve symbolic limits/step: solve what they depend on and read them. Returns false and sets
+    /// `error` when they are not valid; throws as solveBlocks when they cannot be computed.
     bool resolveSymbolicInterval(double& t0, double& tf, double& step, std::string& error,
                                  DiagnosticCollector& diag);
 
@@ -116,20 +117,33 @@ private:
 
     /// Evaluate the RHS f(t, y) by fixing (t, y) and solving the blocks of the algebraic subsystem that
     /// depend on them (`marchBlocks_`); the integrands are read from the state of `march_`.
-    /// Throws std::runtime_error on algebraic failure.
+    /// Throws as solveBlocks, or RhsEvaluationError for a state that is not finite.
     Eigen::VectorXd evaluateRHS(double t, const Eigen::VectorXd& y);
+
+    /// Solve blocks of `sys` in its current state. On failure, throws "<failure> at <t>: <cause>":
+    /// RhsEvaluationError when another point may have a solution, else (an error raised by the model, an
+    /// interruption) another std::runtime_error.
+    void solveBlocks(ReducedSystem& sys, const std::vector<size_t>& blocks, const char* failure,
+                     std::optional<double> t = std::nullopt);
+
+    /// " at <integration variable>=<t>", for the messages.
+    std::string atPoint(double t) const;
+    /// The message with the internal names of the INTEGRAL extraction replaced by what they are in the model.
+    std::string inModelTerms(std::string message) const;
+
+    /// The values of `march_` when the current step started, for a method that can try another point: after one
+    /// without a solution, the next solves start from them, not from the last iterate of the solve that failed
+    /// (which may lead to another root).
+    std::vector<double> warmStart_;
+    void saveWarmStart();
+    void restoreWarmStart();
 
     /// Read the i-th state's derivative from the last algebraic solve.
     double readDerivative(int stateIndex) const;
 
-    /// Evaluate a state's base expression (initial value at t0) against the
-    /// given variable map.
-    double evalBaseExpr(const ExprPtr& expr,
-                        const std::map<std::string, double, CaseInsensitiveLess>& vars) const;
-
-    /// The blocks of `march_` that depend on the integration variable or on a state, in topological order:
-    /// the others are solved once, at the initial point, and keep their values along the trajectory.
-    std::vector<size_t> marchBlocks_;
+    /// The blocks of `march_` that depend on the integration variable or on a state, and the others, solved
+    /// once before the march: they keep their values along the trajectory. Both in topological order.
+    std::vector<size_t> marchBlocks_, initialBlocks_;
 
     /// Driver equations (`v = <literal>`) for integrator-owned variables
     /// (states + integration var). Each step the literal is updated to the

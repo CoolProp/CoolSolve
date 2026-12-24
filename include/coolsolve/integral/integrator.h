@@ -23,6 +23,7 @@
 #include <Eigen/Dense>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace coolsolve {
@@ -61,6 +62,16 @@ struct IntegratorOptions {
  * solver into this signature.
  */
 using RHSFunction = std::function<Eigen::VectorXd(double t, const Eigen::VectorXd& y)>;
+
+/**
+ * @brief Thrown by a right-hand side that has no value at the point asked.
+ *
+ * An adaptive method that meets it at a trial point rejects the step and tries a shorter one. Any other
+ * exception (an error raised by the model, an interruption) passes through the integrators and ends the march.
+ */
+struct RhsEvaluationError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 /**
  * @brief Result of a single integration step.
