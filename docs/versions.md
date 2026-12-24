@@ -75,6 +75,8 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 - **Strings in `IF`**: `IF(s$, 'banana', 10, 20, 30)` read both strings as 0 and always took the "equal" branch,
   without any message. `IF` compares and returns numbers, as in EES: a string where `IF` expects a number is now a
   parse error, which names the condition that compares the strings, `IF(s$ = 'banana', X, Y)` (GitHub issue #9).
+- **Integral tab after opening a ZIP**: a table column of a 2-D array (`T[1,2]`) was read as two columns, which
+  shifted the values of the next ones.
 
 ### New
 

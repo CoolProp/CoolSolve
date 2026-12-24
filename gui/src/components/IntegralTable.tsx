@@ -30,6 +30,7 @@ import {
   DEFAULT_LIGHT_PLOT_THEME,
 } from '../plots/figures';
 import { sanitizeRefName, suggestUniqueRefName, refNameForSave } from '../utils/diagrams';
+import { parseIntegralCsv } from '../utils/integralCsv';
 
 // ============================================================================
 // Helpers
@@ -41,57 +42,6 @@ function fmt(val: number): string {
   if (Number.isInteger(val) && Math.abs(val) < 1e9) return val.toString();
   if (Math.abs(val) < 0.01 || Math.abs(val) >= 1e6) return val.toExponential(4);
   return val.toPrecision(6);
-}
-
-/** Parse a CSV string (header row + numeric rows) into IntegralTableData. */
-function parseCSVToTable(csv: string, csvName: string): IntegralTableData | null {
-  if (!csv || !csv.trim()) return null;
-  const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return null;
-
-  // Split a CSV line respecting simple quoting (no embedded commas in quotes).
-  const splitLine = (line: string): string[] => {
-    const out: string[] = [];
-    let cur = '';
-    let inQuote = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (ch === '"') {
-        inQuote = !inQuote;
-      } else if (ch === ',' && !inQuote) {
-        out.push(cur);
-        cur = '';
-      } else {
-        cur += ch;
-      }
-    }
-    out.push(cur);
-    return out.map((s) => s.trim());
-  };
-
-  const header = splitLine(lines[0]);
-  if (header.length === 0) return null;
-
-  const data: Record<string, number[]> = {};
-  for (const col of header) data[col] = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const cells = splitLine(lines[i]);
-    for (let c = 0; c < header.length; c++) {
-      const raw = cells[c] ?? '';
-      const num = Number(raw);
-      data[header[c]].push(Number.isFinite(num) ? num : NaN);
-    }
-  }
-
-  const numRows = data[header[0]].length;
-  return {
-    integrationVar: header[0],
-    columns: header,
-    data,
-    numRows,
-    csvName,
-  };
 }
 
 /** Build a CSV string from an IntegralTableData. */
@@ -123,7 +73,7 @@ export default function IntegralTable() {
     if (integralTable && integralTable.numRows > 0) return integralTable;
     if (integralCSV) {
       const name = integralTable?.csvName ?? 'model-integral.csv';
-      return parseCSVToTable(integralCSV, name);
+      return parseIntegralCsv(integralCSV, name);
     }
     return null;
   }, [integralTable, integralCSV]);
