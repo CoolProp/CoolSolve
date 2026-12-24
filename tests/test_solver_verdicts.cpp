@@ -1,5 +1,5 @@
 /**
- * False successes (docs/solver_roadmap.md §7): models without a solution, or whose first stall is none, on which the
+ * False successes (docs/solver_roadmap.md §7, §12): models without a solution, or whose first stall is none, on which the
  * solver once reported a success. Whatever changes in the solver, none may come back.
  *
  * Run with: ./coolsolve_tests "[false-success]"
@@ -54,6 +54,17 @@ TEST_CASE("False success: a value that is not finite is an error at its source",
     INFO(run.result().errorMessage);
     CHECK(run.result().errorMessage.find("a") != std::string::npos);
     CHECK(run.result().status == SolverStatus::EvaluationError);
+}
+
+TEST_CASE("False success: a row of a trajectory that cannot be solved is not published", "[false-success][integral]") {
+    // f has no value at t = 0.5, where no step of BDF ends: the row there held the z of t = 0.25
+    const auto run = runText("FUNCTION f(t)\n f := t\n IF (t = 0.5) THEN CALL ERROR('no value')\nEND\n"
+                             "y = 1 + INTEGRAL(rate, t, 0, 1)\nrate = -y\nz = f(t)\n$IntegralTable t:0.25 y z\n",
+                             [](SolverOptions& o) { o.integralMethod = "BDF"; });
+    CHECK_FALSE(run.success);
+    INFO(run.result().errorMessage);
+    CHECK(run.result().errorMessage.find("at t=0.5") != std::string::npos);
+    CHECK(run.result().errorMessage.find("no value") != std::string::npos);
 }
 
 TEST_CASE("The runner refuses a solution that fails the check, and says why", "[false-success][solver]") {

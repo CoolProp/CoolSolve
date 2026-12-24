@@ -307,6 +307,29 @@ TEST_CASE("Integral march with BDF: rows solved at the interpolated states, eval
     CHECK_THAT(r.algebraicResult.variables.at("y"), WithinRel(std::exp(-5.0), 1e-6));
 }
 
+TEST_CASE("Integral march with BDF: a row that cannot be solved is an error, with its time", "[integral][bdf]") {
+    // f raises an error at t = 0.5 only, which no step of BDF reaches: the row there, at the interpolated state, does
+    const std::string routine =
+        "FUNCTION f(t)\n"
+        "  f := t\n"
+        "  IF (t = 0.5) THEN CALL ERROR('no value at t = XXXF1', t)\n"
+        "END\n";
+    auto m = buildModel(routine +
+        "y = 1 + integral(dydt, t, 0, 1)\n"
+        "dydt = -y\n"
+        "z = f(t)\n"
+        "$IntegralTable t:0.25 y z\n");
+    IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+    IntegratorOptions opt;
+    opt.method = IntegratorOptions::BDF;
+    const IntegralSolveResult r = solver.solve(opt);
+    CHECK_FALSE(r.success);
+    CHECK_THAT(r.errorMessage, ContainsSubstring("at t=0.5"));
+    CHECK_THAT(r.errorMessage, ContainsSubstring("no value at t = 0.5"));
+    REQUIRE(r.table.numRows() == 2);   // t = 0 and 0.25: the row at 0.5 would hold the z of another time
+    CHECK_THAT(r.table.column("z").back(), WithinRel(0.25, 1e-12));
+}
+
 TEST_CASE("Integral march with BDF: an exhausted budget is an error, not a truncated success", "[integral][bdf]") {
     auto m = buildModel("y = 1 + integral(dydt, t, 0, 10)\ndydt = -50*y\n");
     IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});

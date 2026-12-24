@@ -344,7 +344,9 @@ Eigen::VectorXd IntegralSolver::evaluateRHS(double t, const Eigen::VectorXd& y) 
 
     std::string error;
     if (march_->solver->solveBlocks(marchBlocks_, solverOpts_, &error) != SolverStatus::Success) {
-        throw AlgebraicSolveError("Algebraic solve failed at t=" + std::to_string(t) + ": " + error);
+        std::ostringstream what;
+        what << "Algebraic solve failed at " << problem_.integrationVar << "=" << t << ": " << error;
+        throw AlgebraicSolveError(what.str());
     }
 
     // f_i = derivative of state i, read from the algebraic solution.
@@ -642,13 +644,10 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     result.table.setColumns(columns);
 
     // Values of every tabulated column at (t, yCur): the algebraic subsystem is evaluated there so
-    // states, derivatives and algebraic variables are consistent at this point.
+    // states, derivatives and algebraic variables are consistent at this point. Throws when it cannot be
+    // solved there: the variables would be those of another time.
     auto evalRow = [&](double t, const Eigen::VectorXd& yCur) {
-        try {
-            (void)evaluateRHS(t, yCur);
-        } catch (...) {
-            // Keep the algebraic state the failed re-solve reached.
-        }
+        (void)evaluateRHS(t, yCur);
         // The integration variable and the states as the integrator holds them, the others from the state
         const auto& state = march_->solver->getEvaluator().getAllVariables();
         std::map<std::string, double> vals;
@@ -740,7 +739,13 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
         result.errorMessage = std::string("Initial value of a state: ") + e.what();
         return result;
     }
-    std::optional<std::map<std::string, double>> rowAtT = evalRow(t0, y0);   // row at the start of the step, while known
+    std::optional<std::map<std::string, double>> rowAtT;   // row at the start of the step, while known
+    try {
+        rowAtT = evalRow(t0, y0);
+    } catch (const std::exception& e) {
+        result.errorMessage = e.what();
+        return result;
+    }
     result.table.appendRow(t0, *rowAtT);
 
     // ---- March -------------------------------------------------------------
