@@ -319,6 +319,20 @@ TEST_CASE("Dashboard HTML: entities, local assets, plot sizes and embedded JSON"
     CHECK(nlohmann::json::parse(json)["text"] == data["text"]);
 }
 
+TEST_CASE("Dashboard export: assets whose reference is written with entities are inlined", "[dashboard]") {
+    StandaloneExportOptions opts;
+    opts.runtimeJsOverride = "/*RUNTIME*/";
+    opts.assets = {{"q.svg", "<svg>q</svg>"}, {"a&b.svg", "<svg>ab</svg>"}};
+    const std::string out = exportStandaloneDashboard(
+        "<body><div title=\"R&amp;D\" style=\"color:red;background:url(&quot;assets/q.svg&quot;)\"></div>"
+        "<img src=\"assets/a&amp;b.svg\"><img src='./assets/a&#x26;b.svg'><img src=\"assets/q.svg\"></body>",
+        nlohmann::json::object(), opts);
+    const std::string q = "data:image/svg+xml;base64,PHN2Zz5xPC9zdmc+";
+    const std::string ab = "data:image/svg+xml;base64,PHN2Zz5hYjwvc3ZnPg==";
+    CHECK(out.rfind("<body><div title=\"R&amp;D\" style=\"color:red;background:url(&quot;" + q + "&quot;)\"></div>"
+                    "<img src=\"" + ab + "\"><img src='" + ab + "'><img src=\"" + q + "\">", 0) == 0);
+}
+
 TEST_CASE("Dashboard data builder: snapshots show the solved value of an edited input", "[dashboard]") {
     const std::string code = "x = 10\nR$ = 'R134a'\ny = 8 * x\n";
     IR ir = parseToIR(code);

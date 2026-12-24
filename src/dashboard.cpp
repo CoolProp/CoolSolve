@@ -22,6 +22,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace fs = std::filesystem;
 
@@ -124,6 +125,22 @@ std::string escapeJsonForHtmlScript(const std::string& jsonText) {
     return out;
 }
 
+/// Escape a text for an HTML attribute value, quoted or not.
+std::string escapeHtmlAttribute(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            default: out.push_back(c);
+        }
+    }
+    return out;
+}
+
 // ============================================================================
 // Lightweight HTML tokenizer
 // ============================================================================
@@ -136,6 +153,7 @@ struct HtmlTag {
     size_t startPos = 0;
     size_t endPos = 0;  // index just past '>'
     std::vector<std::pair<std::string, std::string>> attrs;  // lower-case name -> unquoted value
+    std::vector<std::pair<size_t, size_t>> attrSpans;        // where the value of each stands in the HTML
     std::string rawText;  // for <script>, <style>, <title> opening tags: inner content
 
     bool hasAttr(const std::string& k) const {
@@ -285,21 +303,23 @@ std::vector<HtmlTag> tokenizeHtml(const std::string& html) {
             std::string aName = toLowerAscii(html.substr(aStart, p - aStart));
             while (p < n && std::isspace(static_cast<unsigned char>(html[p]))) ++p;
             std::string aVal;
+            size_t vStart = p;
             if (p < n && html[p] == '=') {
                 ++p;
                 while (p < n && std::isspace(static_cast<unsigned char>(html[p]))) ++p;
                 if (p < n && (html[p] == '"' || html[p] == '\'')) {
                     char q = html[p++];
-                    size_t vStart = p;
+                    vStart = p;
                     while (p < n && html[p] != q) ++p;
                     aVal = html.substr(vStart, p - vStart);
                     if (p < n && html[p] == q) ++p;
                 } else {
-                    size_t vStart = p;
+                    vStart = p;
                     while (p < n && !std::isspace(static_cast<unsigned char>(html[p])) && html[p] != '>') ++p;
                     aVal = html.substr(vStart, p - vStart);
                 }
             }
+            tag.attrSpans.emplace_back(vStart, vStart + aVal.size());
             tag.attrs.emplace_back(std::move(aName), decodeHtmlEntities(aVal));
         }
 
@@ -2020,8 +2040,6 @@ std::string exportStandaloneDashboard(const std::string& html,
         }
     }
 
-    std::string result = html;
-
     // 1. Inline local `assets/...` references as base64 data URIs
     auto resolveAssetBytes = [&](const std::string& relPath) -> std::optional<std::string> {
         std::string fname = relPath.rfind("assets/", 0) == 0 ? relPath.substr(7) : relPath;
@@ -2035,30 +2053,51 @@ std::string exportStandaloneDashboard(const std::string& html,
         return std::nullopt;
     };
 
+    std::vector<std::pair<std::string, std::string>> assetUris;  // path -> data URI
     for (const std::string& relPath : inspection.localAssets) {
-        auto bytes = resolveAssetBytes(relPath);
-        if (!bytes) continue;
-        const std::string dataUri = "data:" + mimeTypeForAsset(relPath) + ";base64," + base64Encode(*bytes);
-        // Replace both `"assets/..."`, `'assets/...'`, `"./assets/..."`, `url(assets/...)`
-        for (const std::string& needle : {"./" + relPath, relPath}) {
-            size_t pos = 0;
-            while ((pos = result.find(needle, pos)) != std::string::npos) {
-                // Ensure we don't replace substrings of a longer path or already-inlined data URI
-                bool beforeOk = (pos == 0 || result[pos - 1] == '"' || result[pos - 1] == '\'' ||
-                                 result[pos - 1] == '(' || result[pos - 1] == '=');
-                size_t afterPos = pos + needle.size();
-                bool afterOk = (afterPos == result.size() || result[afterPos] == '"' ||
-                                result[afterPos] == '\'' || result[afterPos] == ')' ||
-                                std::isspace(static_cast<unsigned char>(result[afterPos])));
-                if (beforeOk && afterOk) {
-                    result.replace(pos, needle.size(), dataUri);
-                    pos += dataUri.size();
-                } else {
-                    pos += needle.size();
+        if (auto bytes = resolveAssetBytes(relPath)) {
+            assetUris.emplace_back(relPath, "data:" + mimeTypeForAsset(relPath) + ";base64," + base64Encode(*bytes));
+        }
+    }
+    auto inlineAssets = [&](std::string& text) {
+        for (const auto& [relPath, dataUri] : assetUris) {
+            // Replace both `"assets/..."`, `'assets/...'`, `"./assets/..."`, `url(assets/...)`
+            for (const std::string& needle : {"./" + relPath, relPath}) {
+                size_t pos = 0;
+                while ((pos = text.find(needle, pos)) != std::string::npos) {
+                    // Ensure we don't replace substrings of a longer path or already-inlined data URI
+                    bool beforeOk = (pos == 0 || text[pos - 1] == '"' || text[pos - 1] == '\'' ||
+                                     text[pos - 1] == '(' || text[pos - 1] == '=');
+                    size_t afterPos = pos + needle.size();
+                    bool afterOk = (afterPos == text.size() || text[afterPos] == '"' ||
+                                    text[afterPos] == '\'' || text[afterPos] == ')' ||
+                                    std::isspace(static_cast<unsigned char>(text[afterPos])));
+                    if (beforeOk && afterOk) {
+                        text.replace(pos, needle.size(), dataUri);
+                        pos += dataUri.size();
+                    } else {
+                        pos += needle.size();
+                    }
                 }
             }
         }
+    };
+
+    std::string result = html;
+    // An attribute may write the path, or the quotes around it, with entities: search its decoded value
+    if (!assetUris.empty()) {
+        const auto htmlTags = tokenizeHtml(html);
+        for (auto t = htmlTags.rbegin(); t != htmlTags.rend(); ++t) {
+            for (size_t i = t->attrs.size(); i-- > 0;) {
+                const auto [begin, end] = t->attrSpans[i];
+                if (std::string_view(html).substr(begin, end - begin).find('&') == std::string_view::npos) continue;
+                std::string value = t->attrs[i].second;
+                inlineAssets(value);
+                if (value != t->attrs[i].second) result.replace(begin, end - begin, escapeHtmlAttribute(value));
+            }
+        }
     }
+    inlineAssets(result);
 
     // 2. Build the inline payload: data JSON + optional Plotly + runtime
     std::string payload;
