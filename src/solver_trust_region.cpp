@@ -167,6 +167,7 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
             if (!haveF) return *stop;
             return finish(*stop);
         }
+        if (haveF) problem.setEnd(y.cwiseProduct(scale), F);   // kept if the next evaluation is interrupted
 
         bool fullJacobianThisIter = !useBroyden || iter == 0 ||
                                     itersSinceFullJ >= broydenK ||

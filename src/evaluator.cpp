@@ -412,6 +412,15 @@ private:
     bool stopped_ = false;
 };
 
+static thread_local const EvaluationGuard* t_evaluationGuard = nullptr;
+
+EvaluationGuard::EvaluationGuard(std::function<bool()> stop) : stop_(std::move(stop)), outer_(t_evaluationGuard) { t_evaluationGuard = this; }
+EvaluationGuard::~EvaluationGuard() { t_evaluationGuard = outer_; }
+
+void endInterruptedEvaluation() {
+    if (t_evaluationGuard && t_evaluationGuard->stop_()) throw std::runtime_error(kEvaluationInterrupted);
+}
+
 /// See setBlockEvaluationTiming. Read at every block evaluation: relaxed, a stale value only misses or adds a timing.
 static std::atomic<bool> g_timeBlockEvaluations{false};
 
@@ -1961,6 +1970,7 @@ void ExpressionEvaluator::evaluateChemEquilCall(const ProcedureCall& call) {
 }
 
 ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) {
+    endInterruptedEvaluation();
     std::string funcName = func.name;
     std::transform(funcName.begin(), funcName.end(), funcName.begin(), ::tolower);
     
@@ -3753,12 +3763,14 @@ void ProceduralEvaluator::execute(ExpressionEvaluator& eval, const StmtPtr& stmt
             if (jump.pending) break;   // a GOTO out of the loop
             ADValue cond = eval.evaluate(ru.condition);
             if (cond.value > 0.5) break;
+            endInterruptedEvaluation();
             if (iter >= kMaxRepeatIterations)
                 throw std::runtime_error("REPEAT loop in " + jump.routine + " (line " + std::to_string(stmt->sourceLineNumber) +
                                          ") did not end after " + std::to_string(kMaxRepeatIterations) +
                                          " iterations: an UNTIL condition that never becomes true?");
         }
     } else if (stmt->is<Goto>()) {
+        endInterruptedEvaluation();
         if (++jump.executed > kMaxGotos)
             throw std::runtime_error("more than " + std::to_string(kMaxGotos) + " GOTO statements executed in " + jump.routine +
                                      " (the last one at line " + std::to_string(stmt->sourceLineNumber) +

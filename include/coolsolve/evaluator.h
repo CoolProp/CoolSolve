@@ -34,6 +34,27 @@ std::string getProfilingStatsString();
  */
 void setBlockEvaluationTiming(bool on);
 
+/// In the message of an evaluation ended by an EvaluationGuard; isFatalEvaluationError knows it.
+inline constexpr const char* kEvaluationInterrupted = "the evaluation is interrupted";
+
+/**
+ * @brief While it lives, the evaluations of this thread end with an exception as soon as \p stop says so.
+ *
+ * \p stop is asked before each property call and at each turn of a loop of a user function. One evaluation of a block can last
+ * for a minute (a mixture, a long function): a solver that looks at the clock between two of them only stops too late.
+ */
+class EvaluationGuard {
+public:
+    explicit EvaluationGuard(std::function<bool()> stop);
+    ~EvaluationGuard();
+    EvaluationGuard(const EvaluationGuard&) = delete;
+    EvaluationGuard& operator=(const EvaluationGuard&) = delete;
+private:
+    std::function<bool()> stop_;
+    const EvaluationGuard* outer_;   ///< the one that it replaces
+    friend void endInterruptedEvaluation();
+};
+
 /**
  * @brief Perform a one-time CoolProp warmup call and return its duration.
  *

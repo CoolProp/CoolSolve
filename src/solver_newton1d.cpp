@@ -186,8 +186,7 @@ SolverStatus Newton1DSolver::solveWithProbes(
             f = fv; j = jv; s = sv;
         } catch (const std::exception& e) {
             if (isFatalEvaluationError(e.what())) {
-                if (outErrorMessage) *outErrorMessage = e.what();
-                return SolverStatus::EvaluationError;
+                return fatalErrorStatus(options, e.what(), "Newton1D", outErrorMessage);
             }
             // Recoverable evaluation failure — try reducing x toward zero
             xCur *= 0.5;

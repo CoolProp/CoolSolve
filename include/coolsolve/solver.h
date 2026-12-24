@@ -399,6 +399,10 @@ struct SolverOptions {
     }
 };
 
+/// The status and the \p message of a solver stopped by the fatal evaluation error \p what: the interruption of the solve
+/// when that is what ended the evaluation (EvaluationGuard), EvaluationError otherwise. \p who: see interruptionMessage.
+SolverStatus fatalErrorStatus(const SolverOptions& options, const std::string& what, const std::string& who, std::string* message);
+
 /**
  * @brief Load solver options from a coolsolve.conf file.
  * Only keys present in the file are applied; others keep their current values. Retired keys and wrong values are ignored,
@@ -543,7 +547,8 @@ public:
         Eigen::VectorXd residualScale;
 
         /// The point a strategy returned and its residuals, set by the strategy (setEnd): its caller reads them
-        /// there instead of evaluating the block once more (`Solver::residualsAtEnd`).
+        /// there instead of evaluating the block once more (`Solver::residualsAtEnd`). Newton, the trust region and
+        /// Levenberg-Marquardt set it at each iterate: the last one is kept when an evaluation is interrupted.
         Eigen::VectorXd endX, endF;
         void setEnd(const Eigen::VectorXd& x, const Eigen::VectorXd& F) { endX = x; endF = F; }
     };

@@ -125,6 +125,7 @@ SolverStatus NewtonSolver::solve(Problem& problem,
             if (!haveF) return *stop;   // nothing evaluated yet: x is the start
             return finish(*stop);
         }
+        if (haveF) problem.setEnd(y.cwiseProduct(scale), F);   // kept if the next evaluation is interrupted
 
         // --- Evaluate F and J (full or Broyden update) ---
         bool fullJacobianThisIter = !useBroyden || iter == 0 ||

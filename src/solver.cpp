@@ -50,6 +50,12 @@ std::string interruptionMessage(const std::string& who, SolverStatus status) {
                                                    : ": cancelled");
 }
 
+SolverStatus fatalErrorStatus(const SolverOptions& options, const std::string& what, const std::string& who, std::string* message) {
+    const auto stop = what.find(kEvaluationInterrupted) != std::string::npos ? options.interruption() : std::nullopt;
+    if (message) *message = stop ? interruptionMessage(who, *stop) : what;
+    return stop.value_or(SolverStatus::EvaluationError);
+}
+
 std::string SolverTrace::toString() const {
     std::ostringstream ss;
     ss << std::scientific << std::setprecision(6);
@@ -362,6 +368,7 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
     BlockEvaluator& blockEval = evaluator_.getBlock(blockIndex);
     const auto& varNames = blockEval.getVariables();
     const size_t n = varNames.size();
+    const EvaluationGuard guard([&] { return options.interruption().has_value(); });
 
     // An explicit block `x = expr` (most blocks of a model) is evaluated before anything else
     std::string notFinite;
@@ -422,10 +429,7 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
                 std::cout << "Block " << blockIndex << " (zero unknowns): check equation satisfied" << std::endl;
             }
         } catch (const std::exception& e) {
-            if (outErrorMessage) {
-                *outErrorMessage = std::string("Check equation evaluation failed: ") + e.what();
-            }
-            return SolverStatus::EvaluationError;
+            return fatalErrorStatus(options, std::string("Check equation evaluation failed: ") + e.what(), "Check equation", outErrorMessage);
         }
         
         return SolverStatus::Success;
@@ -581,8 +585,7 @@ SolverStatus Solver::solveBlock(size_t blockIndex,
     // A fatal evaluation error (CALL ERROR, unsupported function) leaves the solvers as an exception
     // (rethrowIfFatalEvaluationError): it ends the block, and with it the calculation.
     if (!isFatalEvaluationError(e.what())) throw;
-    if (outErrorMessage) *outErrorMessage = e.what();
-    return SolverStatus::EvaluationError;
+    return fatalErrorStatus(options, e.what(), "Block", outErrorMessage);
 }
 
 // ----------------------------------------------------------------------------
@@ -621,6 +624,7 @@ SolverStatus Solver::runSolverStrategy(SolverStrategy strategy,
                                        SolverTrace* trace,
                                        std::string* outErrorMessage) try {
     const size_t n = varNames.size();
+    const EvaluationGuard guard([&] { return options.interruption().has_value(); });   // the parallel pipeline runs this on other threads
 
     // Partitioned solver needs structural info – handle specially
     if (strategy == SolverStrategy::Partitioned) {
@@ -650,10 +654,10 @@ SolverStatus Solver::runSolverStrategy(SolverStrategy strategy,
     solverOpts.maxIterations = strategyIterationLimit(strategy, n, options);
     return solver->solve(problem, x, solverOpts, trace, outErrorMessage);
 } catch (const std::exception& e) {
-    if (outErrorMessage) {
-        *outErrorMessage = e.what();
-    }
-    return SolverStatus::EvaluationError;
+    const SolverStatus status = fatalErrorStatus(options, e.what(), strategyToString(strategy), outErrorMessage);
+    if (trace) trace->finalStatus = status;
+    if (isInterruption(status) && problem.endX.size() == x.size()) x = problem.endX;   // the last point evaluated in full
+    return status;
 }
 
 // ----------------------------------------------------------------------------
@@ -667,8 +671,8 @@ Eigen::VectorXd Solver::residualsAtEnd(NonLinearSolver::Problem& problem, const 
     try {
         problem.evaluate(x, F, none, false);
         return F;
-    } catch (...) {
-        rethrowIfFatalEvaluationError();
+    } catch (const std::exception& e) {
+        if (std::string_view(e.what()).find(kEvaluationInterrupted) == std::string_view::npos) rethrowIfFatalEvaluationError();
         return {};
     }
 }
@@ -934,8 +938,7 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
     // A fatal evaluation error of an initial or warm-start evaluation (the solvers' own are converted by
     // runSolverStrategy): the pipeline stops.
     if (!isFatalEvaluationError(e.what())) throw;
-    if (outErrorMessage) *outErrorMessage = e.what();
-    return SolverStatus::EvaluationError;
+    return fatalErrorStatus(options, e.what(), "Pipeline", outErrorMessage);
 }
 
 // ----------------------------------------------------------------------------
@@ -1803,8 +1806,7 @@ SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts
             evaluator_.reportCallWarnings(blockIdx, blockDiag);
             evaluator_.checkInputClamps(blockIdx);
         } catch (const std::exception& e) {
-            blockStatus = SolverStatus::EvaluationError;
-            blockError = e.what();
+            blockStatus = fatalErrorStatus(opts, e.what(), "Block", &blockError);
         }
     }
 
@@ -1845,6 +1847,7 @@ std::string Solver::blockFailureMessage(size_t blockIdx, SolverStatus status, co
 
 SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const SolverOptions& opts,
                                  std::string* errorMessage, UndefinedValues* undefined) {
+    const EvaluationGuard guard([&] { return opts.interruption().has_value(); });
     for (size_t blockIdx : blocks) {
         if (const auto stop = opts.interruption()) {
             if (errorMessage) *errorMessage = interruptedSolveMessage(*stop, opts);
@@ -1869,8 +1872,10 @@ SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const Solver
                 evaluator_.checkInputClamps(blockIdx);
                 continue;
             } catch (const std::exception& e) {
-                if (errorMessage) *errorMessage = blockFailureMessage(blockIdx, SolverStatus::EvaluationError, e.what());
-                return SolverStatus::EvaluationError;
+                std::string blockError;
+                const SolverStatus status = fatalErrorStatus(opts, e.what(), "Block", &blockError);
+                if (errorMessage) *errorMessage = blockFailureMessage(blockIdx, status, blockError);
+                return status;
             }
         }
         SolverTrace trace;

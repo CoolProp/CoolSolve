@@ -113,6 +113,7 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
             if (!havePoint) return *stop;
             return finish(*stop);
         }
+        if (havePoint) problem.setEnd(y.cwiseProduct(scale), F);   // kept if the next evaluation is interrupted
 
         if (!havePoint) {
             problem.evaluate(y.cwiseProduct(scale), F, J_unscaled, true);

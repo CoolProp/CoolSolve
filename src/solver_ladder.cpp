@@ -389,6 +389,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         out.ran = true;
         out.x = attempt.start;
         const auto t0 = Clock::now();
+        const EvaluationGuard guard([&] { return opts.interruption().has_value(); });
         try {
             NonLinearSolver::Problem problem;
             problem.size = static_cast<int>(n);
@@ -420,8 +421,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
                 }
             }
         } catch (const std::exception& e) {   // a CALL ERROR met by an exploratory start is no answer of the model
-            out.status = SolverStatus::EvaluationError;
-            out.error = e.what();
+            out.status = fatalErrorStatus(opts, e.what(), "Start", &out.error);
         }
         out.milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         if (out.status != SolverStatus::Success || !out.implausible.empty()) return;

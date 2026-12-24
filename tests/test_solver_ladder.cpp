@@ -12,10 +12,12 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
+#include <thread>
 
 using namespace coolsolve;
 using Catch::Matchers::WithinAbs;
@@ -127,6 +129,50 @@ TEST_CASE("Try Harder keeps to its budget and stops with the solve", "[ladder][d
                              [](SolverOptions& o) { o.deepSearch = true; o.timeoutSeconds = 2; });
     CHECK_FALSE(run.success);
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
+}
+
+TEST_CASE("The time limit and Stop also end an evaluation that lasts", "[ladder][deadline][solver]") {
+    // One evaluation of the function takes hours
+    const std::string endless = R"(
+FUNCTION endless(x)
+n := 0
+REPEAT
+  m := 0
+  REPEAT
+    m := m + 1 STATEMENT
+  UNTIL (m > 99000)
+  n := n + 1
+UNTIL (n > 99000)
+endless := x + n
+END
+)";
+    const std::string statement = GENERATE(as<std::string>{}, "", "+ 0*enthalpy(Water, T=20+m/1000, P=1E5)");
+    std::string function = endless;
+    function.replace(function.find(" STATEMENT"), 10, statement);
+    const std::string equations = GENERATE(as<std::string>{}, "y = endless(2)\n",                                  // explicit
+                                           "x^3 + x = endless(x)\n",                                              // one unknown
+                                           "x^3 + y = endless(y)\ny^3 + x = 5\n",                                 // a loop
+                                           "y = 1 + integral(dydt, t, 0, 1, 0.1)\ndydt = endless(y)\n");       // a trajectory
+    const bool tryHarder = GENERATE(false, true), byUser = GENERATE(false, true);
+    INFO(equations << (tryHarder ? "Try Harder" : "Solve") << (byUser ? ", stopped" : ", time limit"));
+
+    std::atomic<bool> cancel{false};
+    const auto start = std::chrono::steady_clock::now();
+    std::thread user([&] {
+        if (!byUser) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        cancel = true;
+    });
+    const auto run = runText(function + equations, [&](SolverOptions& o) {
+        o.deepSearch = tryHarder;
+        o.cancelToken = &cancel;
+        if (!byUser) o.timeoutSeconds = 0.1;
+    });
+    user.join();
+    CHECK_FALSE(run.success);
+    CHECK(run.result().status == (byUser ? SolverStatus::Cancelled : SolverStatus::TimedOut));
+    CHECK(run.result().errorMessage.find(kEvaluationInterrupted) == std::string::npos);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
 }
 
 TEST_CASE("The spread starts give each state its own temperature, inside the known range", "[ladder][starts][solver]") {

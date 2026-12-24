@@ -7,6 +7,7 @@
  * solvers to avoid code duplication across implementations.
  */
 
+#include "evaluator.h"
 #include <Eigen/Dense>
 #include <vector>
 #include <algorithm>
@@ -313,11 +314,13 @@ struct SolverTrace;  // forward — full definition in solver.h
  * (EES halts the calculation as soon as any iterate reaches it; the message is
  * "CALL ERROR: <text>", see ExpressionEvaluator::evaluateProcedureCall).
  * A CoolProp failure is not fatal: it is recoverable (a penalty value).
+ * The end of an evaluation that an EvaluationGuard interrupts leaves the solvers in the same way: see fatalErrorStatus.
  */
 inline bool isFatalEvaluationError(std::string_view what) {
     return what.find("Unknown or unsupported function") != std::string_view::npos
         || what.find("Unknown fluid") != std::string_view::npos
-        || what.find("CALL ERROR: ") != std::string_view::npos;
+        || what.find("CALL ERROR: ") != std::string_view::npos
+        || what.find(kEvaluationInterrupted) != std::string_view::npos;
 }
 
 /**
