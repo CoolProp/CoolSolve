@@ -155,6 +155,13 @@ def test_serving_headers(base: str, sid: str):
         csp,
     )
 
+    for host in ("[::1]:8550", "my_host:81"):
+        r = urllib.request.Request(f"{base}/d/{sid}/main.html", headers={"X-Forwarded-Host": host})
+        with urllib.request.urlopen(r, timeout=20) as resp:
+            csp = resp.headers.get("Content-Security-Policy", "")
+        check(f"/d page uses 'self' on {host}, which a policy cannot name",
+              "script-src 'self' 'unsafe-inline';" in csp and "://" not in csp, csp)
+
     req(base, "PUT", "/api/v1/dashboards/assets/Logo.SVG", b"<svg/>", "application/octet-stream", sid=sid)
     st, hdrs, _ = req(base, "GET", f"/d/{sid}/assets/Logo.SVG")
     check("Asset type does not depend on the case of the extension",

@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <random>
+#include <regex>
 #include <set>
 #include <numeric>
 #include <algorithm>
@@ -4024,17 +4025,13 @@ int startServer(const ServerOptions& options) {
         // GET route of the server, so the path is named with the host (both schemes: the server
         // does not know whether a proxy speaks HTTPS). `frame-ancestors` lets the GUI frame the
         // page even behind a proxy that adds X-Frame-Options: DENY.
-        std::string hostHdr = forwardedHost(req);
-        if (hostHdr.empty()) hostHdr = req.get_header_value("Host");
-        std::string safeHost;
-        for (char c : hostHdr) {
-            if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':' || c == '[' || c == ']') {
-                safeHost.push_back(c);
-            }
-        }
-        const std::string scopeUrls = safeHost.empty()
-            ? "'self'"
-            : "http://" + safeHost + "/d/" + sid + "/ https://" + safeHost + "/d/" + sid + "/";
+        // A policy cannot name an IPv6 address or a host with '_': these get 'self'.
+        std::string host = forwardedHost(req);
+        if (host.empty()) host = req.get_header_value("Host");
+        static const std::regex policyHost(R"([A-Za-z0-9.-]+(:[0-9]+)?)");
+        const std::string scopeUrls = std::regex_match(host, policyHost)
+            ? "http://" + host + "/d/" + sid + "/ https://" + host + "/d/" + sid + "/"
+            : "'self'";
         const std::string csp =
             "default-src 'none'; "
             "script-src " + scopeUrls + " 'unsafe-inline'; "

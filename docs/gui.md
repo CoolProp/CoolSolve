@@ -421,7 +421,8 @@ and an optional string `title`. An invalid file is ignored when the model is ope
 
 The policy of `/d/{sid}/{name}.html` is `sandbox allow-scripts` with `default-src 'none'` and
 `connect-src 'none'`: an opaque origin without network access, whose scripts, styles and images come only
-from `/d/{sid}/` on the request's host, and `frame-ancestors 'self'`.
+from `/d/{sid}/` on the request's host (from the whole server, `'self'`, when a policy cannot name that host: an
+IPv6 address, a name with `_`), and `frame-ancestors 'self'`.
 
 ---
 
