@@ -80,13 +80,12 @@ For each multi-variable block, `solveBlock()` runs:
     → solve each sub-block independently in order:
         size 0: skip
         size 1: explicit assignment or Newton1D
-        size > 1: full solver pipeline (Newton → TR → LM → BisectionND
-                                        → Homotopy → Partitioned)
+        size > 1: the methods of solverPipeline
     → propagate solved values before each subsequent sub-block
     → on any sub-block failure: fall through to monolithic solve (step 3b)
 
 3b. If the block does not split (single SCC):
-    → solve as a single system with the full solver pipeline
+    → solve as a single system with the methods of solverPipeline
     → this is the same path as without re-decomposition
 ```
 
@@ -107,8 +106,8 @@ reduction is disabled.
 
 ## 5. Debug Report (`symbolic_reduction.md`)
 
-When `debugReductionPath` is set to a file path, CoolSolve writes a full
-Markdown report.  The **Block Summary** table includes a `Sub-Blocks`
+Debug mode (`coolsolve -d model.eescode`, or *Debug Solve* in the GUI) writes this
+Markdown report in its folder.  The **Block Summary** table includes a `Sub-Blocks`
 column:
 
 ```markdown
@@ -126,18 +125,7 @@ The **Detailed Reduction Steps** section for each block also includes:
 **Re-decomposition:** 3 sub-blocks [42, 9, 5]
 ```
 
-### Setting the debug path
-
-```conf
-# coolsolve.conf
-debugReductionPath = symbolic_reduction.md
-```
-
-or:
-
-```cpp
-opts.debugReductionPath = "symbolic_reduction.md";
-```
+From C++, `SolverOptions::debugReductionPath` is the file to write.
 
 ---
 
@@ -184,24 +172,17 @@ for (const auto& br : result.blockResults) {
 
 ### Tearing (`enableTearing`)
 
-Tearing is a separate fallback that runs **only when symbolic reduction
-fails**.  Re-decomposition runs **within** symbolic reduction, before the
-solver pipeline.
-
-Execution order in `solveBlock()`:
+Tearing is separate: it iterates on a few variables of a block, from which the others
+follow. With both options, `solveBlock()` goes on to the next line when one fails:
 
 ```
-Symbolic reduction (with re-decomposition)  →  if fails, fall through
-Tearing                                      →  if fails, fall through
-Standard pipeline (Newton → TR → … → Partitioned)
+Symbolic reduction (with re-decomposition)
+Tearing of the whole block
+The methods of solverPipeline, on the whole block
 ```
 
-Re-decomposition and tearing are therefore independent and complementary:
-- Re-decomposition converts one large system into several smaller ones.
-- If a sub-block is still large and the standard pipeline fails, tearing
-  may be applied to that sub-block as a last resort.
-- Re-decomposition generally reduces or eliminates the need for tearing,
-  because smaller blocks have simpler cycle structures.
+The reduced block and its sub-blocks are solved without tearing. *Try Harder* turns both on
+for a block that *Solve* does not solve.
 
 ### Initial guesses (`.initials` files)
 
@@ -211,9 +192,8 @@ interaction with initial guess loading.
 
 ### Solver pipeline mode (sequential vs parallel)
 
-Each sub-block uses the configured solver pipeline
-(`SolverOptions::solverPipeline`) in sequential mode.  Sub-blocks
-themselves are always solved sequentially, in topological order.
+A sub-block is solved by the methods of `solverPipeline` one after the other, also with
+`pipelineMode = parallel`.  The sub-blocks are solved in topological order.
 
 ---
 
