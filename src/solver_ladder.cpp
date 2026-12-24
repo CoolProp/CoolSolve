@@ -255,10 +255,12 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
     const auto timeLeft = [&] { return deadline == Clock::time_point::max() ? seconds(3600.0) : deadline - Clock::now(); };
 
     std::vector<LadderStep> steps;
+    std::string callError;   // the first CALL ERROR met by an attempt: it does not stop the others, and is reported if none solves
     const auto finish = [&](const Outcome* won, const std::string& label) {
         if (trace) trace->ladder = steps;
         if (!won) {
             setValues(firstEnd);
+            if (outErrorMessage && !callError.empty()) *outErrorMessage += "\n" + callError;
             return first;
         }
         setValues(won->x);
@@ -442,6 +444,8 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         if (outcomes[k].ran) steps.push_back({attempts[k].label + (attempts[k].isShort ? " (short)" : ""), outcomes[k].status, outcomes[k].milliseconds,
                                               outcomes[k].implausible.empty() ? outcomes[k].error.substr(0, 200) : outcomes[k].implausible});
     if (winner < attempts.size()) return finish(&outcomes[winner], attempts[winner].label);
+    for (size_t k = 0; k < attempts.size() && callError.empty(); ++k)
+        if (isFatalEvaluationError(outcomes[k].error)) callError = attempts[k].label + ": " + outcomes[k].error;
     if (options.cancelToken && options.cancelToken->load()) { setValues(firstEnd); return SolverStatus::Cancelled; }
     if (const auto stopped = options.interruption()) { setValues(firstEnd); return *stopped; }
     for (size_t k = 0; k < attempts.size() && !fallback.ran; ++k)

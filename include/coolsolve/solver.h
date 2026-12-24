@@ -1182,26 +1182,6 @@ private:
                            std::string* outErrorMessage = nullptr);
 
     /**
-     * @brief Solve a block, retrying from alternative starting points if the
-     *        normal pipeline fails (roadmap §4.2 multi-start fallback).
-     *
-     * Only engages when `options.multiStartEnabled` is true and the block has
-     * more than one unknown.  Candidates are derived from each variable's
-     * inferred physical kind so that, e.g., all pressure variables are shifted
-     * together to a plausible operating level.  Zero overhead when the first
-     * attempt converges.
-     *
-     * @param multistastInfo Optional: filled with a human-readable description
-     *        of which candidate rescued the block (empty if multi-start did
-     *        not engage or also failed).
-     */
-    SolverStatus solveBlockWithMultiStart(size_t blockIndex,
-                                         const SolverOptions& options,
-                                         SolverTrace* trace,
-                                         std::string* outErrorMessage,
-                                         std::string* multistartInfo);
-
-    /**
      * @brief *Try Harder* on a block (src/solver_ladder.cpp): solveBlock with the options of *Solve*, then, if it fails or
      *        gives a physically impossible value, the ladder of reformulations, methods and starts.
      *
@@ -1228,38 +1208,6 @@ private:
      */
     std::vector<std::pair<Eigen::VectorXd, std::string>>
     generateMultiStartCandidates(size_t blockIndex, int maxRestarts) const;
-
-    /**
-     * @brief Run multi-start candidates concurrently, first-to-converge wins.
-     *
-     * Reuses the thread-safe `solveBlockSequential` core (which only reads
-     * `evaluator_` once for warm-start and otherwise operates on thread-local
-     * x/trace), mirroring the established `solveBlockParallel` safety model.
-     * Candidates are run in waves of size `numCores` to respect the core limit.
-     * Self-contained: on a win it writes the solution to the evaluator, updates
-     * `trace` and `multistartInfo`; on overall failure it restores the lowest-
-     * residual candidate and returns `firstAttemptStatus`.
-     *
-     * Only invoked when `multiStartNumCores > 1`; the default single-core path
-     * stays inline in solveBlockWithMultiStart() so the original sequential
-     * behaviour is bit-for-bit unchanged when parallelism is off.
-     *
-     * Note: parallel candidates run the solver pipeline on the (unreduced)
-     * block via solveBlockSequential; tearing and symbolic reduction, when
-     * enabled, are applied only in the initial single-threaded attempt and in
-     * the sequential multi-start path.
-     */
-    SolverStatus solveBlockMultiStartParallel(
-        size_t blockIndex,
-        const std::vector<std::pair<Eigen::VectorXd, std::string>>& candidates,
-        const Eigen::VectorXd& originalGuess,
-        const SolverOptions& options,
-        int numCores,
-        SolverStatus firstAttemptStatus,
-        const std::string& firstAttemptError,
-        SolverTrace* trace,
-        std::string* outErrorMessage,
-        std::string* multistartInfo);
 
     /**
      * @brief Run a single NonLinearSolver strategy on a block.

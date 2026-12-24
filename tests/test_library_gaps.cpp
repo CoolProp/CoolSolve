@@ -25412,9 +25412,8 @@ x*y = 0.09
 
 TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: a multi-start whose candidates all raise a CALL ERROR fails and says so",
           "[library-gaps][call-error-iterate]") {
-    // the block 1/x + 1/y = 20, x y = 0.01 (solution 0.1), guarded at the start point of each candidate
-    // (0.1, 0.3, 3, 10): every candidate raises at its first evaluation; the first attempt from the guess (1, 1)
-    // never lands exactly on one (the windows are 1E-9 wide)
+    // no solution, and guarded at the start point of each candidate (0.1, 0.3, 3, 10): every candidate raises at its first
+    // evaluation; the first attempt from the guess (1, 1) never lands exactly on one (the windows are 1E-9 wide)
     const std::string code = R"(
 FUNCTION g(x)
   IF (ABS(x - 0.1) < 1e-9) THEN CALL ERROR('start point XXXF2', x)
@@ -25423,7 +25422,7 @@ FUNCTION g(x)
   IF (ABS(x - 10) < 1e-9) THEN CALL ERROR('start point XXXF2', x)
   g = x
 END
-1/g(x) + 1/y = 20
+g(x)^2 + y^2 = -1
 x*y = 0.01
 )";
     for (int cores : {1, 4}) {
@@ -25436,7 +25435,7 @@ x*y = 0.01
         CHECK_FALSE(run.solveOk);
         INFO(run.message);
         CHECK(run.message.find("Block 0 (size 2") != std::string::npos);
-        CHECK(run.message.find("multi-start candidate 1 (scale x0.1): CALL ERROR: start point 0.10") != std::string::npos);
+        CHECK(run.message.find("start: scale x0.1: CALL ERROR: start point 0.10") != std::string::npos);
     }
 }
 
@@ -25449,7 +25448,7 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: the CALL ERROR of the user's guess stops t
     CHECK_FALSE(run.solveOk);
     INFO(run.message);
     CHECK(run.message.find("CALL ERROR: x too small 1.00") != std::string::npos);
-    CHECK(run.message.find("multi-start candidate") == std::string::npos);   // none was tried
+    CHECK(run.message.find("start: ") == std::string::npos);   // none was tried
 }
 
 TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: a block that follows is not solved after the error",

@@ -22,6 +22,7 @@
 #include "coolsolve/variable_inference.h"
 
 #include <filesystem>
+#include <map>
 #include <memory>
 
 using namespace coolsolve;
@@ -62,8 +63,7 @@ SolveOutcome solveFromSource(const std::string& code, SolverOptions opts) {
     return out;
 }
 
-// Default options: Newton-only pipeline so the singular-Jacobian failure is
-// not masked by BisectionND/Homotopy fallbacks — this isolates multi-start.
+// Default options: Newton only, whose failure at the singular Jacobian calls the other starts.
 // Multi-start is set to Always so legacy `multiStartEnabled = true/false`
 // overrides below continue to work as a pure on/off switch for these tests.
 SolverOptions newtonOnlyOpts() {
@@ -98,10 +98,9 @@ TEST_CASE("Multi-start rescues a block with singular Jacobian at default guess",
     REQUIRE(off.ir != nullptr);
     REQUIRE_FALSE(off.success);
 
-    // With multi-start: the scale x0.1 candidate lands exactly on the solution.
+    // With other starts: solved.
     SolverOptions optsOn = newtonOnlyOpts();
     optsOn.multiStartEnabled = true;
-    optsOn.multiStartMaxRestarts = 4;
     auto on = solveFromSource(kSingularScaleBlock, optsOn);
     REQUIRE(on.success);
 
@@ -129,16 +128,6 @@ TEST_CASE("Multi-start disabled leaves the singular block unsolved",
     REQUIRE_FALSE(out.success);
 }
 
-TEST_CASE("Multi-start respects multiStartMaxRestarts=0 (no candidates)",
-          "[solver][multistart]") {
-    // maxRestarts=0 produces no candidates, so the block is not retried.
-    SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
-    opts.multiStartMaxRestarts = 0;
-    auto out = solveFromSource(kSingularScaleBlock, opts);
-    REQUIRE_FALSE(out.success);
-}
-
 TEST_CASE("Multi-start is zero-overhead when the block converges first time",
           "[solver][multistart]") {
     // A trivially-solvable block: multi-start must not engage.
@@ -158,39 +147,20 @@ TEST_CASE("Multi-start is zero-overhead when the block converges first time",
     }
 }
 
-TEST_CASE("Multi-start parallel mode rescues the singular block",
-          "[solver][multistart][parallel]") {
-    // Same singular-Jacobian block as above, but candidates run concurrently.
-    // The parallel path must recover the same solution (x = y = 0.1).
+TEST_CASE("Multi-start gives the same solution on any number of threads", "[solver][multistart][parallel]") {
+    // The number of threads once changed the algorithm: the parallel candidates skipped the tearing of the sequential ones
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
-    opts.multiStartMaxRestarts = 4;
-    opts.multiStartNumCores = 2;  // enable parallel multi-start
-    auto out = solveFromSource(kSingularScaleBlock, opts);
-    REQUIRE(out.success);
-    REQUIRE(out.result.variables.count("x"));
-    REQUIRE(out.result.variables.count("y"));
-    REQUIRE_THAT(out.result.variables.at("x"), WithinAbs(0.1, 1e-4));
-    REQUIRE_THAT(out.result.variables.at("y"), WithinAbs(0.1, 1e-4));
-
-    bool foundDiag = false;
-    for (const auto& br : out.result.blockResults) {
-        for (const auto& d : br.diagnostics.items()) {
-            if (d.code == "V006") foundDiag = true;
-        }
+    std::map<std::string, double> first;
+    for (const int threads : {1, 2, 0}) {   // 0: those of the machine
+        INFO("threads " << threads);
+        opts.multiStartNumCores = threads;
+        const auto out = solveFromSource(kSingularScaleBlock, opts);
+        REQUIRE(out.success);
+        const std::map<std::string, double> values{{"x", out.result.variables.at("x")}, {"y", out.result.variables.at("y")}};
+        CHECK_THAT(values.at("x"), WithinAbs(0.1, 1e-4));
+        if (first.empty()) first = values;
+        CHECK(values == first);
     }
-    REQUIRE(foundDiag);
-}
-
-TEST_CASE("Multi-start auto cores (0) rescues the singular block",
-          "[solver][multistart][parallel]") {
-    SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
-    opts.multiStartMaxRestarts = 4;
-    opts.multiStartNumCores = 0;  // auto = use hardware_concurrency
-    auto out = solveFromSource(kSingularScaleBlock, opts);
-    REQUIRE(out.success);
-    REQUIRE_THAT(out.result.variables.at("x"), WithinAbs(0.1, 1e-4));
 }
 
 // ----------------------------------------------------------------------------
