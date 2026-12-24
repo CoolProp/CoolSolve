@@ -2017,6 +2017,37 @@ void Solver::warnTinyValues(size_t blockIndex, double tolerance, DiagnosticColle
     }
 }
 
+void Solver::warnRankLoss(size_t blockIndex, SolverTrace& trace, DiagnosticCollector& out) {
+    const BlockEvaluator& block = evaluator_.getBlock(blockIndex);
+    const auto& names = block.getVariables();
+    const Eigen::Index n = static_cast<Eigen::Index>(names.size());
+    Eigen::MatrixXd J;
+    J.swap(trace.endJacobian);
+    if (n < 2) return;
+    Eigen::VectorXd x(n);
+    for (Eigen::Index i = 0; i < n; ++i) x[i] = evaluator_.getVariableValue(names[static_cast<size_t>(i)]);
+    if (J.rows() != n) {   // solved by another method than Newton
+        const EvaluationResult at = evaluator_.evaluateBlock(blockIndex);
+        J.resize(n, n);
+        for (Eigen::Index i = 0; i < n; ++i)
+            for (Eigen::Index j = 0; j < n; ++j) J(i, j) = at.jacobian[static_cast<size_t>(i)][static_cast<size_t>(j)];
+    }
+    RankLoss loss = findRankLoss(J, x);
+    const auto isString = [&](Eigen::Index i) { return names[static_cast<size_t>(i)].back() == '$'; };   // its number stands for nothing
+    loss.variables.erase(std::remove_if(loss.variables.begin(), loss.variables.end(), isString), loss.variables.end());
+    if (loss.variables.empty()) return;
+    const auto list = [](const std::vector<Eigen::Index>& which, size_t most, const char* separator, const auto& text) {
+        std::string all;
+        for (size_t k = 0; k < std::min(which.size(), most); ++k) all += (k ? separator : "") + text(static_cast<size_t>(which[k]));
+        return all + (which.size() > most ? separator + std::string("...") : "");
+    };
+    out.push(DiagnosticSeverity::Warning, "W004",
+             "The equations do not determine " + list(loss.variables, 8, ", ", [&](size_t i) { return names[i]; }) +
+                 " at the solution found: other values may meet them too. An equation is missing, or repeats the others, among: " +
+                 list(loss.equations, 5, "; ", [&](size_t i) { return ir_.getEquations()[static_cast<size_t>(block.getEquationIds()[i])].originalText; }),
+             "solver");
+}
+
 SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts, SolverTrace* trace,
                                       DiagnosticCollector& blockDiag, std::string& blockError,
                                       std::string& rescue) {
@@ -2177,6 +2208,7 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
         result.blockResults.push_back(br);
         
         // Emit solver diagnostics for this block
+        if (br.success && trace->solverType != "Explicit") warnRankLoss(blockIdx, *trace, blockDiag);
         auto& blkDiag = result.blockResults.back().diagnostics;
         blkDiag.merge(blockDiag);  // Merge CoolProp diagnostics collected during evaluation
         // V006: the block needed more than the pipeline from its guess values

@@ -91,6 +91,7 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         std::cout << "Newton: Broyden recompute interval K=" << broydenK << std::endl;
     }
 
+    bool haveF = false, haveJ = false;   // F, J of the iterate y are known
     // Every return after this point gives back the iterate and its residuals (Problem::end).
     auto finish = [&](SolverStatus status) {
         x = y.cwiseProduct(scale);
@@ -98,6 +99,7 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         if (trace) {
             trace->finalStatus = status;
             trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
+            if (status == SolverStatus::Success && !useBroyden && haveJ) trace->endJacobian = J * scale.cwiseInverse().asDiagonal();
         }
         return status;
     };
@@ -113,7 +115,6 @@ SolverStatus NewtonSolver::solve(Problem& problem,
 
     // A full step is nearly always accepted, and the next iteration needs the Jacobian there: the trial point of a full
     // step is evaluated with its Jacobian, and becomes the next iterate without another evaluation.
-    bool haveF = false, haveJ = false;   // F, J of the iterate y are known
     Eigen::VectorXd yTrial(n), FTrial(n);
     Eigen::MatrixXd JTrial, JUnscaled(n, n);
     StallDetector stall;

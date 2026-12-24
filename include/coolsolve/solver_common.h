@@ -140,6 +140,18 @@ inline double inversePowerOfTwo(double m) {
  */
 bool solveSparse(const Eigen::MatrixXd& J, const Eigen::VectorXd& rhs, Eigen::VectorXd& x);
 
+/// The variables that the equations of a block do not determine at a point, and the equations that depend on each other there.
+struct RankLoss {
+    std::vector<Eigen::Index> variables, equations;   ///< both empty: the Jacobian has full rank
+};
+
+/**
+ * @brief Whether the Jacobian \p J of a block has full rank at its solution \p x, for changes of the variables relative to their
+ *        values. A missing equation, or one that repeats others, leaves a family of solutions, of which a solver finds one.
+ *        A dense block of more than 1000 unknowns is not examined.
+ */
+RankLoss findRankLoss(const Eigen::MatrixXd& J, const Eigen::VectorXd& x);
+
 /**
  * @brief The solution of J dx = rhs by a column-pivoting QR factorisation of the equilibrated matrix R J C.
  *

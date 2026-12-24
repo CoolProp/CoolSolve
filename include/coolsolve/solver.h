@@ -527,6 +527,9 @@ struct SolverTrace {
     std::vector<double> singularJacobianF;           // Residual vector F at failure
     std::vector<std::vector<double>> singularJacobianJ;  // Jacobian matrix J at failure
 
+    /// The Jacobian at the solution, when the solver has it: read once, for the warning W004, then released
+    Eigen::MatrixXd endJacobian;
+
     // Per-solver attempt results recorded during sequential pipeline execution
     std::vector<SolverAttempt> solverAttempts;
 
@@ -1118,6 +1121,9 @@ private:
      */
     SolverStatus solveSystemBlock(size_t blockIdx, const SolverOptions& opts, SolverTrace* trace,
                                   DiagnosticCollector& blockDiag, std::string& blockError, std::string& rescue);
+
+    /// Warning W004 for a solved block whose equations do not determine all of its variables (`findRankLoss`).
+    void warnRankLoss(size_t blockIndex, SolverTrace& trace, DiagnosticCollector& out);
 
     /// "Block i (size n, vars: ...) failed: <status> - <error>", the message of a failed solve.
     std::string blockFailureMessage(size_t blockIdx, SolverStatus status, const std::string& blockError) const;

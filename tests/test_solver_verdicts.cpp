@@ -111,3 +111,23 @@ TEST_CASE("Warning W003: a root that no physical state has", "[physical-bounds][
     CHECK(harder.diagnostic("W003").empty());
     CHECK_FALSE(harder.diagnostic("V006").empty());
 }
+
+TEST_CASE("A solution that the equations do not determine gives a warning with its variables and equations", "[solver][rank-loss]") {
+    // three heat balances of a wall and the sum of its resistances: any area A solves them (examples/exchangers2.eescode)
+    const std::string wall = "Q = 1000\nQ = A*50*(80 - T_w)\nQ = A*h_w*(T_w - 20)\nQ = A*U*(80 - 20)\n1/U = 1/50 + 1/h_w\n";
+    const auto family = runText(wall, {}, "A = 1\nh_w = 100\nU = 30\nT_w = 40\n");
+    REQUIRE(family.success);
+    const std::string message = family.diagnostic("W004");
+    INFO(message);
+    for (const char* name : {"A", "h_w", "U", "T_w"}) CHECK(message.find(name) != std::string::npos);
+    CHECK(message.find("1.000000 / U") != std::string::npos);
+    // with the missing equation, or in a block that only looks badly scaled: nothing to say
+    CHECK(runText(wall.substr(0, wall.rfind("1/U")) + "h_w = 100\n", {}, "A = 1\nU = 30\nT_w = 40\n").diagnostic("W004").empty());
+    const auto scaled = runText("1E6*x + y = 3E6\nx - 1E-4*y = 2\n");
+    REQUIRE(scaled.success);
+    CHECK(scaled.diagnostic("W004").empty());
+    // a string set by a CALL has a number that no equation determines
+    const auto text = runText("PROCEDURE p(a : b, note$)\n  b = a^3\n  note$ = 'ok'\nEND\nCALL p(a : b, note$)\na + b = 10\n");
+    REQUIRE(text.success);
+    CHECK(text.diagnostic("W004").empty());
+}
