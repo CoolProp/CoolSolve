@@ -2230,8 +2230,10 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
     // The concentration of a solution depends on the unknowns of the block (its gradient is not zero): only then does the
     // property have a derivative with respect to it to add (a finite difference, massFractionDerivative); a constant
     // concentration costs nothing more than the test of its gradient, and none when only the residuals are needed.
-    const bool concentrationVaries = solution && !residualOnly_ &&
-        std::any_of(concentration.gradient.begin(), concentration.gradient.end(), [](double g) { return g != 0.0; });
+    const auto varies = [this](const ADValue& v) {
+        return !residualOnly_ && std::any_of(v.gradient.begin(), v.gradient.end(), [](double g) { return g != 0.0; });
+    };
+    const bool concentrationVaries = solution && varies(concentration);
 
     // True when the pressure was injected below (single-input call of an ideal gas or of an incompressible): it is
     // an internal constant, not a user input, so it must be the same in every pass — never clamped, never checked
@@ -2705,6 +2707,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
         double dResult_dInput1 = 0.0;
         double dResult_dInput2 = 0.0;
         double dResult_dFraction = 0.0;   // mass fraction of an incompressible solution that depends on the unknowns
+        const bool inputVaries[2] = {varies(inputValues[0]), varies(inputValues[1])};   // the derivative with respect to a given input is not used
         
         // An ideal gas: the ideal-gas part of its CoolProp equation of state, with exact derivatives
         // (src/ideal_gas.cpp). Neither the configured backend nor the PropsSI fallback applies.
@@ -2751,8 +2754,9 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 }
                 
                 // ── Derivatives (none outside the saturation dome: the quality is a constant there) ──
-                if (!residualOnly_ && !singlePhaseQuality) {
-                    bool derivOk = false;
+                if (!singlePhaseQuality && (inputVaries[0] || inputVaries[1] || concentrationVaries)) {
+                    double* const derivative[2] = {&dResult_dInput1, &dResult_dInput2};
+                    bool exact = false;
 
                     // Inside the saturation dome of a pure fluid: the exact derivatives of the lever rule (pseudo-pure
                     // fluids, mixtures and the tabular backends keep the path below)
@@ -2761,114 +2765,56 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                         g_abstractStateCache.isPureFluid(cpFluidName)) {
                         try {
                             auto sat = g_abstractStateCache.getOrCreateSaturation(coolpropConfig_->getBackendString(), cpFluidName);
-                            derivOk = twoPhaseDerivatives(*state, *sat, outputInfo.param, input1Param, input2Param,
-                                                          dResult_dInput1, dResult_dInput2);
-                            if (derivOk) g_profilingStats.analyticalDeriv_calls++;
+                            exact = twoPhaseDerivatives(*state, *sat, outputInfo.param, input1Param, input2Param,
+                                                        dResult_dInput1, dResult_dInput2);
+                            if (exact) g_profilingStats.analyticalDeriv_calls++;
                         } catch (const std::exception&) {
-                            derivOk = false;   // e.g. no saturation state at this temperature: the path below
+                            exact = false;   // e.g. no saturation state at this temperature: the path below
                         }
                     }
 
-                    if (!derivOk && coolpropConfig_->enableAnalyticalDerivatives) {
-                        // Analytical derivatives via first_partial_deriv() with
-                        // forward-FD consistency check.  CoolProp's analytical
-                        // derivatives can be wildly wrong near phase boundaries
-                        // for pseudo-pure / mixture fluids (e.g. Air).  We
-                        // validate by comparing against a quick forward-FD and
-                        // fall back to the forward-FD values when they disagree.
+                    // Elsewhere, for the inputs that depend on an unknown: CoolProp's analytical derivative when a forward
+                    // difference confirms it (it can be wildly wrong near the phase boundaries of pseudo-pure fluids and
+                    // mixtures, e.g. Air), that difference when it does not, a central one when there is none.
+                    double analytical[2];
+                    for (int i = 0; i < 2 && !exact; ++i) {   // both at the nominal state, before it moves
+                        analytical[i] = std::numeric_limits<double>::quiet_NaN();
+                        if (!inputVaries[i] || !coolpropConfig_->enableAnalyticalDerivatives) continue;
+                        const auto start = std::chrono::high_resolution_clock::now();
                         try {
-                            auto dStart = std::chrono::high_resolution_clock::now();
-                            double ad1 = state->first_partial_deriv(
-                                outputInfo.param, input1Param, input2Param);
-                            double ad2 = state->first_partial_deriv(
-                                outputInfo.param, input2Param, input1Param);
-                            auto dEnd = std::chrono::high_resolution_clock::now();
+                            analytical[i] = state->first_partial_deriv(outputInfo.param, i ? input2Param : input1Param, i ? input1Param : input2Param);
                             g_profilingStats.analyticalDeriv_calls++;
-                            g_profilingStats.abstractState_time.add(dEnd - dStart);
-                            
-                            if (!std::isfinite(ad1) || !std::isfinite(ad2)) {
-                                throw std::runtime_error("Non-finite analytical derivative");
-                            }
-                            
-                            // Forward-FD consistency check (2 extra state evaluations)
-                            const double relEps = 1e-6;
-                            const double absEps = 1e-8;
-                            const double consistencyTol = 0.05; // 5% relative tolerance
-                            
-                            double step1 = std::max(relEps * std::abs(val1), absEps);
-                            double step2 = std::max(relEps * std::abs(val2), absEps);
-                            
-                            double p1v1, p1v2, p2v1, p2v2;
-                            CoolProp::generate_update_pair(
-                                input1Param, val1 + step1, input2Param, val2, p1v1, p1v2);
-                            state->update(ipair, p1v1, p1v2);
-                            double fd1 = (getOutputValue(*state, outputInfo.param) - result) / step1;
-                            
-                            CoolProp::generate_update_pair(
-                                input1Param, val1, input2Param, val2 + step2, p2v1, p2v2);
-                            state->update(ipair, p2v1, p2v2);
-                            double fd2 = (getOutputValue(*state, outputInfo.param) - result) / step2;
-                            
-                            // Check consistency for both inputs
-                            bool consistent = true;
-                            double maxAbs1 = std::max(std::abs(ad1), std::abs(fd1));
-                            if (maxAbs1 > 1e-15 &&
-                                std::abs(ad1 - fd1) / maxAbs1 > consistencyTol)
-                                consistent = false;
-                            double maxAbs2 = std::max(std::abs(ad2), std::abs(fd2));
-                            if (maxAbs2 > 1e-15 &&
-                                std::abs(ad2 - fd2) / maxAbs2 > consistencyTol)
-                                consistent = false;
-                            
-                            if (consistent) {
-                                // Analytical derivatives are accurate — use them
-                                dResult_dInput1 = ad1;
-                                dResult_dInput2 = ad2;
-                            } else {
-                                // Analytical derivatives inaccurate (likely near
-                                // phase boundary) — use forward-FD instead
-                                dResult_dInput1 = std::isfinite(fd1) ? fd1 : 0.0;
-                                dResult_dInput2 = std::isfinite(fd2) ? fd2 : 0.0;
-                            }
-                            derivOk = true;
-                        } catch (...) {
-                            // first_partial_deriv threw — fall through to FD
-                        }
+                        } catch (...) {}
+                        g_profilingStats.abstractState_time.add(std::chrono::high_resolution_clock::now() - start);
                     }
-                    
-                    if (!derivOk) {
-                        // FD derivatives via AbstractState (central differences)
-                        const double relEps = 1e-6;
-                        const double absEps = 1e-8;
-                        double step1 = std::max(relEps * std::abs(val1), absEps);
-                        double step2 = std::max(relEps * std::abs(val2), absEps);
-                        
-                        try {
-                            double p1v1, p1v2, m1v1, m1v2;
-                            CoolProp::generate_update_pair(input1Param, val1 + step1, input2Param, val2, p1v1, p1v2);
-                            state->update(ipair, p1v1, p1v2);
-                            double rp1 = getOutputValue(*state, outputInfo.param);
-                            CoolProp::generate_update_pair(input1Param, val1 - step1, input2Param, val2, m1v1, m1v2);
-                            state->update(ipair, m1v1, m1v2);
-                            double rm1 = getOutputValue(*state, outputInfo.param);
-                            dResult_dInput1 = (std::isfinite(rp1) && std::isfinite(rm1)) ? (rp1 - rm1) / (2.0 * step1) : 0.0;
-                        } catch (...) {
-                            dResult_dInput1 = 0.0;
+                    for (int i = 0; i < 2 && !exact; ++i) {
+                        if (!inputVaries[i]) continue;
+                        constexpr double kConsistency = 0.05;   // relative
+                        const double step = std::max(1e-6 * std::abs(i ? val2 : val1), 1e-8);
+                        const auto moved = [&](double change) {
+                            double v1 = 0.0, v2 = 0.0;
+                            CoolProp::generate_update_pair(input1Param, i ? val1 : val1 + change, input2Param, i ? val2 + change : val2, v1, v2);
+                            state->update(ipair, v1, v2);
+                            return getOutputValue(*state, outputInfo.param);
+                        };
+                        const auto finiteOrZero = [](double d) { return std::isfinite(d) ? d : 0.0; };
+                        if (std::isfinite(analytical[i])) {
+                            try {
+                                const double forward = (moved(step) - result) / step;
+                                const double largest = std::max(std::abs(analytical[i]), std::abs(forward));
+                                const bool wrong = largest > 1e-15 && std::abs(analytical[i] - forward) / largest > kConsistency;
+                                *derivative[i] = wrong ? finiteOrZero(forward) : analytical[i];
+                                continue;
+                            } catch (...) {}   // no state ahead: a central difference, or none
                         }
                         try {
-                            double p2v1, p2v2, m2v1, m2v2;
-                            CoolProp::generate_update_pair(input1Param, val1, input2Param, val2 + step2, p2v1, p2v2);
-                            state->update(ipair, p2v1, p2v2);
-                            double rp2 = getOutputValue(*state, outputInfo.param);
-                            CoolProp::generate_update_pair(input1Param, val1, input2Param, val2 - step2, m2v1, m2v2);
-                            state->update(ipair, m2v1, m2v2);
-                            double rm2 = getOutputValue(*state, outputInfo.param);
-                            dResult_dInput2 = (std::isfinite(rp2) && std::isfinite(rm2)) ? (rp2 - rm2) / (2.0 * step2) : 0.0;
+                            const double plus = moved(step);
+                            *derivative[i] = finiteOrZero((plus - moved(-step)) / (2.0 * step));
                         } catch (...) {
-                            dResult_dInput2 = 0.0;
+                            *derivative[i] = 0.0;
                         }
                     }
-                    
+
                     // Derivative with respect to the concentration of the solution, on the same state: two more updates
                     // at the nominal inputs (the fraction is set before each; the next call sets its own).
                     if (concentrationVaries) {
@@ -2881,7 +2827,6 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                         }, massFraction, limits.xMin, limits.xMax);
                     }
                 }
-                // else: residualOnly_ → derivatives stay 0
                 
                 usedAbstractState = true;
             } catch (const std::exception& e) {
@@ -2927,20 +2872,17 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 throw std::runtime_error(oss.str());
             }
             
-            if (!residualOnly_ && !singlePhaseQuality) {
-                const double relEps = 1e-6;
-                const double absEps = 1e-8;
-                double step1 = std::max(relEps * std::abs(val1), absEps);
-                double step2 = std::max(relEps * std::abs(val2), absEps);
-                
-                double resultPlus1 = timedPropsSI(outputStr, input1Str, val1 + step1, input2Str, val2, propsName);
-                double resultMinus1 = timedPropsSI(outputStr, input1Str, val1 - step1, input2Str, val2, propsName);
-                dResult_dInput1 = (std::isfinite(resultPlus1) && std::isfinite(resultMinus1)) ? (resultPlus1 - resultMinus1) / (2.0 * step1) : 0.0;
-                
-                double resultPlus2 = timedPropsSI(outputStr, input1Str, val1, input2Str, val2 + step2, propsName);
-                double resultMinus2 = timedPropsSI(outputStr, input1Str, val1, input2Str, val2 - step2, propsName);
-                dResult_dInput2 = (std::isfinite(resultPlus2) && std::isfinite(resultMinus2)) ? (resultPlus2 - resultMinus2) / (2.0 * step2) : 0.0;
-                
+            if (!singlePhaseQuality) {
+                for (int i = 0; i < 2; ++i) {
+                    if (!inputVaries[i]) continue;
+                    const double step = std::max(1e-6 * std::abs(i ? val2 : val1), 1e-8);
+                    const auto moved = [&](double change) {
+                        return timedPropsSI(outputStr, input1Str, i ? val1 : val1 + change, input2Str, i ? val2 + change : val2, propsName);
+                    };
+                    const double difference = (moved(step) - moved(-step)) / (2.0 * step);
+                    (i ? dResult_dInput2 : dResult_dInput1) = std::isfinite(difference) ? difference : 0.0;
+                }
+
                 // Derivative with respect to the concentration of the solution (see the AbstractState path)
                 if (concentrationVaries) {
                     const FluidLimits limits =
