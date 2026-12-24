@@ -336,7 +336,9 @@ void IntegralSolver::solveBlocks(ReducedSystem& sys, const std::vector<size_t>& 
     throw RhsEvaluationError(error);
 }
 
-Eigen::VectorXd IntegralSolver::evaluateRHS(double t, const Eigen::VectorXd& y) {
+Eigen::VectorXd IntegralSolver::evaluateRHS(double t, const Eigen::VectorXd& y, long long& solves) {
+    if (solved_ && solved_->t == t && solved_->y == y) return solved_->f;
+    solved_.reset();
     for (int i = 0; i < y.size(); ++i)
         if (!std::isfinite(y(i)))
             throw RhsEvaluationError(inModelTerms(problem_.states[i].name) + " is not a finite number" + atPoint(t));
@@ -351,6 +353,7 @@ Eigen::VectorXd IntegralSolver::evaluateRHS(double t, const Eigen::VectorXd& y) 
         march_->solver->setGuess(problem_.states[i].name, y(i));
     }
 
+    ++solves;
     try {
         solveBlocks(*march_, marchBlocks_, "Algebraic solve failed", t);
     } catch (const RhsEvaluationError&) {
@@ -370,6 +373,7 @@ Eigen::VectorXd IntegralSolver::evaluateRHS(double t, const Eigen::VectorXd& y) 
                                      "a variable of the model (nothing defines it)");
         f(i) = it->second;
     }
+    solved_ = SolvedPoint{t, y, f};
     return f;
 }
 
@@ -402,10 +406,8 @@ void IntegralSolver::setDriverValue(ReducedSystem& sys, const std::string& name,
 
 bool IntegralSolver::resolveSymbolicInterval(double& t0, double& tf, double& step,
                                              std::string& error, DiagnosticCollector& diag) {
-    // The initial point: t = lower limit, every state at its initial value. t is not driven by the
-    // integrator here but defined by `t = <lower limit>`; each limit / step is a variable defined
-    // by its expression, so the algebraic solver evaluates it like any other equation (property
-    // calls, arrays, user functions...).
+    // Each limit / step is a variable defined by its expression, so the algebraic solver evaluates it like
+    // any other equation (property calls, arrays, user functions...). t is defined by `t = <lower limit>`.
     std::vector<StmtPtr> extra;
     const auto& calls = problem_.calls;
     extra.push_back(makeEquation(makeVariable(problem_.integrationVar), makeVariable(calls[0].loVar)));
@@ -669,7 +671,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     // states, derivatives and algebraic variables are consistent at this point. Throws when it cannot be
     // solved there: the variables would be those of another time.
     auto evalRow = [&](double t, const Eigen::VectorXd& yCur) {
-        (void)evaluateRHS(t, yCur);
+        (void)evaluateRHS(t, yCur, result.rowEvaluations);
         // The integration variable and the states as the integrator holds them, the others from the state
         std::map<std::string, double> vals;
         for (const auto& col : result.table.columns()) {
@@ -696,6 +698,8 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     // at these values, with the first row: nothing is solved at a guess of the states.
     Eigen::VectorXd y = Eigen::VectorXd::Zero(static_cast<int>(problem_.states.size()));   // auxiliary states start at 0
     std::optional<std::map<std::string, double>> rowAtT;   // row at the start of the step, while known
+    solved_.reset();
+    warmStart_.clear();
     try {
         solveBlocks(*march_, initialBlocks_, "Initial algebraic solve failed");
         for (int i = 0; i < y.size(); ++i)
@@ -743,16 +747,13 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
 
     // ---- March -------------------------------------------------------------
     double t = t0;
-    warmStart_.clear();
-    int taken = 0;
-    int rejected = 0;
     // Rows at t0 + k*outInterval, independent of the steps (EES): a row between two steps is
     // interpolated linearly between the rows of the steps around it (`bracket`, two rows).
     long long nextRow = 1;
     IntegralTable bracket(problem_.integrationVar);
     bracket.setColumns(columns);
-    RHSFunction rhs = [this](double tt, const Eigen::VectorXd& yy) {
-        return evaluateRHS(tt, yy);
+    RHSFunction rhs = [&](double tt, const Eigen::VectorXd& yy) {
+        return evaluateRHS(tt, yy, result.rhsEvaluations);
     };
     // Fixed-step methods take exactly `plannedSteps` steps. An adaptive method may reject steps: its
     // budget is 4 attempted (accepted + rejected) steps for each of its `plannedSteps`.
@@ -775,10 +776,8 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             if (!explicitFixedStep) saveWarmStart();
 
             StepResult sr = ig->step(t, y, rhs, hTry, intOpt);
-            result.rhsEvaluations += sr.rhsEvaluations;
-
             if (!sr.accepted) {
-                ++rejected;
+                ++result.rejectedSteps;
                 const double hMin = minStepAt(t);
                 double hn = sr.nextStep > 0.0 ? sr.nextStep : hTry * 0.5;
                 h = std::min(hMax, std::max(hMin, hn));
@@ -796,10 +795,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                         what << ". With an implicit method this happens where the right-hand side jumps with a state "
                                 "(an IF on a state variable): the implicit step may have no solution, however short. "
                                 "RK4 steps across such a switch (RK45 too, with a large integralMaxSteps)";
-                    result.errorMessage = what.str();
-                    result.totalSteps = taken;
-                    result.rejectedSteps = rejected;
-                    return result;
+                    throw std::runtime_error(what.str());
                 }
                 continue;
             }
@@ -807,7 +803,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             y = sr.yNew;
             t += sr.stepTaken;
             if (t >= tf - tolT) t = tf;   // what is left of the interval is rounding
-            ++taken;
+            ++result.totalSteps;
             result.acceptedStepSizes.push_back(sr.stepTaken);
             if (adaptive) {
                 double hn = sr.nextStep > 0.0 ? sr.nextStep : hTry;
@@ -868,13 +864,9 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                     "RK45 (adaptive step) or EulerImplicit";
             result.errorMessage += hint.str();
         }
-        result.totalSteps = taken;
-        result.rejectedSteps = rejected;
-        return result;   // the table holds whatever was recorded before the failure
     }
-
-    result.totalSteps = taken;
-    result.rejectedSteps = rejected;
+    result.jacobianEvaluations = ig->jacobianEvaluations();
+    if (!result.errorMessage.empty()) return result;   // the table holds the rows before the failure
     if (t < tf) {
         // Never report a truncated trajectory as a success.
         result.success = false;

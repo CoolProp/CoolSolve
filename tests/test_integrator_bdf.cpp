@@ -6,7 +6,7 @@
  * - BDF against analytical solutions, its error following the tolerance, a stiff problem in few steps, its
  *   interpolant, a new history at another point, the rejection of a step whose iteration does not converge.
  * - The march of IntegralSolver with BDF: rows at an output interval solved at the interpolated states, the count
- *   of the evaluations of the right-hand side.
+ *   of the algebraic solves, a point solved once.
  * - EulerImplicit: a weighted test, a Jacobian kept from step to step, the full Newton iteration across a kink.
  */
 #include "integrator_test_util.h"
@@ -191,7 +191,6 @@ TEST_CASE("BDF: a point other than the end of the last step starts a new history
     CHECK(a.accepted == b.accepted);
     CHECK(a.stepTaken == b.stepTaken);
     CHECK(a.yNew(0) == b.yNew(0));
-    CHECK(a.rhsEvaluations == b.rhsEvaluations);
 }
 
 TEST_CASE("BDF: the first step is chosen from f, within the step proposed", "[integrator][bdf]") {
@@ -305,6 +304,49 @@ TEST_CASE("Integral march with BDF: rows solved at the interpolated states, eval
     // Far fewer steps than rows of a fixed method at the same accuracy
     CHECK(r.totalSteps < 200);
     CHECK_THAT(r.algebraicResult.variables.at("y"), WithinRel(std::exp(-5.0), 1e-6));
+}
+
+TEST_CASE("Integral march: the algebraic solves are counted, and a point is solved once", "[integral][bdf]") {
+    IntegratorOptions opt;
+    const auto march = [&](const std::string& src, IntegratorOptions::Method method) {
+        auto m = buildModel(src);
+        opt.method = method;
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        return solver.solve(opt);
+    };
+    // The row at the end of a step is the start of the next one: three solves for the other stages of RK4
+    const std::string model = "y = 1 + integral(dydt, t, 0, 1, 0.25)\ndydt = -y\n";
+    IntegralSolveResult r = march(model, IntegratorOptions::RK4);
+    REQUIRE(r.success);
+    CHECK(r.rhsEvaluations == 4 * 3);
+    CHECK(r.rowEvaluations == 5);
+    CHECK(r.jacobianEvaluations == 0);
+
+    // RK45: the last stage of an accepted step is its row and the start of the next step: six solves (at most: the
+    // last two stages of a very short step can be one point). After a rejection, the point solved last is another
+    // one, and the start is solved again
+    r = march("y = 1 + integral(dydt, t, 0, 1)\ndydt = -IF(t, 0.5, 1, 1, 50)*y\n", IntegratorOptions::RK45);
+    REQUIRE(r.success);
+    REQUIRE(r.rejectedSteps > 0);
+    CHECK(r.rhsEvaluations <= 6 * (r.totalSteps + r.rejectedSteps) + r.rejectedSteps);
+    CHECK(r.rhsEvaluations > 6 * (r.totalSteps + r.rejectedSteps));
+    CHECK(r.rowEvaluations <= 2);   // the first point, and the last where t + h is the upper limit to rounding only
+    CHECK_THAT(r.algebraicResult.variables.at("y"), WithinAbs(std::exp(-25.5), 1e-6));
+
+    for (auto method : {IntegratorOptions::BDF, IntegratorOptions::EulerImplicit}) {
+        INFO(methodToString(method));
+        r = march(model, method);
+        REQUIRE(r.success);
+        CHECK(r.jacobianEvaluations > 0);
+        CHECK(r.jacobianEvaluations < r.rhsEvaluations);
+    }
+
+    // A solve that fails is counted: the two stages at t = 0.5, one point as f does not depend on y, then t = 1
+    r = march("FUNCTION f(t)\n  IF (t > 0.9) THEN CALL ERROR('no value')\n  f := 1\nEND\n"
+              "y = integral(dydt, t, 0, 1, 1)\ndydt = f(t)\n", IntegratorOptions::RK4);
+    CHECK_FALSE(r.success);
+    CHECK(r.rhsEvaluations == 2);
+    CHECK(r.rowEvaluations == 1);
 }
 
 TEST_CASE("Integral march with BDF: a row that cannot be solved is an error, with its time", "[integral][bdf]") {

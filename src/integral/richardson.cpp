@@ -52,11 +52,11 @@ public:
         r.nextStep = h;
         r.errorEstimate = 0.0;
         r.accepted = true;
-        r.rhsEvaluations = sFull.rhsEvaluations + s1.rhsEvaluations + s2.rhsEvaluations;
         return r;
     }
 
     const char* name() const override { return base_ ? base_->name() : "Richardson"; }
+    long long jacobianEvaluations() const override { return base_->jacobianEvaluations(); }
 
 private:
     std::unique_ptr<Integrator> base_;

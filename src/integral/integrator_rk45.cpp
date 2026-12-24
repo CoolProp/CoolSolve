@@ -12,9 +12,8 @@
  * when the scaled RMS error `err ≤ 1` and the next step size is updated with the
  * classic Hairer controller  h_new = h · fac · err^(−1/5)  (clamped).  DOPRI5 is
  * FSAL (First Same As Last): k7 of an accepted step equals k1 of the next one.
- * This implementation recomputes k1 each call for simplicity of the stateless
- * `step()` interface; the cost is one extra RHS evaluation per step, which is
- * irrelevant for the model-scale algebraic solves that dominate runtime.
+ * `step()` keeps nothing and asks for k1 again; `IntegralSolver` does not solve
+ * twice in a row at one point, so an accepted step costs six algebraic solves.
  */
 #include "integrators_internal.h"
 #include <cmath>
@@ -124,7 +123,6 @@ private:
         r.errorEstimate = err;
         r.accepted = accepted;
         r.nextStep = h * factor;
-        r.rhsEvaluations = 7;
         return r;
     }
 };

@@ -43,8 +43,11 @@ struct IntegralSolveResult {
     IntegralTable table;                    ///< Tabulated trajectory.
     int totalSteps = 0;                     ///< Accepted steps taken.
     int rejectedSteps = 0;                  ///< Steps rejected by an adaptive method (RK45, BDF; diagnostics).
-    long long rhsEvaluations = 0;           ///< Evaluations of the right-hand side by the integrator, those of
-                                            ///< the Jacobians and of the rejected steps included (not the rows).
+    /// The algebraic solves of the march, those that failed included. A point where both a stage and a row are
+    /// needed is solved once, and counted for the one that came first.
+    long long rhsEvaluations = 0;           ///< For the right-hand sides, Jacobians and rejected steps included.
+    long long jacobianEvaluations = 0;      ///< Of `rhsEvaluations`, those made for the Jacobians.
+    long long rowEvaluations = 0;           ///< For the rows of the table.
     std::vector<double> acceptedStepSizes;  ///< Per-step `h` (diagnostics).
 
     /// Final-step algebraic result (variables, status, block results). Holds the values at
@@ -118,7 +121,13 @@ private:
     /// Evaluate the RHS f(t, y) by fixing (t, y) and solving the blocks of the algebraic subsystem that
     /// depend on them (`marchBlocks_`); the integrands are read from the state of `march_`.
     /// Throws as solveBlocks, or RhsEvaluationError for a state that is not finite.
-    Eigen::VectorXd evaluateRHS(double t, const Eigen::VectorXd& y);
+    /// `solves` counts the algebraic solves: none at the point solved last.
+    Eigen::VectorXd evaluateRHS(double t, const Eigen::VectorXd& y, long long& solves);
+
+    /// The point whose solution `march_` holds, and f there: the end of a step, its row and the start of the
+    /// next step are one point, solved once.
+    struct SolvedPoint { double t; Eigen::VectorXd y, f; };
+    std::optional<SolvedPoint> solved_;
 
     /// Solve blocks of `sys` in its current state. On failure, throws "<failure> at <t>: <cause>":
     /// RhsEvaluationError when another point may have a solution, else (an error raised by the model, an

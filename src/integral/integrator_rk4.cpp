@@ -32,7 +32,6 @@ public:
         r.nextStep = h;
         r.errorEstimate = 0.0;
         r.accepted = true;
-        r.rhsEvaluations = 4;
         return r;
     }
     const char* name() const override { return "RK4"; }

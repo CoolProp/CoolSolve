@@ -39,29 +39,31 @@ double newtonTolerance(double relTol);
  */
 class RhsJacobian {
 public:
-    /// J at (t, y), with f = rhs(t, y) already evaluated; returns the number of evaluations of rhs (n).
-    int compute(const RHSFunction& rhs, double t, const Eigen::VectorXd& y, const Eigen::VectorXd& f, double threshold);
+    /// J at (t, y), with f = rhs(t, y) already evaluated.
+    void compute(const RHSFunction& rhs, double t, const Eigen::VectorXd& y, const Eigen::VectorXd& f, double threshold);
     const Eigen::MatrixXd& matrix() const { return J_; }
+    /// Evaluations of f made so far, those that failed included.
+    long long evaluations() const { return evaluations_; }
 
 private:
     Eigen::MatrixXd J_;
     Eigen::VectorXd factor_;
+    long long evaluations_ = 0;
 };
 
 /// What an implicit stage gave.
 struct ImplicitStageResult {
     bool converged = false;
     int iterations = 0;          ///< Newton iterations made
-    int evaluations = 0;         ///< evaluations of the right-hand side
     Eigen::VectorXd y;           ///< the last iterate
     Eigen::VectorXd d;           ///< y − y_predict
     double residual = 0.0;       ///< largest |c·f − psi − d| at the last evaluation (the residual of the stage)
     std::string failure;         ///< why the iteration stopped without converging (empty when converged)
 };
 
-/// Renews the factorisation used by solveImplicitStage at the iterate y, where f = f(t_new, y); returns the
-/// evaluations of the right-hand side it made. Throws RhsEvaluationError when it cannot evaluate them.
-using RenewIterationMatrix = std::function<int(const Eigen::VectorXd& y, const Eigen::VectorXd& f)>;
+/// Renews the factorisation used by solveImplicitStage at the iterate y, where f = f(t_new, y). Throws
+/// RhsEvaluationError when f has no value at a point of the differences.
+using RenewIterationMatrix = std::function<void(const Eigen::VectorXd& y, const Eigen::VectorXd& f)>;
 
 /**
  * @brief The simplified Newton iteration of an implicit stage (see the file comment), from y_predict.
