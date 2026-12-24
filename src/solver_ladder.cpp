@@ -6,7 +6,8 @@
  * (physical_bounds.h), climbs the ladder:
  *   1. the same problem reformulated: symbolic reduction, tearing, equation scaling;
  *   2. other methods from the same start (`deepSearchPipeline`), the first two before the slower ones;
- *   3. other starts: states spread over the known range (solver_starts.h), one thermodynamic state for the whole block.
+ *   3. other starts: states spread over the known range (solver_starts.h), one thermodynamic state for the whole block. Each
+ *      start is first given a few Newton iterations only: a good one needs no more, and a bad one does not hold up the next.
  * The attempts of 2 and 3 are independent of each other and run on several threads, in the order of the ladder. The first of
  * them *in that order* that succeeds gives the solution, not the first to finish: two runs give the same root.
  * An attempt succeeds on the terms of *Solve* (every equation met) and with physically possible values; without one, a
@@ -36,6 +37,7 @@ constexpr double kAttemptShare = 0.25;         ///< of the time left at its star
 constexpr int kSpreadStarts = 12;
 constexpr int kOneStateStarts = 6;
 constexpr int kAttemptRounds = 3;              ///< of the strategies of an attempt, while they lower the residual
+constexpr int kShortIterations = 25;           ///< of Newton in the short attempts: from a good start it needs about ten
 
 /// One attempt of the ladder: strategies from a start.
 struct Attempt {
@@ -44,6 +46,7 @@ struct Attempt {
     std::vector<bool> fixed;                   ///< the values of `start` given by a state; empty: nothing to settle
     bool settleAll = true;                     ///< settle every other variable, or only those that no equation gives directly
     std::vector<SolverStrategy> strategies;
+    bool isShort = false;                      ///< Newton only, for kShortIterations: the long attempts come after all of these
 };
 
 /// What became of an attempt.
@@ -316,6 +319,12 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
     const auto addOneState = [&](size_t from, size_t to) {
         for (size_t k = from; k < std::min(to, oneState.size()); ++k) add("start: " + oneState[k].second, oneState[k].first, {S::Newton, S::TrustRegion});
     };
+    const auto shortAttempts = [&](size_t from) {   // those added since: Newton only, a few iterations
+        for (size_t k = from; k < attempts.size(); ++k) {
+            attempts[k].isShort = true;
+            attempts[k].strategies = {S::Newton};
+        }
+    };
     const std::vector<SolverStrategy>& methods = options.deepSearchPipeline;   // from the guess values
     const auto addMethod = [&](size_t m) {
         if (m >= methods.size() || (methods[m] == S::BisectionND && n > options.bisectionNDMaxBlockSize)) return;
@@ -331,6 +340,12 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
     // them, one state for the whole block (compressors) or another method a fifth, often much more slowly
     addMethod(0);
     if (newStarts) {
+        const size_t from = attempts.size();
+        addSpread(0, 4, true);
+        addOneState(0, 3);
+        addSpread(4, spread.size(), true);
+        addOneState(3, oneState.size());
+        shortAttempts(from);
         addSpread(0, 4, true);
         addOneState(0, 3);
         addSpread(4, spread.size(), true);
@@ -363,7 +378,8 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         opts.pipelineMode = SolverPipelineMode::Sequential;
         opts.enableTearing = opts.enableSymbolicReduction = false;
         opts.stopFlag = &stop[k];
-        opts.pipelineRounds = kAttemptRounds;
+        opts.pipelineRounds = attempt.isShort ? 1 : kAttemptRounds;
+        if (attempt.isShort) opts.maxIterations = std::min(opts.maxIterations, kShortIterations);
         opts.deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(timeLeft() * kAttemptShare);
         out.ran = true;
         out.x = attempt.start;
@@ -423,7 +439,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
     work();
     for (std::thread& t : pool) t.join();
     for (size_t k = 0; k < attempts.size() && k <= winner; ++k)
-        if (outcomes[k].ran) steps.push_back({attempts[k].label, outcomes[k].status, outcomes[k].milliseconds,
+        if (outcomes[k].ran) steps.push_back({attempts[k].label + (attempts[k].isShort ? " (short)" : ""), outcomes[k].status, outcomes[k].milliseconds,
                                               outcomes[k].implausible.empty() ? outcomes[k].error.substr(0, 200) : outcomes[k].implausible});
     if (winner < attempts.size()) return finish(&outcomes[winner], attempts[winner].label);
     if (options.cancelToken && options.cancelToken->load()) { setValues(firstEnd); return SolverStatus::Cancelled; }
