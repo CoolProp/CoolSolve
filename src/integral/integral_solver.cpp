@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <limits>
 #include <optional>
 #include <set>
@@ -321,7 +322,7 @@ std::string IntegralSolver::inModelTerms(std::string message) const {
 
 std::string IntegralSolver::atPoint(double t) const {
     std::ostringstream at;
-    at << " at " << problem_.integrationVar << "=" << t;
+    at << " at " << problem_.integrationVar << "=" << std::setprecision(12) << t;   // as a row of the table: 12346170
     return at.str();
 }
 
@@ -811,8 +812,8 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             if (t + hTry >= tf - tolT) hTry = tf - t;  // land exactly on tf
             if (t + hTry == t) {
                 std::ostringstream what;
-                what << "The step " << hTry << " is below the resolution of " << problem_.integrationVar << " at "
-                     << problem_.integrationVar << "=" << t << ": the integration cannot advance";
+                what << "The step " << hTry << " is below the resolution of " << problem_.integrationVar << atPoint(t)
+                     << ": the integration cannot advance";
                 throw std::runtime_error(what.str());
             }
             const double tPrev = t;
@@ -826,7 +827,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                 h = std::min(hMax, std::max(hMin, hn));
                 if (atMinimum) {   // the minimum step itself was tried
                     std::ostringstream what;
-                    what << "Step size dropped below minimum (" << hMin << ") at " << problem_.integrationVar << "=" << t;
+                    what << "Step size dropped below minimum (" << hMin << ")" << atPoint(t);
                     what << ": the last step was rejected because ";
                     if (sr.rejectReason.empty())
                         what << "its local error is " << sr.errorEstimate << " times the tolerance (integralRelTol, integralAbsTol)";

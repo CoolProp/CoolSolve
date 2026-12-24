@@ -449,6 +449,23 @@ TEST_CASE("Integral march with RK45 and BDF: the minimum step is tried before gi
     CHECK_THAT(last.errorMessage, ContainsSubstring("Step size dropped below minimum (0.1) at t=0.9:"));
 }
 
+TEST_CASE("Integral march: an error gives the time as the table does, in seconds over a year too", "[integral]") {
+    const auto message = [](const std::string& model, IntegratorOptions::Method method) {
+        auto m = buildModel(model);
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        IntegratorOptions opt;
+        opt.method = method;
+        const IntegralSolveResult r = solver.solve(opt);
+        CHECK_FALSE(r.success);
+        return r.errorMessage;
+    };
+    CHECK_THAT(message("y = 1 + integral(1E-7, t, 0, 31536000, 123456)\nz = sqrt(12345678 - t)\n", IntegratorOptions::EulerExplicit),
+               ContainsSubstring("at t=12469056:"));
+    // dydt jumps from 1 to -1 at y = 0.5: the implicit step has no solution
+    CHECK_THAT(message("y = 0 + integral(dydt, t, 12345678, 12345688, 1)\ndydt = IF(y, 0.5, 1, 1, -1)\n", IntegratorOptions::EulerImplicit),
+               ContainsSubstring("from t = 12345678 to 12345679 "));
+}
+
 TEST_CASE("Integral march: a step below the resolution of the integration variable is an error", "[integral]") {
     // The doubles around 1E12 are 1.2E-4 apart: t + 1E-5 is t
     auto m = buildModel("y = 1 + integral(dydt, t, 1E12, 1E12 + 1, 1E-5)\ndydt = -y\n");

@@ -22,6 +22,7 @@
 #include "implicit_newton.h"
 #include "integrators_internal.h"
 
+#include <iomanip>
 #include <sstream>
 #include <stdexcept>
 
@@ -79,7 +80,8 @@ public:
         }
         if (!stage.converged) {
             std::ostringstream what;
-            what << "EulerImplicit: the iteration of the step from t = " << t << " to " << t1 << " (h = " << h
+            what << "EulerImplicit: the iteration of the step from t = " << std::setprecision(12) << t << " to " << t1
+                 << std::setprecision(6) << " (h = " << h
                  << ") did not converge (" << stage.failure << "): the largest residual of y_new - y - h*f(t+h, y_new)"
                  << " is " << stage.residual << ". Reduce the step of INTEGRAL() (or integralFixedStep), or use BDF "
                  << "(variable step for stiff models), RK4 or RK45";
