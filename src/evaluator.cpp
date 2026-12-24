@@ -2756,7 +2756,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 // ── Derivatives (none outside the saturation dome: the quality is a constant there) ──
                 if (!singlePhaseQuality && (inputVaries[0] || inputVaries[1] || concentrationVaries)) {
                     double* const derivative[2] = {&dResult_dInput1, &dResult_dInput2};
-                    bool exact = false;
+                    bool exact = false;   // the derivatives are known: no difference is needed
 
                     // Inside the saturation dome of a pure fluid: the exact derivatives of the lever rule (pseudo-pure
                     // fluids, mixtures and the tabular backends keep the path below)
@@ -2773,43 +2773,44 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                         }
                     }
 
-                    // Elsewhere, for the inputs that depend on an unknown: CoolProp's analytical derivative when a forward
-                    // difference confirms it (it can be wildly wrong near the phase boundaries of pseudo-pure fluids and
-                    // mixtures, e.g. Air), that difference when it does not, a central one when there is none.
-                    double analytical[2];
-                    for (int i = 0; i < 2 && !exact; ++i) {   // both at the nominal state, before it moves
-                        analytical[i] = std::numeric_limits<double>::quiet_NaN();
-                        if (!inputVaries[i] || !coolpropConfig_->enableAnalyticalDerivatives) continue;
-                        const auto start = std::chrono::high_resolution_clock::now();
+                    // Elsewhere, for the inputs that depend on an unknown: CoolProp's analytical derivatives when forward
+                    // differences confirm them. They can be wildly wrong near the phase boundaries of pseudo-pure fluids
+                    // and mixtures (e.g. Air): when one of them is, the state is suspect and the differences replace both.
+                    const double step[2] = {std::max(1e-6 * std::abs(val1), 1e-8), std::max(1e-6 * std::abs(val2), 1e-8)};
+                    const auto moved = [&](int i, double change) {
+                        double v1 = 0.0, v2 = 0.0;
+                        CoolProp::generate_update_pair(input1Param, i ? val1 : val1 + change, input2Param, i ? val2 + change : val2, v1, v2);
+                        state->update(ipair, v1, v2);
+                        return getOutputValue(*state, outputInfo.param);
+                    };
+                    const auto finiteOrZero = [](double d) { return std::isfinite(d) ? d : 0.0; };
+                    if (!exact && coolpropConfig_->enableAnalyticalDerivatives) {
+                        constexpr double kConsistency = 0.05;   // relative
+                        double analytical[2] = {0.0, 0.0}, forward[2] = {0.0, 0.0};
                         try {
-                            analytical[i] = state->first_partial_deriv(outputInfo.param, i ? input2Param : input1Param, i ? input1Param : input2Param);
-                            g_profilingStats.analyticalDeriv_calls++;
-                        } catch (...) {}
-                        g_profilingStats.abstractState_time.add(std::chrono::high_resolution_clock::now() - start);
+                            {   // both at the nominal state, before it moves
+                                const TimedCall derivatives(g_profilingStats.analyticalDeriv_calls, g_profilingStats.abstractState_time);
+                                if (inputVaries[0]) analytical[0] = state->first_partial_deriv(outputInfo.param, input1Param, input2Param);
+                                if (inputVaries[1]) analytical[1] = state->first_partial_deriv(outputInfo.param, input2Param, input1Param);
+                            }
+                            if (std::isfinite(analytical[0]) && std::isfinite(analytical[1])) {
+                                bool consistent = true;
+                                for (int i = 0; i < 2; ++i) {
+                                    if (!inputVaries[i]) continue;
+                                    forward[i] = (moved(i, step[i]) - result) / step[i];
+                                    const double largest = std::max(std::abs(analytical[i]), std::abs(forward[i]));
+                                    if (largest > 1e-15 && std::abs(analytical[i] - forward[i]) / largest > kConsistency) consistent = false;
+                                }
+                                for (int i = 0; i < 2; ++i) *derivative[i] = consistent ? analytical[i] : finiteOrZero(forward[i]);
+                                exact = true;
+                            }
+                        } catch (...) {}   // no derivative, or no state ahead: central differences, or none
                     }
                     for (int i = 0; i < 2 && !exact; ++i) {
                         if (!inputVaries[i]) continue;
-                        constexpr double kConsistency = 0.05;   // relative
-                        const double step = std::max(1e-6 * std::abs(i ? val2 : val1), 1e-8);
-                        const auto moved = [&](double change) {
-                            double v1 = 0.0, v2 = 0.0;
-                            CoolProp::generate_update_pair(input1Param, i ? val1 : val1 + change, input2Param, i ? val2 + change : val2, v1, v2);
-                            state->update(ipair, v1, v2);
-                            return getOutputValue(*state, outputInfo.param);
-                        };
-                        const auto finiteOrZero = [](double d) { return std::isfinite(d) ? d : 0.0; };
-                        if (std::isfinite(analytical[i])) {
-                            try {
-                                const double forward = (moved(step) - result) / step;
-                                const double largest = std::max(std::abs(analytical[i]), std::abs(forward));
-                                const bool wrong = largest > 1e-15 && std::abs(analytical[i] - forward) / largest > kConsistency;
-                                *derivative[i] = wrong ? finiteOrZero(forward) : analytical[i];
-                                continue;
-                            } catch (...) {}   // no state ahead: a central difference, or none
-                        }
                         try {
-                            const double plus = moved(step);
-                            *derivative[i] = finiteOrZero((plus - moved(-step)) / (2.0 * step));
+                            const double plus = moved(i, step[i]);
+                            *derivative[i] = finiteOrZero((plus - moved(i, -step[i])) / (2.0 * step[i]));
                         } catch (...) {
                             *derivative[i] = 0.0;
                         }

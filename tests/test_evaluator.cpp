@@ -1643,7 +1643,7 @@ TEST_CASE("A property is differentiated only with respect to the inputs that var
     CHECK(one.first == 1);
     CHECK_THAT(one.second[0][0], Catch::Matchers::WithinRel(-dhdT, 1e-6));
     const auto both = derivativesOf("3.35E5 = enthalpy(Water, T=T, P=P)\nT*P = 1.6E7*enthalpy(Water, T=T, P=P)/3.35E5\n", {80.0, 2e5});   // T, P
-    CHECK(both.first == 4);   // two calls, two inputs
+    CHECK(both.first == 2);   // two calls of the property, both derivatives at once
     int found = 0;   // the equations and variables of a block have an order of their own
     for (const auto& row : both.second)
         for (const double d : row) found += std::abs(std::abs(d) - std::abs(dhdP)) < 1e-4 * std::abs(dhdP);
