@@ -391,8 +391,9 @@ std::string stringsWithoutValue(const IR& ir) {
 
 /**
  * Why a system with as many equations as unknowns has no unique solution, from its matching (the coarse decomposition of
- * Dulmage and Mendelsohn): the variables left without enough equations, those of the alternating paths from a variable without
- * equation, and the equations that share too few unknowns, those of the paths from an equation without unknown.
+ * Dulmage and Mendelsohn). The variables left without enough equations are those of the alternating paths from a variable
+ * without equation; the message names those that no equation gives (TO of `T = TO + 5`, not T). The equations that share too few
+ * unknowns are those of the paths from an equation without unknown.
  */
 std::string singularityMessage(const IR& ir, const std::vector<std::string>& allVars,
                                const std::map<std::string, int, CaseInsensitiveLess>& varNameToIndex,
@@ -429,23 +430,37 @@ std::string singularityMessage(const IR& ir, const std::vector<std::string>& all
             if (equationOf[static_cast<size_t>(v)] >= 0) open.push_back(equationOf[static_cast<size_t>(v)]);
     }
 
+    std::set<std::string, CaseInsensitiveLess> given;   // on the left side of an equation, or by a CALL
+    for (const auto& equation : equations) {
+        if (equation.procedureCall)
+            for (const auto& out : equation.procedureCall->outputVars) given.insert(out.flattenedName());
+        else if (equation.lhs && equation.lhs->is<Variable>())
+            given.insert(equation.lhs->as<Variable>().flattenedName());
+    }
+    std::vector<std::string> loose, tight;
+    for (const bool all : {false, true})
+        for (const int v : looseVariables)
+            if (const std::string& name = allVars[static_cast<size_t>(v)]; loose.empty() || !all)
+                if (all || !given.count(name)) loose.push_back(name);
+    for (const bool data : {false, true})   // the data of the model (P = 1E5) after the relations
+        for (const int e : tightEquations) {
+            const EquationInfo& equation = equations[static_cast<size_t>(e)];
+            if ((equation.variables.size() < 2) == data && equation.sourceLine > 0)   // no line: added for an INTEGRAL
+                tight.push_back("\n  " + equation.originalText + " (line " + std::to_string(equation.sourceLine) + ")");
+        }
+
     constexpr size_t kListed = 10;
+    const auto list = [&](const std::vector<std::string>& items, const char* separator, const char* more) {
+        std::string text;
+        for (size_t i = 0; i < std::min(items.size(), kListed); ++i) text += (i ? separator : "") + items[i];
+        return text + (items.size() > kListed ? more : "");
+    };
+    const size_t missing = unmatchedEquations.size();
     std::ostringstream message;
-    message << "There are as many equations as unknowns, but the equations do not determine ";
-    size_t listed = 0;
-    for (const int v : looseVariables) {
-        if (listed++ == kListed) { message << ", ..."; break; }
-        message << (listed > 1 ? ", " : "") << allVars[static_cast<size_t>(v)];
-    }
-    message << " (" << unmatchedEquations.size() << " missing: a name misspelt, or never given a value?), while "
-            << unmatchedEquations.size() << " of these equations " << (unmatchedEquations.size() == 1 ? "is" : "are") << " too many:";
-    listed = 0;
-    for (const int e : tightEquations) {
-        if (listed++ == kListed) { message << "\n  ..."; break; }
-        const EquationInfo& equation = equations[static_cast<size_t>(e)];
-        message << "\n  " << equation.originalText;
-        if (equation.sourceLine > 0) message << " (line " << equation.sourceLine << ")";
-    }
+    message << "There are as many equations as unknowns, but no equation determines " << list(loose, ", ", ", ...")
+            << (loose.size() > missing ? " (" + std::to_string(missing) + (missing == 1 ? " equation" : " equations") + " missing)" : "")
+            << ": a name misspelt, or never given a value? And " << missing << (missing == 1 ? " equation is" : " equations are")
+            << " too many among:" << list(tight, "", "\n  ...");
     return message.str();
 }
 

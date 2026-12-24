@@ -62,7 +62,7 @@ TEST_CASE("False success: a variable that no equation determines is an error, al
     CHECK_FALSE(run.success);
     const std::string message = run.runner->getAnalysisResult().errorMessage;
     INFO(message);
-    CHECK(message.find("do not determine T, TO ") != std::string::npos);
+    CHECK(message.find("no equation determines TO:") != std::string::npos);
     CHECK(message.find("C = 1000.000000 (line 1)") != std::string::npos);
     CHECK(message.find("C = 1000.000000 (line 2)") != std::string::npos);
     CHECK(message.find("TO + 5") == std::string::npos);   // not one of those that are too many
@@ -70,7 +70,7 @@ TEST_CASE("False success: a variable that no equation determines is an error, al
     const auto dynamic = runText("y = 1 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = -y\nz = 2*y\nz = 2*y\nw = u\n");
     CHECK_FALSE(dynamic.success);
     INFO(dynamic.result().errorMessage);
-    CHECK(dynamic.result().errorMessage.find("do not determine u, w ") != std::string::npos);
+    CHECK(dynamic.result().errorMessage.find("no equation determines u:") != std::string::npos);
 }
 
 TEST_CASE("False success: no value of a trajectory is infinite, undefined or invented", "[false-success][integral]") {
@@ -82,6 +82,11 @@ TEST_CASE("False success: no value of a trajectory is infinite, undefined or inv
         {"y = 1 + INTEGRAL(exp(1000), t, 0, 1, 0.25)\n", "integrand of y is not a finite number"},
         {"den = 0\ny = 1/den + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "initial value of y is not a finite number"},
         {"y = y0 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "not square"},   // nothing defines y0: it was 1
+        // As many equations as unknowns, thanks to one given twice: TO, a misspelt T_0, was 1
+        {"y = y0 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\nrate = 1\n", "no equation determines y0:"},
+        {"T_0 = 300\nC = 1000\nC = 1000\nT_x = TO + INTEGRAL(dTdt, time, 0, 10, 1)\ndTdt = 5000/C\n", "no equation determines TO:"},
+        {"C = 1\nC = 1\ny = 1 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 2*k\n", "no equation determines k:"},
+        {"C = 1\nC = 1\ny = y0 + 2*INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1\n", "no equation determines y0:"},
         {"y = 1E308 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = 1.7E308\n", "y is not a finite number at t="}};
     for (const auto& c : wrong) {
         const auto run = march(c.model);

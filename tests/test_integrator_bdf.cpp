@@ -440,6 +440,30 @@ TEST_CASE("Integral march with RK45 and BDF: the minimum step is tried before gi
         CHECK_THAT(r.errorMessage, ContainsSubstring("Step size dropped below minimum (0.15) at t="));
         CHECK_THAT(r.errorMessage, ContainsSubstring("times the tolerance"));
     }
+
+    // The last step, at the minimum, is longer than it by the rounding of 1 - 0.9: rejected, it is not tried again
+    const std::string late = "y = 1 + integral(dydt, t, 0, 1)\ndydt = IF(t, 0.95, 0, 1000, 1000)\n";
+    const IntegralSolveResult last = march(late, IntegratorOptions::RK45, 0.1, 1e-9);
+    CHECK_FALSE(last.success);
+    CHECK(last.rejectedSteps < 10);
+    CHECK_THAT(last.errorMessage, ContainsSubstring("Step size dropped below minimum (0.1) at t=0.9:"));
+}
+
+TEST_CASE("Integral march: an error gives the time as the table does, in seconds over a year too", "[integral]") {
+    const auto message = [](const std::string& model, IntegratorOptions::Method method) {
+        auto m = buildModel(model);
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        IntegratorOptions opt;
+        opt.method = method;
+        const IntegralSolveResult r = solver.solve(opt);
+        CHECK_FALSE(r.success);
+        return r.errorMessage;
+    };
+    CHECK_THAT(message("y = 1 + integral(rate, t, 0, 31536000, 123456)\nrate = 1E-7*sqrt(12345678 - t)\n", IntegratorOptions::EulerExplicit),
+               ContainsSubstring("at t=12469056:"));
+    // dydt jumps from 1 to -1 at y = 0.5: the implicit step has no solution
+    CHECK_THAT(message("y = 0 + integral(dydt, t, 12345678, 12345688, 1)\ndydt = IF(y, 0.5, 1, 1, -1)\n", IntegratorOptions::EulerImplicit),
+               ContainsSubstring("from t = 12345678 to 12345679 "));
 }
 
 TEST_CASE("Integral march: a step below the resolution of the integration variable is an error", "[integral]") {
@@ -452,7 +476,7 @@ TEST_CASE("Integral march: a step below the resolution of the integration variab
     CHECK_THAT(r.errorMessage, ContainsSubstring("below the resolution of t"));
 }
 
-TEST_CASE("Integral march with RK45 and BDF: a trial point without a solution shortens the step, an error of the model ends it",
+TEST_CASE("Integral march with RK45 and BDF: a trial point without a solution shortens the step",
           "[integral][bdf]") {
     IntegratorOptions opt;
     SECTION("no solution at a trial point: the next one starts from the last solution, not from the failed iterate") {
@@ -467,18 +491,47 @@ TEST_CASE("Integral march with RK45 and BDF: a trial point without a solution sh
         CHECK(r.rejectedSteps > 0);
         CHECK_THAT(r.algebraicResult.variables.at("w"), WithinAbs(0.01, 1e-4));
     }
-    SECTION("CALL ERROR in a trial step") {
-        auto m = buildModel(
-            "FUNCTION f(y)\n  IF (y > 1.5) THEN CALL ERROR('y is too large')\n  f := 1\nEND\n"
-            "y = 1 + integral(dydt, t, 0, 1)\ndydt = f(y)\n");
+    const auto march = [&](const std::string& model) {
+        auto m = buildModel(model);
+        IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
+        return solver.solve(opt);
+    };
+    SECTION("a CALL ERROR that guards against values the trajectory never takes, only the trial points") {
         for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
-            INFO(methodToString(method));
             opt.method = method;
-            IntegralSolver solver(m->program, *m->ir, m->analysis, SolverOptions{});
-            const IntegralSolveResult r = solver.solve(opt);
+            const IntegralSolveResult r = march(
+                "FUNCTION flow(c)\n  IF (c < 0) THEN CALL ERROR('negative concentration')\n  flow := c\nEND\n"
+                "c = 1 + integral(rate, t, 0, 1)\nrate = -50*flow(c)\n");
+            INFO(methodToString(method) << ": " << r.errorMessage);
+            REQUIRE(r.success);
+            CHECK(r.rejectedSteps > 0);
+            CHECK_THAT(r.algebraicResult.variables.at("c"), WithinAbs(0.0, 1e-8));
+        }
+    }
+    SECTION("a CALL ERROR that the trajectory meets, at y = 1.5, ends the march there") {
+        for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+            opt.method = method;
+            const IntegralSolveResult r = march(
+                "FUNCTION f(y)\n  IF (y > 1.5) THEN CALL ERROR('y is too large')\n  f := 1\nEND\n"
+                "y = 1 + integral(dydt, t, 0, 1)\ndydt = f(y)\n");
+            INFO(methodToString(method));
+            CHECK_FALSE(r.success);
+            CHECK(r.rejectedSteps < 100);
+            CHECK_THAT(r.errorMessage, ContainsSubstring("at t=0.5:"));
+            CHECK_THAT(r.errorMessage, ContainsSubstring("CALL ERROR: y is too large"));
+            CHECK_THAT(r.errorMessage, !ContainsSubstring("RK4 steps across"));   // the advice for a switch
+        }
+    }
+    SECTION("a function that does not exist ends the march at once: no other point has a value") {
+        for (auto method : {IntegratorOptions::RK45, IntegratorOptions::BDF}) {
+            opt.method = method;
+            const IntegralSolveResult r = march(
+                "FUNCTION f(y)\n  f := 1\n  IF (y > 1.5) THEN f := nosuch(y)\nEND\n"
+                "y = 1 + integral(dydt, t, 0, 1)\ndydt = f(y)\n");
+            INFO(methodToString(method));
             CHECK_FALSE(r.success);
             CHECK(r.rejectedSteps == 0);
-            CHECK_THAT(r.errorMessage, ContainsSubstring("y is too large"));
+            CHECK_THAT(r.errorMessage, ContainsSubstring("nosuch"));
         }
     }
 }

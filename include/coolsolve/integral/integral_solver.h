@@ -130,7 +130,7 @@ private:
     std::optional<SolvedPoint> solved_;
 
     /// Solve blocks of `sys` in its current state. On failure, throws "<failure> at <t>: <cause>":
-    /// RhsEvaluationError when another point may have a solution, else (an error raised by the model, an
+    /// RhsEvaluationError when another point may have a solution, else (an unknown function or fluid, an
     /// interruption) another std::runtime_error. `undefined`: see Solver::solveBlocks.
     void solveBlocks(ReducedSystem& sys, const std::vector<size_t>& blocks, const char* failure,
                      std::optional<double> t = std::nullopt, Solver::UndefinedValues* undefined = nullptr);

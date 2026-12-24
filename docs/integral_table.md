@@ -154,8 +154,9 @@ Newton matrix `I − c·J`. Each step:
 
 The first step is chosen from `f` at the initial point, within the step of the
 model (the 5th argument of `INTEGRAL`, else a tenth of the interval).
-`integral.md` gives the number of evaluations of the right-hand side, those of the
-Jacobians, of the rejected steps and those that failed included (§3.3).
+`integral.md` gives the number of algebraic solves, for the integrator (of which for its
+Jacobians) and for the rows, those of the rejected steps and those that failed included
+(§3.3).
 
 Its gain is the accuracy given up, measured on the greenhouse models of the library
 (10 and 15 states, 6 days; Release, one thread). The figure is the largest
@@ -211,9 +212,12 @@ minimum step itself is tried, and the march ends when it is rejected, with the c
 algebraic system has no solution, or where a value is not finite. The step is rejected
 and shortened (to a fifth by RK45, to a half by BDF), and the next solve starts again
 from the solution at the start of the step, not from the failed iterate, which may lead
-to another root. An error of the model itself (`CALL ERROR`, an unknown function or
-fluid) ends the march at once, as it ends an algebraic solve. With a fixed step, every
-failed solve is an error.
+to another root. A `CALL ERROR` is such a point too: a guard such as `IF (c < 0) THEN CALL
+ERROR(...)` may be met by a trial point of a trajectory where `c` is never negative. One that
+the trajectory does meet ends the march there, once the step is at its minimum, with its
+message. An unknown function or fluid ends the march at once. With a fixed step, at the
+initial point and at a row, every failed solve is an error (`EulerImplicit` first tries its
+iteration with a new Jacobian).
 
 ### 2.4 Auxiliary states (an `INTEGRAL` inside a larger expression)
 
@@ -226,7 +230,12 @@ variable and of the states are the closure of those seeds through the blocks). T
 equation is then removed and `y` is driven by the integrator, exactly as above. Its
 initial value is an equation of its own (`__int_base_<k> = base`), solved with the model
 like any other: a base may call a lookup, a property or a function, and one that is not
-finite or uses a variable that no equation defines is an error.
+finite or uses a variable that no equation defines is an error. So it is when an equation
+given twice makes the number of equations that of the unknowns, a case that the structural
+analysis only notes: `IntegralSolver` refuses it when an initial value, an integrand or the
+variable of an `INTEGRAL` equation depends on the undefined variable, and names it (`No
+equation determines y0`). An undefined variable that the trajectory does not use keeps its
+guess, as in an algebraic model.
 
 Every other form — `y = m_dot*INTEGRAL(...)`, `-INTEGRAL(...)`, `INTEGRAL(...)/3.6E6`,
 two calls in one equation, a call on the left-hand side, a base that varies — is handled
@@ -414,7 +423,7 @@ After a successful integral solve, CoolSolve writes the trajectory to:
 | **Auto CSV** | `<modelname>-integral.csv` next to the `.eescode` file (first column = integration var, then `$IntegralTable` columns in order). Regenerated on each run. |
 | **`.sol` file** | Appended `# IntegralTable` block (backward compatible). |
 | **CLI JSON** | `"integralTable"` and `"integralCsv"` fields in the analysis/solution JSON. |
-| **Debug folder** | `integral.md` (problem summary, method, step count, step statistics, evaluations of the right-hand side, trajectory preview) + copy of the CSV. |
+| **Debug folder** | `integral.md` (problem summary, method, step count, step statistics, algebraic solves, trajectory preview) + copy of the CSV. |
 | **GUI** | **Integral** tab in the bottom panel: scrollable columnar table, optional Plotly line plot, CSV export button. |
 | **ZIP bundle** | The CSV is exported in the ZIP bundle and restored on upload (round-trip identical to the parametric study). |
 
@@ -481,7 +490,7 @@ Count first how many models switch on a state.
 `EulerImplicit` difference `f`: n + 1 algebraic solves per Jacobian, for n states.
 The blocks have analytic derivatives, so the Jacobian of `f` follows by the
 implicit function theorem. Measure first the share of the Jacobians in the
-evaluations `integral.md` reports.
+algebraic solves `integral.md` reports.
 
 **4. BDF when the model gives no step** (1–2 days, plus re-validation of the
 dynamic models). At the default tolerances BDF matches RK4 at the steps of the

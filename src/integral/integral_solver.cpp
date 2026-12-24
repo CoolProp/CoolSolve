@@ -11,6 +11,7 @@
  * algebraic constraints) and the integrand values are read back as `f = dy/dt`.
  * See docs/integral_table.md §2 (Algorithm overview) and §3 (Architecture).
  */
+#include "coolsolve/constants.h"
 #include "coolsolve/ees_string.h"
 #include "coolsolve/integral/integral_solver.h"
 
@@ -20,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <limits>
 #include <optional>
 #include <set>
@@ -340,7 +342,7 @@ std::string IntegralSolver::inModelTerms(std::string message) const {
 
 std::string IntegralSolver::atPoint(double t) const {
     std::ostringstream at;
-    at << " at " << problem_.integrationVar << "=" << t;
+    at << " at " << problem_.integrationVar << "=" << std::setprecision(12) << t;   // as a row of the table: 12346170
     return at.str();
 }
 
@@ -352,7 +354,9 @@ void IntegralSolver::solveBlocks(ReducedSystem& sys, const std::vector<size_t>& 
     if (status == SolverStatus::Cancelled) throw InterruptedMarch(status, "Integration cancelled by user");
     error = failure + (t ? atPoint(*t) : "") + ": " + inModelTerms(error);
     if (status == SolverStatus::TimedOut) throw InterruptedMarch(status, error);
-    if (isFatalEvaluationError(error)) throw std::runtime_error(error);
+    // An unknown function or fluid is an error everywhere. A CALL ERROR may hold at this point only: a guard on a
+    // trial value that the trajectory never takes. One that it does take stops the march at any step.
+    if (isFatalEvaluationError(error) && error.find("CALL ERROR: ") == std::string::npos) throw std::runtime_error(error);
     throw RhsEvaluationError(error);
 }
 
@@ -551,7 +555,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     if (!march_ || !march_->analysis || !march_->analysis->success) {
         result.errorMessage = "Algebraic subsystem analysis failed";
         if (march_ && march_->analysis && !march_->analysis->errorMessage.empty())
-            result.errorMessage += ": " + march_->analysis->errorMessage;
+            result.errorMessage += ": " + inModelTerms(march_->analysis->errorMessage);
         return result;
     }
     const auto fail = [&](const std::exception& e) {
@@ -798,12 +802,14 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     try {
         while (t < tf - tolT && attempts < maxAttempts) {
             ++attempts;
+            const double hMin = minStepAt(t);
+            const bool atMinimum = std::min(h, tf - t) <= hMin;   // before the rounding that landing on tf adds
             double hTry = h;
             if (t + hTry >= tf - tolT) hTry = tf - t;  // land exactly on tf
             if (t + hTry == t) {
                 std::ostringstream what;
-                what << "The step " << hTry << " is below the resolution of " << problem_.integrationVar << " at "
-                     << problem_.integrationVar << "=" << t << ": the integration cannot advance";
+                what << "The step " << hTry << " is below the resolution of " << problem_.integrationVar << atPoint(t)
+                     << ": the integration cannot advance";
                 throw std::runtime_error(what.str());
             }
             const double tPrev = t;
@@ -813,12 +819,11 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             StepResult sr = ig->step(t, y, rhs, hTry, intOpt);
             if (!sr.accepted) {
                 ++result.rejectedSteps;
-                const double hMin = minStepAt(t);
                 double hn = sr.nextStep > 0.0 ? sr.nextStep : hTry * 0.5;
                 h = std::min(hMax, std::max(hMin, hn));
-                if (hTry <= hMin) {   // the minimum step itself was tried
+                if (atMinimum) {   // the minimum step itself was tried
                     std::ostringstream what;
-                    what << "Step size dropped below minimum (" << hMin << ") at " << problem_.integrationVar << "=" << t;
+                    what << "Step size dropped below minimum (" << hMin << ")" << atPoint(t);
                     what << ": the last step was rejected because ";
                     if (sr.rejectReason.empty())
                         what << "its local error is " << sr.errorEstimate << " times the tolerance (integralRelTol, integralAbsTol)";
@@ -826,7 +831,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                         what << sr.rejectReason;
                     // An implicit iteration that fails however short the step: a right-hand side that jumps with a
                     // state has no implicit solution on the switch (e.g. the intake of examples/engine_weibe_cycle)
-                    if (!sr.rejectReason.empty() && intOpt.method == IntegratorOptions::BDF)
+                    if (sr.rejectReason.rfind("the Newton", 0) == 0 && intOpt.method == IntegratorOptions::BDF)
                         what << ". With an implicit method this happens where the right-hand side jumps with a state "
                                 "(an IF on a state variable): the implicit step may have no solution, however short. "
                                 "RK4 steps across such a switch (RK45 too, with a large integralMaxSteps)";
