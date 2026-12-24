@@ -2356,22 +2356,24 @@ Guess values live in a `.initials` file next to the model, one
 
 ## 10. Configuration
 
-`coolsolve.conf`, next to the `.eescode` file, holds one `key = value` per line (no sections); every key, with
-its default and when to change it, is documented in `examples/coolsolve.conf`. The groups of keys:
+`coolsolve.conf`, next to the `.eescode` file, holds one `key = value` per line; a line that starts with `#` is a comment.
+Every key, with its default and when to change it, is in `examples/coolsolve.conf`, in three parts:
 
-- convergence: `tolerance` (below), `relativeTolerance`, iteration limits, line search, variable scaling
-  (`enableScaling`, on by default), equation scaling (`enableEquationScaling`, below), `timeoutSeconds`;
-- solver pipeline: `solverPipeline` (Newton, TrustRegion, LM, BisectionND, Homotopy, Partitioned, Kinsol; default
-  Newton), `pipelineMode`, the *Try Harder* pipeline (`deepSearchPipeline`), multi-start (`multiStartMode`), and
-  the tuning keys of each solver;
-- block pre-processing: `enableTearing`, `enableSymbolicReduction`;
-- CoolProp: `coolpropBackend` (`HEOS`, `BICUBIC&HEOS`, `TTSE&HEOS`; the size of the tables in the string,
-  `BICUBIC&HEOS?{"grid":{"Nx":400,"Ny":400}}`), AbstractState API, analytical derivatives, caching, superancillaries,
-  and the two switches of CoolProp 8.1, `coolpropChebyshevDensitySolver` (the density solver of the mixture (T,P)
-  flash) and `coolpropIncompChebyshevCaloric` (the Chebyshev or the classic polynomial fits of the incompressibles),
-  both `true` by default — `false` gives CoolProp 8.0's results, to compare;
-- dynamic models: the `integral…` keys (§12);
-- LaTeX report: `enableLatexReport`, `latexCompiler`.
+- **User**: `tolerance` (below), `maxIterations`, `timeoutSeconds`, `threads`; the CoolProp keys; the `integral…` keys of
+  the dynamic models (§12); `enableLatexReport` and `latexCompiler`.
+- **Expert**: the methods of *Solve* (`solverPipeline`, Newton by default) and of *Try Harder* (`deepSearchPipeline`), the
+  new starting values (`multiStartMode`), and what is done to a block before (`enableTearing`,
+  `enableSymbolicReduction`, `enableEquationScaling`, `enableScaling`).
+- **Developer**: the tuning of each method.
+
+`coolpropBackend` is `HEOS`, or `BICUBIC&HEOS` or `TTSE&HEOS` for tables, whose size can be in the text:
+`BICUBIC&HEOS?{"grid":{"Nx":400,"Ny":400}}`. `coolpropChebyshevDensitySolver = false` (density of the mixtures from T and P)
+and `coolpropIncompChebyshevCaloric = false` (fits of the incompressible fluids) give the results of CoolProp 8.0, to
+compare.
+
+A value that a key cannot take is ignored, with a warning. So are the retired keys: `relativeTolerance`,
+`lsRelaxedTolerance`, `deepSearchPipelineMode`, `tearingInnerIterations`, `multiStartEnabled` (write `multiStartMode`), `trEta`
+and `debugReductionPath`. `multiStartNumCores` is the former name of `threads`, and still works.
 
 > **Note on units.** The unit system itself is **not** configurable through
 > `coolsolve.conf`: temperature is always in °C, pressure in Pa, energy in J.
@@ -2392,17 +2394,16 @@ the equation (the magnitude of each term of both sides, plus the sum of `|∂F/�
 meets every test. It exceeds `tolerance` only for terms above about `7·10⁴` (energy balances in W: `1.4·10⁻⁶` for
 terms of `10⁸`). An equation of tiny terms in a block that also holds enthalpies of `10⁶` keeps the absolute test: its
 residual (a pressure drop of `10⁻²³` Pa, a `MIN(a, b)` of two noisy `10⁻⁸`) is rounding noise of the block, which a
-test relative to its own terms would never meet. The looser acceptance thresholds (`100 · tolerance` on a stalled
-step, `lsRelaxedTolerance`, the fallback of the tearing solver) are applied the same way, with the same rounding level:
-they are never multiplied by it. The last two (`lsRelaxedTolerance`, `10⁻²` by default, and the tearing fallback)
-weigh an equation that the `tolerance` test does not meet by its own terms, `w = max(S, 10⁻¹²)` when `S < 1`, even
-beside larger terms: a stall at `1e-5*(y + x^2 + 1) = 0` (no real root) with a residual of `7.5·10⁻⁶`, as large as
-its terms, is a failure, not a solution. `relativeTolerance` compares the distance to convergence, the largest
-`|LHS − RHS| / max(tolerance · w, 64·ε·S)`, with its value at the start, so that a guess of huge terms (a residual of
-`10²⁰`) does not make a point that is still wrong look converged. A derivative that is infinite at the point (`sqrt` at
-0) gives no `S`: the absolute test. The merit
-function of the line search, the iteration trace and `maxResidual` stay on the raw residual. An explicit equation
-`x = expr` is evaluated, not iterated, and is exact. A residual-only evaluation (line search, bisection) uses the
+test relative to its own terms would never meet. A derivative that is infinite at the point (`sqrt` at 0) gives no `S`:
+the absolute test.
+
+This is the only rule, for every method, with one addition: an iteration that stalls above the tolerance is accepted when
+it is at the measured rounding noise of the equations, that is when no neighbouring value of the variables does better.
+Any other stall is a failure, however small its residual looks: `y = x` with `1e-5*(y + x^2 + 1) = 0` has no real root, and
+its smallest residual, `7.5·10⁻⁶`, is not a solution.
+
+The merit function of the line search, the iteration trace and `maxResidual` stay on the raw residual. An explicit
+equation `x = expr` is evaluated, not iterated, and is exact. A residual-only evaluation (line search, bisection) uses the
 weights of the last evaluation of the block that computed the Jacobian.
 
 **Warning `W002`.** A variable that an implicit block solved and whose value is not 0 but below `tolerance` in
