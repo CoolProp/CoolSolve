@@ -5,11 +5,9 @@
  * A block is first solved exactly as *Solve* does. One that fails, or whose root is physically impossible
  * (physical_bounds.h), climbs the ladder:
  *   1. the same problem reformulated: symbolic reduction, tearing, equation scaling;
- *   2. other methods from the same start: pseudo-transient continuation, trust region, Levenberg-Marquardt;
- *   3. other starts: one thermodynamic state for the whole block, then states spread over the known range
- *      (solver_starts.h);
- *   4. the slow global methods: homotopy, bisection, partitioned, KINSOL.
- * The attempts of 2 to 4 are independent of each other and run on several threads, in the order of the ladder. The first of
+ *   2. other methods from the same start (`deepSearchPipeline`), the first two before the slower ones;
+ *   3. other starts: states spread over the known range (solver_starts.h), one thermodynamic state for the whole block.
+ * The attempts of 2 and 3 are independent of each other and run on several threads, in the order of the ladder. The first of
  * them *in that order* that succeeds gives the solution, not the first to finish: two runs give the same root.
  * An attempt succeeds on the terms of *Solve* (every equation met) and with physically possible values; without one, a
  * root that only the bounds reject is kept, and reported.
@@ -22,7 +20,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <iostream>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -37,6 +34,8 @@ constexpr double kLadderSeconds = 60.0;        ///< on the failing blocks of one
 constexpr double kReformulateShare = 0.25;     ///< of the time left, at most, for the reformulated block
 constexpr double kAttemptShare = 0.25;         ///< of the time left at its start, at most, for one attempt
 constexpr int kSpreadStarts = 12;
+constexpr int kOneStateStarts = 6;
+constexpr int kAttemptRounds = 3;              ///< of the strategies of an attempt, while they lower the residual
 
 /// One attempt of the ladder: strategies from a start.
 struct Attempt {
@@ -45,7 +44,6 @@ struct Attempt {
     std::vector<bool> fixed;                   ///< the values of `start` given by a state; empty: nothing to settle
     bool settleAll = true;                     ///< settle every other variable, or only those that no equation gives directly
     std::vector<SolverStrategy> strategies;
-    bool equationScaling = false;
 };
 
 /// What became of an attempt.
@@ -296,32 +294,51 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         if (options.cancelToken && options.cancelToken->load()) { setValues(firstEnd); return SolverStatus::Cancelled; }
     }
 
-    // 2 to 4. The attempts, in their order
+    // 2 and 3. The attempts, in their order
     setValues(guess);
     std::vector<Attempt> attempts;
-    const auto add = [&](std::string label, const Eigen::VectorXd& start, std::vector<SolverStrategy> strategies, bool scaled = false,
-                         std::vector<bool> fixed = {}) {
-        attempts.push_back({std::move(label), start, std::move(fixed), true, std::move(strategies), scaled});
+    const auto add = [&](std::string label, const Eigen::VectorXd& start, std::vector<SolverStrategy> strategies, std::vector<bool> fixed = {}) {
+        attempts.push_back({std::move(label), start, std::move(fixed), true, std::move(strategies)});
     };
     using S = SolverStrategy;
-    add("pseudo-transient continuation", guess, {S::PseudoTransient});
-    add("trust region", guess, {S::TrustRegion});
-    for (const auto& [x, label] : generateMultiStartCandidates(blockIndex, 6)) add("start: " + label, x, {S::Newton, S::TrustRegion});
     std::set<std::string, CaseInsensitiveLess> toSolve;   // this block and the next ones: their values are guesses
     for (size_t b = blockIndex; b < evaluator_.getNumBlocks(); ++b)
         toSolve.insert(evaluator_.getBlock(b).getVariables().begin(), evaluator_.getBlock(b).getVariables().end());
     const auto isKnown = [&](const std::string& name) { return !toSolve.count(name); };
-    std::vector<BlockStart> spread = spreadStarts(ir_, block.getEquationIds(), names, evaluator_.getAllVariables(), isKnown, kSpreadStarts);
-    for (const bool settleAll : {true, false})
-        for (const BlockStart& start : spread) {
-            add("start: " + start.label + (settleAll ? "" : " (2)"), start.x, {S::Newton, S::PseudoTransient, S::TrustRegion}, false, start.fromState);
+    const std::vector<BlockStart> spread = spreadStarts(ir_, block.getEquationIds(), names, evaluator_.getAllVariables(), isKnown, kSpreadStarts);
+    const auto oneState = generateMultiStartCandidates(blockIndex, kOneStateStarts);
+    const auto addSpread = [&](size_t from, size_t to, bool settleAll) {
+        for (size_t k = from; k < std::min(to, spread.size()); ++k) {
+            add("start: " + spread[k].label + (settleAll ? "" : " (2)"), spread[k].x, {S::Newton, S::PseudoTransient, S::TrustRegion}, spread[k].fromState);
             attempts.back().settleAll = settleAll;
         }
-    add("homotopy", guess, {S::Homotopy, S::Newton});
-    add("Levenberg-Marquardt", guess, {S::LevenbergMarquardt, S::Newton});
-    if (n <= options.bisectionNDMaxBlockSize) add("bisection", guess, {S::BisectionND, S::Newton});
-    add("partitioned", guess, {S::Partitioned, S::Newton});
-    add("KINSOL", guess, {S::Kinsol, S::Newton});
+    };
+    const auto addOneState = [&](size_t from, size_t to) {
+        for (size_t k = from; k < std::min(to, oneState.size()); ++k) add("start: " + oneState[k].second, oneState[k].first, {S::Newton, S::TrustRegion});
+    };
+    const std::vector<SolverStrategy>& methods = options.deepSearchPipeline;   // from the guess values
+    const auto addMethod = [&](size_t m) {
+        if (m >= methods.size() || (methods[m] == S::BisectionND && n > options.bisectionNDMaxBlockSize)) return;
+        add(strategyToString(methods[m]), guess, methods[m] == S::Newton ? std::vector<S>{S::Newton} : std::vector<S>{methods[m], S::Newton});
+    };
+    const bool newStarts = options.isMultiStartActive();
+    if (fallback.ran) {   // from the other side of the bounds that the root found so far exceeds
+        Eigen::VectorXd mirrored = fallback.x;
+        for (Eigen::Index i = 0; i < n; ++i) mirrored[i] = bounds_->reflected(names[static_cast<size_t>(i)], mirrored[i]);
+        add("start: the root found, its impossible values mirrored in their bounds", mirrored, {S::Newton, S::PseudoTransient, S::TrustRegion});
+    }
+    // The order was measured on the blocks of the model library that Solve does not solve: the spread states solve half of
+    // them, one state for the whole block (compressors) or another method a fifth, often much more slowly
+    addMethod(0);
+    if (newStarts) {
+        addSpread(0, 4, true);
+        addOneState(0, 3);
+        addSpread(4, spread.size(), true);
+    }
+    addMethod(1);
+    if (newStarts) addOneState(3, oneState.size());
+    for (size_t m = 2; m < methods.size(); ++m) addMethod(m);
+    if (newStarts) addSpread(0, spread.size(), false);
 
     std::vector<std::vector<Eigen::Index>> variablesOf;   // of each equation, by their position in the block
     for (const int id : block.getEquationIds()) {
@@ -336,7 +353,6 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
     std::vector<Outcome> outcomes(attempts.size());
     std::vector<std::atomic<bool>> stop(attempts.size());
     std::atomic<size_t> next{0}, winner{attempts.size()};
-    size_t allWinner = attempts.size();
     std::mutex winnerMutex;
 
     const auto run = [&](size_t k) {
@@ -346,9 +362,8 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         opts.solverPipeline = attempt.strategies;
         opts.pipelineMode = SolverPipelineMode::Sequential;
         opts.enableTearing = opts.enableSymbolicReduction = false;
-        opts.enableEquationScaling = options.enableEquationScaling || attempt.equationScaling;
         opts.stopFlag = &stop[k];
-        opts.pipelineRounds = 3;
+        opts.pipelineRounds = kAttemptRounds;
         opts.deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(timeLeft() * kAttemptShare);
         out.ran = true;
         out.x = attempt.start;
@@ -370,15 +385,6 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
                 settle(problem, out.x, open, !attempt.settleAll, opts);
             }
             const Eigen::VectorXd start = out.x;
-            if (const char* d = std::getenv("COOLSOLVE_LADDER_DEBUG2"); d && attempt.label.find(d) != std::string::npos) {
-                Eigen::VectorXd Fd(n); Eigen::MatrixXd Jd(n, n);
-                const bool ok = finiteAt(problem, out.x, Fd, Jd, true);
-                const Eigen::VectorXd w = ok ? equationWeights(problem.residualScale, Jd) : Eigen::VectorXd::Ones(n);
-                std::lock_guard<std::mutex> lock(winnerMutex);
-                std::cerr << "START " << attempt.label << " finite " << ok << "\n";
-                for (Eigen::Index i = 0; i < n; ++i)
-                    std::cerr << "   " << names[i] << (attempt.fixed.empty() || !attempt.fixed[i] ? "   " : " * ") << attempt.start[i] << " -> " << out.x[i] << "     eq " << Fd[i] / w[i] << "  " << ir_.getEquations()[block.getEquationIds()[i]].originalText << "\n";
-            }
             out.status = solveBlockSequential(blockIndex, problem, block, names, external, externalStrings, out.x, opts, &out.trace, &out.error, &start);
             if (out.status == SolverStatus::Success) {
                 std::vector<std::string> clamped;   // a property input limited at the solution: not a solution
@@ -399,8 +405,6 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         out.milliseconds = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         if (out.status != SolverStatus::Success || !out.implausible.empty()) return;
         std::lock_guard<std::mutex> lock(winnerMutex);
-        static const bool all = std::getenv("COOLSOLVE_LADDER_ALL") != nullptr;
-        if (all) { allWinner = std::min<size_t>(allWinner, k); return; }
         if (k < winner) {
             winner = k;
             for (size_t j = k + 1; j < attempts.size(); ++j) stop[j] = true;   // whatever they find comes after it
@@ -418,20 +422,9 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
     for (int t = 1; t < threads; ++t) pool.emplace_back(work);
     work();
     for (std::thread& t : pool) t.join();
-    if (std::getenv("COOLSOLVE_LADDER_ALL")) {
-        for (size_t k = 0; k < attempts.size(); ++k)
-            if (outcomes[k].ran) std::cerr << "ATTEMPT|" << blockIndex << "|" << n << "|" << attempts[k].label << "|" << statusToString(outcomes[k].status) << "|" << outcomes[k].milliseconds << "|" << outcomes[k].implausible << "|" << (outcomes[k].x.size() ? outcomes[k].x.sum() : 0.0) << "\n";
-        winner = allWinner;
-    }
-
     for (size_t k = 0; k < attempts.size() && k <= winner; ++k)
         if (outcomes[k].ran) steps.push_back({attempts[k].label, outcomes[k].status, outcomes[k].milliseconds,
                                               outcomes[k].implausible.empty() ? outcomes[k].error.substr(0, 200) : outcomes[k].implausible});
-    if (std::getenv("COOLSOLVE_LADDER_DEBUG")) {
-        std::cerr << "[Ladder] block " << blockIndex << " (" << n << "): Solve " << statusToString(first) << (fallback.ran ? " " + fallback.implausible : "") << "\n";
-        for (const LadderStep& s : steps)
-            std::cerr << "    " << statusToString(s.status) << "  " << s.milliseconds << " ms  " << s.label << "  " << s.note.substr(0, s.note.find('\n')) << "\n";
-    }
     if (winner < attempts.size()) return finish(&outcomes[winner], attempts[winner].label);
     if (options.cancelToken && options.cancelToken->load()) { setValues(firstEnd); return SolverStatus::Cancelled; }
     if (const auto stopped = options.interruption()) { setValues(firstEnd); return *stopped; }

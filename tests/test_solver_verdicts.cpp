@@ -1,0 +1,113 @@
+/**
+ * False successes (docs/solver_roadmap.md §7): models without a solution, or whose first stall is none, on which the
+ * solver once reported a success. Whatever changes in the solver, none may come back.
+ *
+ * Run with: ./coolsolve_tests "[false-success]"
+ */
+#include "run_model.h"
+#include "coolsolve/physical_bounds.h"
+#include "coolsolve/parser.h"
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+
+using namespace coolsolve;
+using Catch::Matchers::WithinAbs;
+using Catch::Matchers::WithinRel;
+
+namespace {
+void tryHarder(SolverOptions& options) { options.deepSearch = true; }
+}  // namespace
+
+TEST_CASE("False success: an equation without a real root fails, whatever its scale", "[false-success][solver]") {
+    const bool harder = GENERATE(false, true);
+    const std::string model = GENERATE("1 + 0.001*(x-1)^2 = 0.9995\n",                       // min |F| = 5E-4 at x = 1
+                                       "1000 + (x-1)^2 = 999.5\n",
+                                       "y = x\n1E-12*(y + x^2 + 1) = 0\n",                    // tiny coefficients
+                                       "(x-1)^2 + (y-1)^2 + 1 = 0\n(x-1)^2 + 2*(y-1)^2 + 2 = 0\n");
+    INFO(model << (harder ? "Try Harder" : "Solve"));
+    const auto run = runText(model, harder ? tryHarder : std::function<void(SolverOptions&)>{});
+    CHECK_FALSE(run.success);
+    CHECK_FALSE(run.result().errorMessage.empty());
+}
+
+TEST_CASE("False success: a tiny equation is solved, not taken for noise", "[false-success][solver]") {
+    const auto run = runText("y = x\n1E-12*(y + x^2 - 1) = 0\n");
+    REQUIRE(run.success);
+    CHECK_THAT(run["x"], WithinRel(0.5 * (std::sqrt(5.0) - 1.0), 1e-8));
+}
+
+TEST_CASE("False success: the status and the point of a result agree at the iteration limit", "[false-success][solver]") {
+    const int limit = GENERATE(1, 2);
+    const auto linear = runText("x + y = 4\nx - y = 2\n", [&](SolverOptions& o) { o.maxIterations = limit; });
+    CHECK(linear.success);   // one step solves it: exhausted only if the last point is no root
+    CHECK_THAT(linear["x"], WithinAbs(3.0, 1e-9));
+    const auto far = runText("x^3 + y = 1E6\nx - y^3 = 2\n", [&](SolverOptions& o) { o.maxIterations = limit; });
+    const bool root = std::abs(std::pow(far["x"], 3) + far["y"] - 1e6) < 1e-3 && std::abs(far["x"] - std::pow(far["y"], 3) - 2.0) < 1e-6;
+    CHECK(far.success == root);
+    CHECK((far.result().status == SolverStatus::Success) == far.success);
+}
+
+TEST_CASE("False success: a value that is not finite is an error at its source", "[false-success][solver]") {
+    const auto run = runText("a = exp(1000)\nb = 2*a\n");
+    CHECK_FALSE(run.success);
+    INFO(run.result().errorMessage);
+    CHECK(run.result().errorMessage.find("a") != std::string::npos);
+    CHECK(run.result().status == SolverStatus::EvaluationError);
+}
+
+TEST_CASE("The runner refuses a solution that fails the check, and says why", "[false-success][solver]") {
+    // 300 C is above the critical point: the solver works with a penalty value, the check meets CoolProp's error
+    const auto run = runText("h = enthalpy(R134a, T=300, x=0)\n");
+    CHECK_FALSE(run.success);
+    CHECK(run.result().status == SolverStatus::CheckFailed);
+    CHECK_FALSE(run.runner->getCheckResult().allSatisfied);
+    INFO(run.result().errorMessage);
+    CHECK(run.result().errorMessage.find("CoolProp evaluation failed in final solution") != std::string::npos);
+}
+
+TEST_CASE("Physical bounds follow from the equations of a model", "[physical-bounds][solver]") {
+    const auto boundsOf = [](const std::string& code) {
+        const auto parsed = EESParser().parse(code);
+        REQUIRE(parsed.success);
+        return PhysicalBounds(IR::fromAST(parsed.program));
+    };
+    SECTION("states of property calls") {
+        const auto bounds = boundsOf("h = enthalpy(R134a, T=T_1, P=p_1)\nv = volume(R134a, T=T_1, P=p_1)\nT_1 = 20 + dT\np_1 = 1E5\ndT = 3\n");
+        CHECK_FALSE(bounds.violation("T_1", -300.0).empty());
+        CHECK(bounds.violation("T_1", -100.0).empty());
+        CHECK_FALSE(bounds.violation("p_1", -1.0).empty());
+        CHECK_FALSE(bounds.violation("v", -0.1).empty());
+        CHECK(bounds.violation("h", -1E6).empty());    // the reference state is arbitrary
+        CHECK(bounds.violation("dT", -500.0).empty());   // no property call takes it
+    }
+    SECTION("humid air") {
+        const auto bounds = boundsOf("w_1 = humrat(AirH2O, T=T_1, P=1E5, R=phi)\nT_1 = 20\nphi = 0.5\nphi_2 = relhum(AirH2O, T=T_1, P=1E5, w=w_1)\n");
+        CHECK_FALSE(bounds.violation("w_1", -0.001).empty());
+        CHECK_FALSE(bounds.violation("phi", 1.2).empty());
+        CHECK(bounds.violation("phi", 0.5).empty());
+        CHECK(bounds.violation("phi_2", 1.2).empty());   // a model computes it to find whether water condenses
+        CHECK(bounds.reflected("w_1", -0.002) > 0.0);
+    }
+    SECTION("fractions of a composition, not every variable of a sum") {
+        const auto bounds = boundsOf("x_a + x_b + x_c = 1\nx_a = 0.2\nx_b = 0.3\n");
+        CHECK_FALSE(bounds.violation("x_c", -0.1).empty());
+        CHECK_FALSE(bounds.violation("x_c", 1.1).empty());
+        CHECK(boundsOf("a + b = 5\na = 7\n").violation("b", -2.0).empty());
+    }
+}
+
+TEST_CASE("Warning W003: a root that no physical state has", "[physical-bounds][solver]") {
+    // x_a^2 = 0.04 has the roots 0.2 and -0.2; the guess leads to the negative one
+    const std::string model = "x_a + x_b = 1\nx_a^2 + 0*x_b = 0.04\n";
+    const auto negative = runText(model, {}, "x_a = -0.3\nx_b = 1.3\n");
+    REQUIRE(negative.success);   // every equation is met: a warning, not an error
+    CHECK_THAT(negative["x_a"], WithinAbs(-0.2, 1e-8));
+    CHECK(negative.diagnostic("W003").find("x_a") != std::string::npos);
+
+    const auto harder = runText(model, tryHarder, "x_a = -0.3\nx_b = 1.3\n");
+    REQUIRE(harder.success);
+    CHECK_THAT(harder["x_a"], WithinAbs(0.2, 1e-8));
+    CHECK(harder.diagnostic("W003").empty());
+    CHECK_FALSE(harder.diagnostic("V006").empty());
+}

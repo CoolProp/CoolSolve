@@ -141,7 +141,10 @@ std::optional<PropertyCall> stateCall(const FunctionCall& call, const Variable* 
         if (arg->is<Variable>()) add(arg->as<Variable>().flattenedName(), *argKey);
         else if (arg->is<NumberLiteral>()) out.numbers.emplace(*argKey, arg->as<NumberLiteral>().value);
     }
-    if (output) add(output->flattenedName(), *key);
+    if (output) {
+        add(output->flattenedName(), *key);
+        out.hasOutput = true;
+    }
     return out;
 }
 

@@ -59,8 +59,8 @@ namespace fs = std::filesystem;
 /// Outcome of running a model through the whole pipeline, like the CLI does.
 struct ModelRun {
     bool parseOk = false;
-    bool solveOk = false;
-    bool verified = false;   ///< every equation re-evaluated with the solution (rel. 1e-3)
+    bool solveOk = false;    ///< the solver converged; the solution can still be refused by the check of the runner
+    bool verified = false;   ///< the check of the runner: every equation re-evaluated with the solution (rel. 1e-3)
     std::string message;     ///< first parse error, or the solver error
     std::vector<std::string> warnings;   ///< messages of all warning diagnostics of the run
     std::vector<std::string> checkErrors;   ///< errors of the solution check (C002: a CoolProp call failed in the solution)
@@ -108,7 +108,7 @@ ModelRun runModel(const std::string& code,
     SolverOptions options;
     options.tolerance = 1e-9;
     if (configure) configure(options);
-    run.solveOk = runner.run(options);
+    run.solveOk = runner.run(options) || runner.getSolveResult().status == SolverStatus::CheckFailed;
     run.parseOk = runner.isParseSuccess();
     for (const auto& d : runner.getDiagnostics().items())
         if (d.severity == DiagnosticSeverity::Warning) {
@@ -123,8 +123,7 @@ ModelRun runModel(const std::string& code,
         run.vars = res.variables;
         run.strings = res.stringVariables;
         for (const auto& br : res.blockResults) run.iterations += br.iterations;
-        const auto check = checkSolution(runner.getIR(), res.variables, res.stringVariables,
-                                         options.coolpropConfig, 1e-3, &runner.getLookupTableStore());
+        const auto& check = runner.getCheckResult();
         run.verified = check.allSatisfied;
         for (const auto& d : check.diagnostics.items())
             if (d.severity == DiagnosticSeverity::Error) run.checkErrors.push_back(d.message);
@@ -3514,7 +3513,7 @@ IntegralRun runIntegral(const std::string& code,
     SolverOptions options;
     options.tolerance = 1e-9;
     if (configure) configure(options);
-    run.solveOk = runner.run(options);
+    run.solveOk = runner.run(options) || runner.getSolveResult().status == SolverStatus::CheckFailed;
     run.parseOk = runner.isParseSuccess();
     for (const auto& d : runner.getDiagnostics().items())
         if (d.severity == DiagnosticSeverity::Warning) run.warnings.push_back(d.message);
@@ -6379,7 +6378,7 @@ TEST_CASE("CS-GAP-NAME-SYMBOL: LaTeX of a whole report with every kind of name c
         "T_a_réf = 298\nx_réf = T_a_réf/2\nn°_90°elbow_reg = 2\nK_90°elbow = 0.5\nD_90°elbow = n°_90°elbow_reg*K_90°elbow\n"
         "Nu#_f = 6\ny = Nu#_f*2\n"
         "dU\\dtau = 3\nq = dU\\dtau*2\n"
-        "fluid%$ = 'R134a'\nh%q = enthalpy(fluid%$, T=300, x=0)\nÉnergie|2 = 3\nµ_x = 2\n"
+        "fluid%$ = 'R134a'\nh%q = enthalpy(fluid%$, T=20, x=0)\nÉnergie|2 = 3\nµ_x = 2\n"
         "X%[1] = 1\nX%[2] = X%[1]*2\n");
     std::string log;
     INFO(log);
@@ -24403,19 +24402,8 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: the weighted residual (relative in a block of t
     CHECK_THAT(weightedResidualNorm(F, S), WithinRel(2e-9, 1e-12));
     F[1] = -2.0;
     CHECK(weightedResidualNorm(F, S) == 2.0);
-    // the distance to convergence of the relativeTolerance test: |F| / max(tolerance * w, 64 eps S)
-    CHECK_THAT(convergenceDistance(F, Eigen::VectorXd(), 1e-9), WithinRel(2.0 / 1e-9, 1e-12));
-    CHECK_THAT(convergenceDistance(F, S, 1e-9), WithinRel(2.0 / 1e-9, 1e-12));   // Inf: the tolerance itself
-    Eigen::VectorXd F1(1), S1(1);
-    F1 << 2e20;                            // a*1E20 + b*1E20 = 5 at (1, 1): terms 4E20, the rounding level 5.7E6
-    S1 << 4e20;
-    CHECK_THAT(convergenceDistance(F1, S1, 1e-9), WithinRel(2e20 / (kRoundingUlps * eps * 4e20), 1e-12));
-    F1 << 1e4;                             // at (0, 1E-16): terms 2E4, met at 1E-9: still 1E13 tolerances away
-    S1 << 2e4;
-    CHECK_THAT(convergenceDistance(F1, S1, 1e-9), WithinRel(1e4 / 1e-9, 1e-12));
     F[1] = nan;
     CHECK(std::isnan(weightedResidualNorm(F, S)));
-    CHECK(std::isnan(convergenceDistance(F, S, 1e-9)));
 }
 
 TEST_CASE("CS-BUG-TINY-IMPLICIT: an infinite derivative at the guess is not a converged equation",
@@ -24463,11 +24451,10 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: an implicit block recovers a tiny value (regist
     }
 }
 
-TEST_CASE("CS-BUG-TINY-IMPLICIT: the relative tolerance is applied to the weighted residual",
+TEST_CASE("CS-BUG-TINY-IMPLICIT: a residual far below that of the start is no solution",
           "[library-gaps][tiny-implicit]") {
     // a*1E20 + b*1E20 = 5, a*1E20 - b*1E20 = 1 from (1, 1), written as the solvers get it. The first Newton step
-    // lands on (0, ~1E-16) where |F| = 1E4: |F|/|F0| = 5E-17 is below relativeTolerance (1E-9) although the values are
-    // wrong by 16 digits; |F|/w / (|F0|/w0) is not.
+    // lands on (0, ~1E-16) where |F| = 1E4: |F|/|F0| = 5E-17 is tiny although the values are wrong by 16 digits.
     NonLinearSolver::Problem problem;
     problem.size = 2;
     problem.evaluate = [&problem](const Eigen::VectorXd& x, Eigen::VectorXd& F, Eigen::MatrixXd& J, bool jacobian) {
@@ -24484,7 +24471,6 @@ TEST_CASE("CS-BUG-TINY-IMPLICIT: the relative tolerance is applied to the weight
     };
     SolverOptions options;
     options.tolerance = 1e-9;
-    options.relativeTolerance = 1e-9;
     for (SolverStrategy strategy : {SolverStrategy::Newton, SolverStrategy::TrustRegion, SolverStrategy::LevenbergMarquardt}) {
         INFO(strategyToString(strategy));
         auto solver = createSolver(strategy);

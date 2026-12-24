@@ -88,7 +88,6 @@ SolverStatus HomotopySolver::solve(Problem& problem,
         SolverOptions correctorOpts = options;
         correctorOpts.maxIterations = correctorMaxIter;
         correctorOpts.tolerance = correctorTol(t_new);
-        correctorOpts.relativeTolerance = 1e-10;
         correctorOpts.broydenRecomputeInterval = 0;
         correctorOpts.verbose = false;
 

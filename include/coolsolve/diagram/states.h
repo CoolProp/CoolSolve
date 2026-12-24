@@ -21,6 +21,7 @@ namespace diagram {
 struct PropertyCall {
     std::string fluid;                                        ///< CoolSolve fluid name (FluidRegistry::getName)
     std::vector<std::pair<std::string, std::string>> vars;    ///< (variable, quantity key), inputs then output
+    bool hasOutput = false;                                   ///< the last of `vars` is the output
     bool quality = false;                                     ///< a vapour quality among its inputs or output (a value too)
     std::map<std::string, double> numbers;                    ///< its inputs that are plain numbers, by quantity key (R=1, x=0)
 };

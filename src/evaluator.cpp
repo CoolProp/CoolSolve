@@ -324,39 +324,40 @@ void resetCoolPropUnitHints() {
 // ============================================================================
 // Simple Profiling Instrumentation
 // ============================================================================
+/// A duration summed by several threads.
+class SharedTime {
+public:
+    void add(std::chrono::high_resolution_clock::duration d) {
+        nanoseconds_.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(d).count(), std::memory_order_relaxed);
+    }
+    double ms() const { return 1e-6 * static_cast<double>(nanoseconds_.load(std::memory_order_relaxed)); }
+    void clear() { nanoseconds_ = 0; }
+private:
+    std::atomic<long long> nanoseconds_{0};
+};
+
+/// Counters of the process: the parallel attempts of a solve count together.
 struct ProfilingStats {
-    size_t propsSI_calls = 0;
-    size_t hapropsSI_calls = 0;
-    size_t abstractState_calls = 0;
-    size_t analyticalDeriv_calls = 0;
-    size_t block_evaluations = 0;
-    size_t expression_evaluations = 0;
-    double propsSI_time_ms = 0.0;
-    double hapropsSI_time_ms = 0.0;
-    double abstractState_time_ms = 0.0;
-    double block_eval_time_ms = 0.0;
-    double expr_eval_time_ms = 0.0;
-    double coolprop_warmup_time_ms = 0.0;
-    bool coolprop_warmup_performed = false;
+    std::atomic<size_t> propsSI_calls{0};
+    std::atomic<size_t> hapropsSI_calls{0};
+    std::atomic<size_t> abstractState_calls{0};
+    std::atomic<size_t> analyticalDeriv_calls{0};
+    std::atomic<size_t> block_evaluations{0};
+    SharedTime propsSI_time, hapropsSI_time, abstractState_time, block_eval_time;
+    std::atomic<double> coolprop_warmup_time_ms{0.0};
+    std::atomic<bool> coolprop_warmup_performed{false};
     
     void reset() {
-        propsSI_calls = 0;
-        hapropsSI_calls = 0;
-        abstractState_calls = 0;
-        analyticalDeriv_calls = 0;
-        block_evaluations = 0;
-        expression_evaluations = 0;
-        propsSI_time_ms = 0.0;
-        hapropsSI_time_ms = 0.0;
-        abstractState_time_ms = 0.0;
-        block_eval_time_ms = 0.0;
-        expr_eval_time_ms = 0.0;
+        for (auto* calls : {&propsSI_calls, &hapropsSI_calls, &abstractState_calls, &analyticalDeriv_calls, &block_evaluations}) *calls = 0;
+        for (SharedTime* time : {&propsSI_time, &hapropsSI_time, &abstractState_time, &block_eval_time}) time->clear();
         coolprop_warmup_time_ms = 0.0;
         coolprop_warmup_performed = false;
         g_abstractStateCache.clear();
     }
     
     std::string toString() const {
+        const double propsSI_time_ms = propsSI_time.ms(), hapropsSI_time_ms = hapropsSI_time.ms();
+        const double abstractState_time_ms = abstractState_time.ms(), block_eval_time_ms = block_eval_time.ms();
         std::ostringstream oss;
         oss << "\n=== CoolSolve Profiling Statistics ===\n";
         if (abstractState_calls > 0) {
@@ -376,7 +377,6 @@ struct ProfilingStats {
         oss << "Block evaluations: " << block_evaluations
             << " (total: " << block_eval_time_ms << " ms, avg: "
             << (block_evaluations > 0 ? block_eval_time_ms / block_evaluations : 0.0) << " ms/eval)\n";
-        oss << "Expression evaluations: " << expression_evaluations << "\n";
         oss << "Total CoolProp time: " << (propsSI_time_ms + hapropsSI_time_ms + abstractState_time_ms) << " ms\n";
         oss << "Non-CoolProp block eval time: " << (block_eval_time_ms - propsSI_time_ms - hapropsSI_time_ms - abstractState_time_ms) << " ms\n";
         if (coolprop_warmup_performed) {
@@ -430,7 +430,7 @@ static double timedPropsSI(const std::string& output, const std::string& name1, 
     double result = CoolProp::PropsSI(output, name1, val1, name2, val2, fluid);
     auto end = std::chrono::high_resolution_clock::now();
     g_profilingStats.propsSI_calls++;
-    g_profilingStats.propsSI_time_ms += std::chrono::duration<double, std::milli>(end - start).count();
+    g_profilingStats.propsSI_time.add(end - start);
     return result;
 }
 
@@ -441,7 +441,7 @@ static double timedHAPropsSI(const std::string& output, const std::string& name1
     double result = HumidAir::HAPropsSI(output, name1, val1, name2, val2, name3, val3);
     auto end = std::chrono::high_resolution_clock::now();
     g_profilingStats.hapropsSI_calls++;
-    g_profilingStats.hapropsSI_time_ms += std::chrono::duration<double, std::milli>(end - start).count();
+    g_profilingStats.hapropsSI_time.add(end - start);
     return result;
 }
 
@@ -2730,8 +2730,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 
                 auto endAS = std::chrono::high_resolution_clock::now();
                 g_profilingStats.abstractState_calls++;
-                g_profilingStats.abstractState_time_ms +=
-                    std::chrono::duration<double, std::milli>(endAS - startAS).count();
+                g_profilingStats.abstractState_time.add(endAS - startAS);
                 
                 if (!std::isfinite(result)) {
                     std::ostringstream oss;
@@ -2777,8 +2776,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                                 outputInfo.param, input2Param, input1Param);
                             auto dEnd = std::chrono::high_resolution_clock::now();
                             g_profilingStats.analyticalDeriv_calls++;
-                            g_profilingStats.abstractState_time_ms +=
-                                std::chrono::duration<double, std::milli>(dEnd - dStart).count();
+                            g_profilingStats.abstractState_time.add(dEnd - dStart);
                             
                             if (!std::isfinite(ad1) || !std::isfinite(ad2)) {
                                 throw std::runtime_error("Non-finite analytical derivative");
@@ -3481,7 +3479,7 @@ EvaluationResult BlockEvaluator::evaluate(const std::vector<double>& x,
     
     if (timed) {
         const auto eval_end = std::chrono::high_resolution_clock::now();
-        g_profilingStats.block_eval_time_ms += std::chrono::duration<double, std::milli>(eval_end - eval_start).count();
+        g_profilingStats.block_eval_time.add(eval_end - eval_start);
     }
     
     return result;

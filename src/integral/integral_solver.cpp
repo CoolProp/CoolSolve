@@ -898,7 +898,7 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
     // definitions) are not part of the model: they are not reported.
     // (the last row evaluation solved the system at the upper limit: the state holds that point)
     result.algebraicResult.success = true;
-    result.algebraicResult.status = SolverStatus::Success;
+    result.status = result.algebraicResult.status = SolverStatus::Success;
     result.algebraicResult.variables = march_->solver->getEvaluator().getAllVariables();
     result.algebraicResult.stringVariables = march_->solver->getEvaluator().getAllStringVariables();
     for (const auto& name : problem_.internalNames)

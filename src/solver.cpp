@@ -289,7 +289,9 @@ bool loadSolverOptionsFromFile(const std::string& path, SolverOptions& options) 
         try {
             if (key == "maxIterations") options.maxIterations = std::stoi(val);
             else if (key == "tolerance") options.tolerance = std::stod(val);
-            else if (key == "relativeTolerance") options.relativeTolerance = std::stod(val);
+            else if (key == "relativeTolerance")
+                std::cerr << "[Warning] relativeTolerance is deprecated and ignored: a block is solved when its equations meet "
+                             "the tolerance, or at their rounding noise, however far from the solution it started" << std::endl;
             else if (key == "stepTolerance") options.stepTolerance = std::stod(val);
             else if (key == "verbose") options.verbose = parseBool(val);
             else if (key == "lsAlpha") options.lsAlpha = std::stod(val);
@@ -344,21 +346,13 @@ bool loadSolverOptionsFromFile(const std::string& path, SolverOptions& options) 
                     options.pipelineMode = SolverPipelineMode::Sequential;
                 }
             }
-            // Deep Search pipeline ("Try Harder" button) — same parsing rules
-            // as solverPipeline.  Used only when options.deepSearch == true.
+            // The methods of Try Harder, with the parsing rules of solverPipeline
             else if (key == "deepSearchPipeline") {
                 parseStrategyList(val, options.deepSearchPipeline);
             }
-            else if (key == "deepSearchPipelineMode") {
-                std::string lower = val;
-                std::transform(lower.begin(), lower.end(), lower.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (lower == "parallel") {
-                    options.deepSearchPipelineMode = SolverPipelineMode::Parallel;
-                } else {
-                    options.deepSearchPipelineMode = SolverPipelineMode::Sequential;
-                }
-            }
+            else if (key == "deepSearchPipelineMode")
+                std::cerr << "[Warning] deepSearchPipelineMode is deprecated and ignored: Try Harder runs its attempts on "
+                             "multiStartNumCores threads.\n";
             // BisectionND options
             else if (key == "bisectionNDMaxBlockSize") options.bisectionNDMaxBlockSize = std::stoi(val);
             else if (key == "bisectionNDIterFactor")   options.bisectionNDIterFactor   = std::stod(val);
@@ -1797,7 +1791,6 @@ SolverStatus Solver::solveBlockPartitioned(size_t blockIndex,
         }
     }
 
-    double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
 
     for (int iter = 0; iter < options.partitionedMaxIterations; ++iter) {
         if (const auto stop = options.interruption()) {
@@ -1828,10 +1821,6 @@ SolverStatus Solver::solveBlockPartitioned(size_t blockIndex,
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
         const double rhoNorm = weightedResidualNorm(F, evalResult.scale);
-        const double distance = convergenceDistance(F, evalResult.scale, options.tolerance);
-        if (iter == 0) {
-            initialDistance = distance;
-        }
 
         if (options.verbose) {
             std::cout << "Partitioned iter " << iter << ": ||F||_inf = " << residualNorm << std::endl;
@@ -1849,14 +1838,6 @@ SolverStatus Solver::solveBlockPartitioned(size_t blockIndex,
         }
 
         if (rhoNorm < options.tolerance) {
-            if (trace) {
-                trace->finalStatus = SolverStatus::Success;
-                trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
-            }
-            return SolverStatus::Success;
-        }
-
-        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) {
             if (trace) {
                 trace->finalStatus = SolverStatus::Success;
                 trace->totalTime = std::chrono::high_resolution_clock::now() - startTime;
@@ -2563,13 +2544,7 @@ SolverStatus Solver::solveBlockWithMultiStart(size_t blockIndex,
                     (candTrace.solverType.empty() ? std::string("pipeline")
                                                   : candTrace.solverType);
             }
-            if (multistartInfo) {
-                std::ostringstream ss;
-                ss << "block " << blockIndex << " rescued by multi-start candidate "
-                   << (k + 1) << "/" << candidates.size()
-                   << " (" << candLabel << ")";
-                *multistartInfo = ss.str();
-            }
+            if (multistartInfo) *multistartInfo = "start: " + candLabel;
             if (options.verbose) {
                 std::cerr << "[MultiStart] Block " << blockIndex
                           << " converged with candidate " << (k + 1)
@@ -2798,14 +2773,7 @@ SolverStatus Solver::solveBlockMultiStartParallel(
                         (r.trace.solverType.empty() ? std::string("pipeline")
                                                     : r.trace.solverType);
                 }
-                if (multistartInfo) {
-                    std::ostringstream ss;
-                    ss << "block " << blockIndex
-                       << " rescued by multi-start candidate " << (r.index + 1)
-                       << "/" << candidates.size() << " (" << r.label
-                       << ") [parallel, " << numCores << " cores]";
-                    *multistartInfo = ss.str();
-                }
+                if (multistartInfo) *multistartInfo = "start: " + r.label;
                 if (options.verbose) {
                     std::cerr << "[MultiStart] Block " << blockIndex
                               << " converged with candidate " << (r.index + 1)
@@ -2851,22 +2819,16 @@ void Solver::warnTinyValues(size_t blockIndex, double tolerance, DiagnosticColle
     }
 }
 
-SolverOptions Solver::effectiveOptions(const SolverOptions& options) {
-    SolverOptions effOpts = options;
-    return effOpts;
-}
-
 SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts, SolverTrace* trace,
                                       DiagnosticCollector& blockDiag, std::string& blockError,
-                                      std::string& multistartInfo) {
+                                      std::string& rescue) {
     // Set up per-block diagnostic collection for CoolProp errors
     evaluator_.getBlock(blockIdx).setDiagnostics(&blockDiag);
 
-    // Multi-start fallback (roadmap §4.2): retries the block from
-    // alternative starting points if the normal pipeline fails.
+    // A block that fails is tried in other ways (Try Harder), or from other starting points (multiStartMode = always)
     SolverStatus blockStatus = opts.deepSearch
-        ? solveBlockTryHarder(blockIdx, opts, trace, &blockError, &multistartInfo)
-        : solveBlockWithMultiStart(blockIdx, opts, trace, &blockError, &multistartInfo);
+        ? solveBlockTryHarder(blockIdx, opts, trace, &blockError, &rescue)
+        : solveBlockWithMultiStart(blockIdx, opts, trace, &blockError, &rescue);
 
     // A CALL that computes a string (CS-BUG-STRING-CALL-OUT) hands it to the next blocks, and the
     // CALL WARNING that holds at the solution is reported (not those of the iterates); a property
@@ -2915,10 +2877,8 @@ std::string Solver::blockFailureMessage(size_t blockIdx, SolverStatus status, co
     return ss.str();
 }
 
-SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const SolverOptions& options,
+SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const SolverOptions& opts,
                                  std::string* errorMessage) {
-    SolverOptions deepSearchOpts;
-    const SolverOptions& opts = options.deepSearch ? (deepSearchOpts = effectiveOptions(options)) : options;
     for (size_t blockIdx : blocks) {
         if (const auto stop = opts.interruption()) {
             if (errorMessage) *errorMessage = interruptedSolveMessage(*stop, opts);
@@ -2942,8 +2902,8 @@ SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const Solver
         SolverTrace trace;
         DiagnosticCollector blockDiag;
         std::string blockError;
-        std::string multistartInfo;
-        const SolverStatus status = solveSystemBlock(blockIdx, opts, &trace, blockDiag, blockError, multistartInfo);
+        std::string rescue;
+        const SolverStatus status = solveSystemBlock(blockIdx, opts, &trace, blockDiag, blockError, rescue);
         if (status != SolverStatus::Success) {
             if (errorMessage) *errorMessage = blockFailureMessage(blockIdx, status, blockError);
             return status;
@@ -2955,10 +2915,8 @@ SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const Solver
 SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
     auto startTime = std::chrono::high_resolution_clock::now();
 
-    // A local copy so the rest of solve() reads a single, consistent options struct (effectiveOptions)
-    SolverOptions effOpts = effectiveOptions(options);
-    effOpts.startClock();
-    const SolverOptions& opts = effOpts;
+    SolverOptions opts = options;
+    opts.startClock();
 
     SolveResult result;
     result.blocksEvaluated = 0;
@@ -2995,8 +2953,8 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
 
         DiagnosticCollector blockDiag;
         std::string blockError;
-        std::string multistartInfo;
-        SolverStatus blockStatus = solveSystemBlock(blockIdx, opts, trace, blockDiag, blockError, multistartInfo);
+        std::string rescue;
+        SolverStatus blockStatus = solveSystemBlock(blockIdx, opts, trace, blockDiag, blockError, rescue);
         
         result.blocksEvaluated++;
         
@@ -3033,6 +2991,7 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
                 br.subBlockSizes = trace->subBlockSizes;
             }
             br.solverAttempts = trace->solverAttempts;
+            br.ladder = trace->ladder;
         }
 
         result.blockResults.push_back(br);
@@ -3040,10 +2999,16 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
         // Emit solver diagnostics for this block
         auto& blkDiag = result.blockResults.back().diagnostics;
         blkDiag.merge(blockDiag);  // Merge CoolProp diagnostics collected during evaluation
-        if (!multistartInfo.empty()) {
-            // V006: multi-start rescued a block that failed with the default guess
+        // V006: the block needed more than the pipeline from its guess values
+        if (!rescue.empty()) {
+            const std::string how = br.ladder.empty() ? "Multi-start" : "Try Harder";
             blkDiag.push(DiagnosticSeverity::Info, "V006",
-                "Multi-start: " + multistartInfo, "solver");
+                how + " solved block " + std::to_string(br.id) + " (" + std::to_string(blkVars.size()) + " variables: " + blkVars.front() +
+                (blkVars.size() > 1 ? ", ..." : "") + ") by: " + rescue + ". Keep the solution as guess values, so that Solve finds it directly.",
+                "solver");
+        } else if (!br.success && !br.ladder.empty()) {
+            blkDiag.push(DiagnosticSeverity::Info, "V006",
+                "Try Harder did not solve block " + std::to_string(br.id) + " in " + std::to_string(br.ladder.size()) + " attempts", "solver");
         }
         if (br.solverAttempts.size() > 1) {
             // V004: pipeline fallthrough

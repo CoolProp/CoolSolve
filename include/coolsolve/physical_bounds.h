@@ -19,7 +19,7 @@ public:
     /**
      * The bounded variables of a model, by what its equations do with them and never by their names:
      *  - the temperatures, pressures, densities and specific volumes of property calls: above absolute zero, above 0;
-     *  - the humidity ratios (>= 0) and relative humidities (0 to 1) of humid air;
+     *  - the humidity ratios (>= 0) of humid air, and the relative humidities given to a property function (0 to 1);
      *  - the fractions of a composition (0 to 1): the terms of `x_1 + x_2 + ... = 1`, and the shares `y_i = n_i/n` of a sum
      *    `n = n_1 + n_2 + ...` when every term has its share.
      */
@@ -28,7 +28,8 @@ public:
     /// What is wrong with \p value for the variable \p name ("n_NO/n_tot is a fraction: 0 to 1"); empty when nothing is.
     std::string violation(const std::string& name, double value) const;
 
-    bool empty() const { return bounds_.empty(); }
+    /// \p value, mirrored in the bound that it exceeds: an equation with a square often has its other root there.
+    double reflected(const std::string& name, double value) const;
 
 private:
     struct Bound {

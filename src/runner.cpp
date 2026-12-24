@@ -6,6 +6,7 @@
 #include "coolsolve/lookup_table.h"
 #include "coolsolve/solver_common.h"   // residualWeight: the weights of the convergence test
 #include "coolsolve/integral/integral_problem.h"  // hasIntegral
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -227,14 +228,20 @@ void CoolSolveRunner::verifySolution(const SolverOptions& options) {
         solveResult_.status = SolverStatus::EvaluationError;
         solveResult_.errorMessage = checkResult_.fatalError;
     } else {
+        // The cause: a property call that fails at the solution, else the equation that is the farthest from being met
         solveResult_.status = SolverStatus::CheckFailed;
-        const EquationCheckResult* worst = nullptr;
-        for (const EquationCheckResult& check : checkResult_.checks)
-            if (!check.satisfied && (!worst || check.relativeError > worst->relativeError)) worst = &check;
         std::ostringstream message;
-        message << "Solution verification failed: " << checkResult_.violatedCount << " of " << checkResult_.totalEquations
-                << " equations not met at the solution of the solver";
-        if (worst) message << ", first of all " << worst->originalText << " (left " << worst->lhsValue << ", right " << worst->rhsValue << ")";
+        message << "Solution verification failed: ";
+        const auto& items = checkResult_.diagnostics.items();
+        const auto error = std::find_if(items.begin(), items.end(), [](const Diagnostic& d) { return d.severity == DiagnosticSeverity::Error; });
+        if (error != items.end()) {
+            message << error->message;
+        } else {
+            message << checkResult_.violatedCount << " of " << checkResult_.totalEquations << " equations not met by the values found";
+            const auto worst = std::max_element(checkResult_.checks.begin(), checkResult_.checks.end(),
+                [](const EquationCheckResult& l, const EquationCheckResult& r) { return !l.satisfied < !r.satisfied || (l.satisfied == r.satisfied && l.relativeError < r.relativeError); });
+            if (worst != checkResult_.checks.end()) message << ": " << worst->originalText << " (left " << worst->lhsValue << ", right " << worst->rhsValue << ")";
+        }
         solveResult_.errorMessage = message.str();
     }
     solveResult_.detailedError = solveResult_.errorMessage;
@@ -510,6 +517,17 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
             if (inc.routines.empty()) stats << "none";
             stats << " |\n";
         }
+    }
+
+    // The attempts of Try Harder on the blocks that Solve did not solve
+    for (const auto& br : solveResult_.blockResults) {
+        if (br.ladder.empty()) continue;
+        stats << "\n## Try Harder: block " << br.id << " (" << br.originalSize << " variables)\n\n";
+        stats << "| Attempt | Result | Time (ms) | Note |\n";
+        stats << "|---------|--------|-----------|------|\n";
+        for (const LadderStep& step : br.ladder)
+            stats << "| " << markdownTableCell(step.label) << " | " << statusToString(step.status) << " | " << std::llround(step.milliseconds)
+                  << " | " << markdownTableCell(step.note.substr(0, step.note.find('\n'))) << " |\n";
     }
 
     // Block summary

@@ -95,29 +95,6 @@ inline double allowedResidual(double scale, double blockScale, double tolerance)
 }
 
 /**
- * @brief Distance to convergence ||F_i / a_i||_inf, with a_i = max(tolerance * w_i, 64 eps S_i) the residual at which
- *        equation i is met (`weightedResidual`; a_i = tolerance for a non-finite S): the `relativeTolerance` test
- *        compares it with its value at the start. A start of huge terms (a residual of 1E20 at the guess) then does
- *        not make a point that is still far from convergence look converged, as |F| / |F0| would.
- *        An empty or mismatching \p scale gives ||F||_inf / tolerance.
- */
-template <class Scale>   // Eigen::VectorXd or std::vector<double>
-double convergenceDistance(const Eigen::VectorXd& F, const Scale& scale, double tolerance) {
-    const bool weighted = static_cast<Eigen::Index>(scale.size()) == F.size();
-    const double blockScale = weighted ? blockResidualScale(scale) : 0.0;
-    double norm = 0.0;
-    for (Eigen::Index i = 0; i < F.size(); ++i) {
-        const double allowed = weighted ? allowedResidual(scale[i], blockScale, tolerance) : tolerance;
-        const double d = std::abs(F[i]) / allowed;
-        if (!(d <= norm)) {
-            if (std::isnan(d)) return d;
-            norm = d;
-        }
-    }
-    return norm;
-}
-
-/**
  * @brief Compute automatic variable-scaling factors.
  *
  * Variables with widely different magnitudes (T~300, P~1e7, h~3e5) produce
@@ -156,17 +133,26 @@ inline double inversePowerOfTwo(double m) {
 }
 
 /**
+ * @brief The solution of J dx = rhs by a sparse LU factorisation of the equilibrated matrix, for a large block: its equations
+ *        have a few variables each, and the dense QR of 3599 unknowns takes 10 s where this takes some 20 ms.
+ * @return false, \p x unchanged, for a small or a dense matrix, and when the matrix is singular or nearly so or the solution
+ *         inaccurate: the caller then takes the pivoted QR (src/solver_linear.cpp)
+ */
+bool solveSparse(const Eigen::MatrixXd& J, const Eigen::VectorXd& rhs, Eigen::VectorXd& x);
+
+/**
  * @brief The solution of J dx = rhs by a column-pivoting QR factorisation of the equilibrated matrix R J C.
  *
  * R and C are diagonal: each row of J is scaled so that its largest entry is in [0.5, 1), then each column of the
  * result likewise, by powers of two (exact: the scaling adds no rounding; the row/column equilibration of LAPACK's
- * xGEEQU). A block whose equations have terms of very different sizes (an energy balance of 1E9 J/kmol beside the
+ * xGEEQU). A large sparse block takes solveSparse instead, unless \p rank is asked for. A block whose equations have terms of very different sizes (an energy balance of 1E9 J/kmol beside the
  * equations of mole fractions, register CS-BUG-BLOCK-SCALE-SPREAD) has a Jacobian whose condition number is ~1E19 as it stands
  * and ~1E5 equilibrated: the QR, which treats the pivots below eps times its largest one as zero, then keeps every
  * direction of the small equations.
  * @param rank  when given, the rank the QR found for the equilibrated matrix
  */
 inline Eigen::VectorXd solveEquilibrated(const Eigen::MatrixXd& J, const Eigen::VectorXd& rhs, Eigen::Index* rank = nullptr) {
+    if (Eigen::VectorXd x; !rank && solveSparse(J, rhs, x)) return x;
     const Eigen::Index rows = J.rows(), cols = J.cols();
     Eigen::VectorXd r(rows), c(cols);
     for (Eigen::Index i = 0; i < rows; ++i) r(i) = inversePowerOfTwo(J.row(i).cwiseAbs().maxCoeff());
@@ -182,13 +168,14 @@ inline Eigen::VectorXd solveEquilibrated(const Eigen::MatrixXd& J, const Eigen::
  * @brief The Newton step of Newton, TrustRegion and KINSOL: the solution of J dx = rhs.
  *
  * \p equationScaling false (the default of `SolverOptions::enableEquationScaling`): the column-pivoting QR of J,
- * exactly as the solvers always took it. True: the QR of the equilibrated system (solveEquilibrated), at every step,
+ * exactly as the solvers always took it (solveSparse for a large sparse block). True: the QR of the equilibrated system (solveEquilibrated), at every step,
  * with no trigger and no comparison of two steps.
  * @param rank  when given, the rank the QR found for the matrix it factorised (KINSOL's singularity test)
  */
 inline Eigen::VectorXd solveNewtonStep(const Eigen::MatrixXd& J, const Eigen::VectorXd& rhs, bool equationScaling,
                                        Eigen::Index* rank = nullptr) {
     if (equationScaling) return solveEquilibrated(J, rhs, rank);
+    if (Eigen::VectorXd x; !rank && solveSparse(J, rhs, x)) return x;
     Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(J);
     if (rank) *rank = qr.rank();
     return qr.solve(rhs);
@@ -431,8 +418,8 @@ struct StallDetector {
  * @brief Largest error of an equation relative to its weight, max_i |F_i| / weight_i (0 for a residual within the rounding
  *        level of its terms S_i; 0 without a scale).
  *
- * The convergence test is absolute for every equation of a block that holds terms of order 1 or more (`weightedResidual`),
- * and a `relativeTolerance` exit scales with the start. An equation of tiny terms can then pass while it is not met at all:
+ * The convergence test is absolute for every equation of a block that holds terms of order 1 or more (`weightedResidual`).
+ * An equation of tiny terms can then pass while it is not met at all:
  * `1e-12*(y+x^2-1) = 0` with `y = x` passes at x = y = 1, where it is off by a third of its terms
  * (`Solver::confirmConvergence`).
  * @param weight  S itself (a quick test: an equation it accepts is met), or `equationWeights`

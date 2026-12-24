@@ -140,7 +140,6 @@ bool parseMultiStartMode(const std::string& name, MultiStartMode& out);
 struct SolverOptions {
     int maxIterations = 100;          // Maximum Newton iterations
     double tolerance = 1e-9;          // Convergence tolerance (||F||_inf)
-    double relativeTolerance = 1e-9;  // Relative tolerance (||F|| / ||F0||)
     double stepTolerance = 1e-12;     // Minimum step size
     bool verbose = false;             // Print iteration info
     
@@ -327,35 +326,21 @@ struct SolverOptions {
     /// Execution mode: sequential fallback or parallel (first-to-solve wins)
     SolverPipelineMode pipelineMode = SolverPipelineMode::Sequential;
 
-    // --- Deep Search ("Try Harder") pipeline ---
-    //
-    // When `deepSearch` is true (set transiently by the GUI's "Try Harder"
-    // button — never read from coolsolve.conf), the solver substitutes
-    // `deepSearchPipeline` for `solverPipeline` and additionally forces
-    // `enableTearing = true`, `enableSymbolicReduction = true` and
-    // `enableEquationScaling = true` so that the hardest possible pass is
-    // applied.  Default deepSearchPipeline is the
-    // full sequential chain so that a single click tries every available
-    // strategy before giving up.  Users may customise it (e.g. drop
-    // BisectionND for very large models) via the `deepSearchPipeline` key in
-    // coolsolve.conf.
+    // --- Try Harder (src/solver_ladder.cpp) ---
+    /// The methods tried from the guess values on a block that Solve does not solve, besides the reformulated block and
+    /// the new starts.
     std::vector<SolverStrategy> deepSearchPipeline = {
-        SolverStrategy::Newton,
+        SolverStrategy::PseudoTransient,
         SolverStrategy::TrustRegion,
-        SolverStrategy::LevenbergMarquardt,
-        SolverStrategy::BisectionND,
         SolverStrategy::Homotopy,
+        SolverStrategy::BisectionND,
         SolverStrategy::Partitioned,
-        SolverStrategy::Kinsol
+        SolverStrategy::Kinsol,
+        SolverStrategy::LevenbergMarquardt
     };
 
-    /// Execution mode for the Deep Search pipeline.
-    SolverPipelineMode deepSearchPipelineMode = SolverPipelineMode::Sequential;
-
-    /// Transient flag: when true, the solver uses `deepSearchPipeline` and
-    /// forces tearing, symbolic reduction and equation scaling.  Set by the
-    /// GUI "Try Harder" button via the `/api/v1/solve` body (`{"deepSearch": true}`); never
-    /// parsed from coolsolve.conf.
+    /// Set by the GUI's "Try Harder" button (`{"deepSearch": true}` in the body of `/api/v1/solve`) and by the command line
+    /// option `--try-harder`; never read from coolsolve.conf.
     bool deepSearch = false;
 
     // Performance and safety
@@ -518,9 +503,6 @@ struct SolverAttempt {
 // Solver Trace (Debug Information)
 // ============================================================================
 
-/**
- * @brief Records the iteration history for debugging.
- */
 /// One attempt of *Try Harder* on a block that *Solve* did not solve (Solver::solveBlockTryHarder).
 struct LadderStep {
     std::string label;                 ///< what was tried
@@ -529,6 +511,9 @@ struct LadderStep {
     std::string note;                  ///< why it failed, or which value of its root is physically impossible
 };
 
+/**
+ * @brief Records the iteration history for debugging.
+ */
 struct SolverTrace {
     struct Iteration {
         int iter;
@@ -1057,9 +1042,7 @@ struct SolveResult {
         // Per-solver attempt results (only populated when tracing is enabled)
         std::vector<SolverAttempt> solverAttempts;
 
-        /// The attempts of *Try Harder* on this block (SolverTrace::ladder), and the one that solved it (empty: none needed).
-        std::vector<LadderStep> ladder;
-        std::string rescuedBy;
+        std::vector<LadderStep> ladder;   ///< the attempts of *Try Harder* on this block (SolverTrace::ladder)
 
         // Re-decomposition info
         bool redecompositionApplied = false;
@@ -1170,17 +1153,13 @@ private:
      */
     void warnTinyValues(size_t blockIndex, double tolerance, DiagnosticCollector& out);
 
-    /// The options in effect: \p options, with the Deep Search pipeline, tearing, symbolic reduction and equation
-    /// scaling when `deepSearch` is set (the GUI's "Try Harder").
-    static SolverOptions effectiveOptions(const SolverOptions& options);
-
     /**
-     * @brief Solve block \p blockIdx of the system (solve() and solveBlocks()): the pipeline with its multi-start
-     *        fallback, then at the solution the strings its CALLs set, its CALL WARNING, the check of its clamped
+     * @brief Solve block \p blockIdx of the system (solve() and solveBlocks()): the pipeline, or Try Harder, with what
+     *        solved a block that failed at first in \p rescue; then at the solution the strings its CALLs set, its CALL WARNING, the check of its clamped
      *        inputs and the warning W002. The diagnostics of its evaluations go to \p blockDiag.
      */
     SolverStatus solveSystemBlock(size_t blockIdx, const SolverOptions& opts, SolverTrace* trace,
-                                  DiagnosticCollector& blockDiag, std::string& blockError, std::string& multistartInfo);
+                                  DiagnosticCollector& blockDiag, std::string& blockError, std::string& rescue);
 
     /// "Block i (size n, vars: ...) failed: <status> - <error>", the message of a failed solve.
     std::string blockFailureMessage(size_t blockIdx, SolverStatus status, const std::string& blockError) const;

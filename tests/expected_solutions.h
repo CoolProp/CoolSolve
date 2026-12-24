@@ -1,11 +1,36 @@
 #pragma once
 /**
- * Reference values of the example models (`examples/`): one variable per model, used by
- * `[examples-comprehensive]` (test_examples.cpp) and `[policy-benchmark]` (test_policy_benchmark.cpp).
+ * The example models (`examples/`) as the tests see them: the list of the files, the ones that are known not to solve, and
+ * one reference value per model. Used by `[examples-comprehensive]` (test_examples.cpp), `[policy-benchmark]`
+ * (test_policy_benchmark.cpp) and `[solver-robustness]` (test_solver_robustness.cpp).
  */
 
+#include <algorithm>
+#include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
+
+/// Every .eescode file of a folder, sorted by name.
+inline std::vector<std::filesystem::path> modelFiles(const std::filesystem::path& directory) {
+    std::vector<std::filesystem::path> files;
+    if (!std::filesystem::exists(directory)) return files;
+    for (const auto& entry : std::filesystem::directory_iterator(directory))
+        if (entry.is_regular_file() && entry.path().extension() == ".eescode") files.push_back(entry.path());
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+inline const char* const kNeedsModule = "MODULE is not supported";
+
+/// The examples that Solve does not solve with their guess values, and why.
+inline const std::map<std::string, std::string> KNOWN_FAILURES = {
+    {"orc_complex.eescode", kNeedsModule},
+    {"orc_solar_complex.eescode", kNeedsModule},
+    {"expander_module.eescode", kNeedsModule},
+    {"turbocompressor_interpolate.eescode", "its table is not distributed"},
+    {"cooling_tower2.eescode", "it has no guess values and needs Try Harder"},
+};
 
 // Expected solutions for validation (variable name, expected value, tolerance)
 struct ExpectedSolution {

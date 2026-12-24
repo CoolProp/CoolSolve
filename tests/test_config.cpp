@@ -369,7 +369,7 @@ TEST_CASE("Deep search pipeline is loaded from config", "[config][solver][deepse
     std::ofstream f(configPath);
     REQUIRE(f.is_open());
     f << "deepSearchPipeline = Newton, LevenbergMarquardt, BisectionND\n";
-    f << "deepSearchPipelineMode = parallel\n";
+    f << "deepSearchPipelineMode = parallel\nrelativeTolerance = 1e-9\nlsRelaxedTolerance = 0.01\n";   // retired: accepted, with a warning
     f.close();
     coolsolve::SolverOptions options;
     bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
@@ -379,13 +379,12 @@ TEST_CASE("Deep search pipeline is loaded from config", "[config][solver][deepse
     REQUIRE(options.deepSearchPipeline[0] == coolsolve::SolverStrategy::Newton);
     REQUIRE(options.deepSearchPipeline[1] == coolsolve::SolverStrategy::LevenbergMarquardt);
     REQUIRE(options.deepSearchPipeline[2] == coolsolve::SolverStrategy::BisectionND);
-    REQUIRE(options.deepSearchPipelineMode == coolsolve::SolverPipelineMode::Parallel);
 }
 
-TEST_CASE("Deep search pipeline default is the full sequential chain", "[config][solver][deepsearch]") {
+TEST_CASE("The default methods of Try Harder start with pseudo-transient continuation", "[config][solver][deepsearch]") {
     coolsolve::SolverOptions options;
     REQUIRE(options.deepSearchPipeline.size() == 7);
-    REQUIRE(options.deepSearchPipelineMode == coolsolve::SolverPipelineMode::Sequential);
+    REQUIRE(options.deepSearchPipeline.front() == coolsolve::SolverStrategy::PseudoTransient);
     REQUIRE(options.deepSearch == false);  // never persisted from conf
 }
 

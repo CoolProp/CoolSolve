@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "coolsolve/runner.h"
 #include "coolsolve/variable_inference.h"
+#include "expected_solutions.h"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -105,35 +106,6 @@ struct SolverConfig {
     coolsolve::KinsolGlobalStrategy kinsolStrategy = coolsolve::KinsolGlobalStrategy::LineSearch;
     bool enableEquationScaling = false;  // equilibrated Newton steps (SolverOptions::enableEquationScaling)
 };
-
-static bool shouldSkipFile(const fs::path& filepath) {
-    std::ifstream file(filepath, std::ios::binary);
-    if (!file.is_open()) return true;
-    char header[100] = {0};
-    file.read(header, 99);
-    std::string headerStr(header);
-    if (headerStr.substr(0, 5) == "{\\rtf") return true;
-    if (headerStr.find("$bookmark") != std::string::npos ||
-        headerStr.find("module") != std::string::npos ||
-        headerStr.find("MODULE") != std::string::npos) {
-        return true;
-    }
-    return false;
-}
-
-static std::vector<fs::path> findFiles(const fs::path& directory) {
-    std::vector<fs::path> files;
-    if (!fs::exists(directory)) return files;
-    for (const auto& entry : fs::directory_iterator(directory)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".eescode") {
-            if (!shouldSkipFile(entry.path())) {
-                files.push_back(entry.path());
-            }
-        }
-    }
-    std::sort(files.begin(), files.end());
-    return files;
-}
 
 /// Extract block-count and pipeline stats from a SolveResult into a RobustnessResult.
 static void extractBlockAndPipelineInfo(
@@ -334,7 +306,11 @@ TEST_CASE("Solver robustness diagnosis", "[.][solver-robustness]") {
         exDir = fs::path(envDir);
 
     REQUIRE(fs::exists(exDir));
-    auto files = findFiles(exDir);
+    auto files = modelFiles(exDir);
+    files.erase(std::remove_if(files.begin(), files.end(), [](const fs::path& file) {   // they do not parse
+        const auto known = KNOWN_FAILURES.find(file.filename().string());
+        return known != KNOWN_FAILURES.end() && known->second == kNeedsModule;
+    }), files.end());
     REQUIRE(!files.empty());
 
     // Define solver configurations to test

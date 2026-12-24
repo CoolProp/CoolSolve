@@ -1,6 +1,7 @@
 #include "coolsolve/physical_bounds.h"
 #include "coolsolve/diagram/states.h"
 #include "coolsolve/units.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -44,7 +45,9 @@ PhysicalBounds::PhysicalBounds(const IR& ir) {
             else if (key == "p") bounds_.emplace(name, Bound{0.0, kInfinity, true, "an absolute pressure is positive"});
             else if (key == "rho" || key == "v") bounds_.emplace(name, Bound{0.0, kInfinity, true, "a density or a specific volume is positive"});
             else if (key == "W") bounds_.emplace(name, Bound{-kMargin, kInfinity, false, "a humidity ratio is not negative"});
-            else if (key == "RH") bounds_.emplace(name, Bound{-kMargin, 1.0 + kMargin, false, "a relative humidity is between 0 and 1"});
+            // one that a property function gives may exceed 1: models compute it to find whether water condenses
+            else if (key == "RH" && !(call.hasOutput && name == call.vars.back().first))
+                bounds_.emplace(name, Bound{-kMargin, 1.0 + kMargin, false, "a relative humidity is between 0 and 1"});
         }
     }
 
@@ -92,6 +95,15 @@ std::string PhysicalBounds::violation(const std::string& name, double value) con
     std::ostringstream ss;
     ss << name << " = " << value << ": " << bound.what;
     return ss.str();
+}
+
+double PhysicalBounds::reflected(const std::string& name, double value) const {
+    const auto found = bounds_.find(name);
+    if (found == bounds_.end()) return value;
+    const Bound& bound = found->second;
+    if (value < bound.low) value = std::min(2.0 * bound.low - value, bound.high);
+    if (value > bound.high) value = std::max(2.0 * bound.high - value, bound.low);
+    return value;
 }
 
 }  // namespace coolsolve

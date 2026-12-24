@@ -73,7 +73,6 @@ SolverStatus NewtonSolver::solve(Problem& problem,
     Eigen::VectorXd F(n), dy(n), S;
     Eigen::MatrixXd J(n, n);
     double initialResidualNorm = 0.0;
-    double initialDistance = 0.0;   // convergenceDistance at the start (relativeTolerance)
     const double startMagnitude = std::max(x.lpNorm<Eigen::Infinity>(), 1.0);
 
     // Non-monotone merit history (Grippo et al. 1986)
@@ -166,8 +165,7 @@ SolverStatus NewtonSolver::solve(Problem& problem,
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
         const double rhoNorm = weightedResidualNorm(F, S);
-        const double distance = convergenceDistance(F, S, options.tolerance);
-        if (iter == 0) { initialResidualNorm = residualNorm; initialDistance = distance; }
+        if (iter == 0) initialResidualNorm = residualNorm;
 
         // Track merit for non-monotone line search
         double phi = 0.5 * F.squaredNorm();
@@ -196,11 +194,7 @@ SolverStatus NewtonSolver::solve(Problem& problem,
             trace->iterations.push_back(ti);
         }
 
-        // Convergence: absolute
         if (rhoNorm < options.tolerance) return finish(SolverStatus::Success);
-        // Convergence: relative
-        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance)
-            return finish(SolverStatus::Success);
         // An iteration that no longer lowers a small residual may have reached the rounding noise of the equations
         if (stall.worthChecking(rhoNorm) && atNoiseFloor()) return finish(SolverStatus::Success);
 

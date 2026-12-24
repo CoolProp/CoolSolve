@@ -98,42 +98,6 @@ struct ExampleTestResult {
     std::vector<BlockStats> blockStats;
 };
 
-// Check if a file should be skipped (e.g. RTF or unsupported features)
-bool shouldSkipFile(const fs::path& filepath) {
-    std::ifstream file(filepath, std::ios::binary);
-    if (!file.is_open()) return true;
-    
-    char header[100] = {0};
-    file.read(header, 99);
-    std::string headerStr(header);
-    
-    if (headerStr.substr(0, 5) == "{\\rtf") return true;
-    
-    // Skip files with unsupported advanced features for now
-    if (headerStr.find("$bookmark") != std::string::npos ||
-        headerStr.find("module") != std::string::npos ||
-        headerStr.find("MODULE") != std::string::npos) {
-        return true;
-    }
-    
-    return false;
-}
-
-std::vector<fs::path> findEescodeFiles(const fs::path& directory) {
-    std::vector<fs::path> files;
-    if (!fs::exists(directory)) return files;
-    
-    for (const auto& entry : fs::directory_iterator(directory)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".eescode") {
-            if (!shouldSkipFile(entry.path())) {
-                files.push_back(entry.path());
-            }
-        }
-    }
-    std::sort(files.begin(), files.end());
-    return files;
-}
-
 ExampleTestResult testExampleFile(const fs::path& filepath) {
     ExampleTestResult result;
     result.filename = filepath.filename().string();
@@ -394,7 +358,7 @@ TEST_CASE("Comprehensive example file testing", "[.][examples-comprehensive]") {
         SKIP("Examples directory not found: " << examplesDir.string());
     }
     
-    auto files = findEescodeFiles(examplesDir);
+    auto files = modelFiles(examplesDir);
     if (files.empty()) {
         SKIP("No .eescode files found in: " << examplesDir.string());
     }
@@ -453,6 +417,20 @@ TEST_CASE("Comprehensive example file testing", "[.][examples-comprehensive]") {
     fs::path reportPath = fs::absolute(examplesDir) / "test_examples.md";
     writeDetailedReport(reportPath, results);
     std::cout << "\nDetailed report written to: " << reportPath.string() << "\n";
+    if (shouldStop()) SKIP("interrupted");
+
+    for (const auto& result : results) {
+        INFO(result.filename << ": " << result.errorMsg);
+        const auto known = KNOWN_FAILURES.find(result.filename);
+        if (known != KNOWN_FAILURES.end()) {
+            INFO("known failure (" << known->second << "): take it off the list");
+            CHECK_FALSE(result.solveSuccess);
+            continue;
+        }
+        CHECK(result.solveSuccess);
+        if (result.solveSuccess && result.hasExpectedSolution) CHECK(result.solutionValueCorrect);
+        if (result.equationCheckDone) CHECK(result.allEquationsSatisfied);
+    }
 }
 
 #include <catch2/catch_session.hpp>

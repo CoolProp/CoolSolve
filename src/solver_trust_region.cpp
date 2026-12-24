@@ -104,7 +104,6 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
     Eigen::VectorXd y = x.cwiseQuotient(scale);
     Eigen::VectorXd F(n), S;   // residuals and residual scale at y
     Eigen::MatrixXd J(n, n), J_unscaled(n, n);
-    double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
     double delta = options.trInitialRadius;
     bool deltaInitialized = !options.trAdaptiveRadius; // defer if adaptive
     int consecutiveRejects = 0;
@@ -211,8 +210,6 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
         const double rhoNorm = weightedResidualNorm(F, S);
-        const double distance = convergenceDistance(F, S, options.tolerance);
-        if (iter == 0) initialDistance = distance;
 
         if (options.verbose)
             std::cout << "TrustRegion iter " << iter << ": ||F||=" << residualNorm
@@ -242,7 +239,6 @@ SolverStatus TrustRegionSolver::solve(Problem& problem,
         }
 
         if (rhoNorm < options.tolerance) return finish(SolverStatus::Success);
-        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) return finish(SolverStatus::Success);
         if (stall.worthChecking(rhoNorm) && atNoiseFloor()) return finish(SolverStatus::Success);
 
         // Gradient g = J^T * F

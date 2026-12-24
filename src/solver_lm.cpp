@@ -67,7 +67,6 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
     Eigen::VectorXd JtF;
     double lambda = options.lmInitialLambda;
     double nu = 2.0;   // Nielsen's rejection multiplier (doubles on consecutive rejects)
-    double initialDistance = 0.0;   // convergenceDistance (solver_common.h) at the start: relativeTolerance
 
     // Cumulative diagonal scaling (Nielsen): D never decreases across iterations
     Eigen::VectorXd D_cumulative = Eigen::VectorXd::Constant(n, 1e-6);
@@ -125,8 +124,6 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
         double residualNorm = F.lpNorm<Eigen::Infinity>();
         // The convergence tests use the weighted residual (weightedResidual, solver_common.h)
         const double rhoNorm = weightedResidualNorm(F, S);
-        const double distance = convergenceDistance(F, S, options.tolerance);
-        if (iter == 0) initialDistance = distance;
 
         if (options.verbose)
             std::cout << "LM iter " << iter << ": ||F||=" << residualNorm
@@ -157,7 +154,6 @@ SolverStatus LevenbergMarquardtSolver::solve(Problem& problem,
 
         // Convergence checks
         if (rhoNorm < options.tolerance) return finish(SolverStatus::Success);
-        if (initialDistance > 0 && distance / initialDistance < options.relativeTolerance) return finish(SolverStatus::Success);
         if (stall.worthChecking(rhoNorm) && atNoiseFloor()) return finish(SolverStatus::Success);
 
         // Normal equations: (J^T J + lambda * D) dy = -J^T F, formed once per iterate
