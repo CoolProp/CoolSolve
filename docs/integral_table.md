@@ -154,8 +154,9 @@ Newton matrix `I − c·J`. Each step:
 
 The first step is chosen from `f` at the initial point, within the step of the
 model (the 5th argument of `INTEGRAL`, else a tenth of the interval).
-`integral.md` gives the number of evaluations of the right-hand side, those of the
-Jacobians, of the rejected steps and those that failed included (§3.3).
+`integral.md` gives the number of algebraic solves, for the integrator (of which for its
+Jacobians) and for the rows, those of the rejected steps and those that failed included
+(§3.3).
 
 Its gain is the accuracy given up, measured on the greenhouse models of the library
 (10 and 15 states, 6 days; Release, one thread). The figure is the largest
@@ -421,7 +422,7 @@ After a successful integral solve, CoolSolve writes the trajectory to:
 | **Auto CSV** | `<modelname>-integral.csv` next to the `.eescode` file (first column = integration var, then `$IntegralTable` columns in order). Regenerated on each run. |
 | **`.sol` file** | Appended `# IntegralTable` block (backward compatible). |
 | **CLI JSON** | `"integralTable"` and `"integralCsv"` fields in the analysis/solution JSON. |
-| **Debug folder** | `integral.md` (problem summary, method, step count, step statistics, evaluations of the right-hand side, trajectory preview) + copy of the CSV. |
+| **Debug folder** | `integral.md` (problem summary, method, step count, step statistics, algebraic solves, trajectory preview) + copy of the CSV. |
 | **GUI** | **Integral** tab in the bottom panel: scrollable columnar table, optional Plotly line plot, CSV export button. |
 | **ZIP bundle** | The CSV is exported in the ZIP bundle and restored on upload (round-trip identical to the parametric study). |
 
@@ -488,7 +489,7 @@ Count first how many models switch on a state.
 `EulerImplicit` difference `f`: n + 1 algebraic solves per Jacobian, for n states.
 The blocks have analytic derivatives, so the Jacobian of `f` follows by the
 implicit function theorem. Measure first the share of the Jacobians in the
-evaluations `integral.md` reports.
+algebraic solves `integral.md` reports.
 
 **4. BDF when the model gives no step** (1–2 days, plus re-validation of the
 dynamic models). At the default tolerances BDF matches RK4 at the steps of the
