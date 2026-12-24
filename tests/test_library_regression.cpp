@@ -42,6 +42,8 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 
+#include "policy_benchmark.h"
+
 #include "coolsolve/evaluator.h"
 #include "coolsolve/include_resolver.h"
 #include "coolsolve/library_store.h"
@@ -779,6 +781,38 @@ TEST_CASE("Library regression: every runnable library model against its .sol bas
             FAIL_CHECK(r.target.label() << " " << r.target.name << " (" << r.target.file << "): " << verdictName(r.verdict)
                        << ": " << summaryOf(r));
     if (notRun) FAIL_CHECK("Interrupted: " << notRun << " of " << sel.targets.size() << " target(s) were not run");
+}
+
+/**
+ * The held-out set of the solver work (docs/solver_roadmap.md §6, M3): the policies *Solve* and *Try Harder* on
+ * every runnable library model, with and without its initial guesses (policy_benchmark.h). The recovery methods
+ * are tuned on the examples; this set shows whether they carry over. The reference of a target is the root that
+ * the seeded *Solve* of the same build finds, not its `.sol`. Not a pass/fail test: compare two builds with
+ * tools/compare_policy_benchmark.py. COOLSOLVE_LIBRARY_DIR and the filters of the regression apply.
+ */
+TEST_CASE("Library held-out set: Solve and Try Harder without the guesses", "[.][library-heldout]") {
+    const LibraryLocation location = locateLibrary(std::getenv("COOLSOLVE_LIBRARY_DIR"), COOLSOLVE_LIBRARY_SOURCE_DIR);
+    if (!location.problem.empty()) SKIP(location.problem);
+    const fs::path root = fs::weakly_canonical(location.root);
+    const coolsolve::LibraryStore library{fileSystemSource(root)};
+    REQUIRE(library.available());
+    const Selection sel = selectTargets(root, splitList(std::getenv("COOLSOLVE_LIBRARY_TEST_FILTER")),
+                                        splitList(std::getenv("COOLSOLVE_LIBRARY_TEST_EXCLUDE")));
+    REQUIRE(!sel.targets.empty());
+
+    std::vector<policybench::Case> cases;
+    for (const auto& target : sel.targets) {
+        policybench::Case c;
+        c.label = target.label();
+        c.folder = target.folder;
+        c.file = target.file;
+        c.copy = copyModelFolder;
+        c.resolver = [&library](const fs::path& file) {
+            return coolsolve::IncludeResolver::forDirectory(file.parent_path().string(), file.filename().string(), &library);
+        };
+        cases.push_back(std::move(c));
+    }
+    policybench::run(cases, policybench::readSettings());
 }
 
 // ============================================================================
