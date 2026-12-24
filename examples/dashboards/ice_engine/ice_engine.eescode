@@ -77,7 +77,7 @@ rho_residuel = p_out / (r_mel * T_c)
 m_residuel = V_c * rho_residuel
 m_s = V_s * rho_out
 p_start = p_out
-Q_comb = m_s / f * LHV
+Q_comb = (m - m_residuel) / f * LHV  "heat of the fresh charge trapped at intake closing [J]"
 
 "--- Crank-angle integration: intake (-360) through expansion (+180) ---"
 p = p_start + INTEGRAL(p_dot_scaled, theta, -360, 180, 2)  "cylinder pressure [Pa]"
@@ -107,8 +107,10 @@ p_dot = -gamma * p / V * V_dot + ((gamma - 1) / V) * Q_dot_net + M_dot / m * p
 W_dot = p * V_dot
 
 "--- Cycle performance ---"
-eta_eng = W_tot / Q_comb  "indicated thermal efficiency [-]"
-IMEP = W_tot / V_s  "indicated mean effective pressure [Pa]"
-W_dot_eng = W_tot * i * n_c * N  "indicated power (4 cylinders) [W]"
+"The exhaust stroke, not integrated, is taken at the intake pressure"
+W_cycle = W_tot - p_out * V_s  "indicated work of the closed cycle [J]"
+eta_eng = W_cycle / Q_comb  "indicated thermal efficiency [-]"
+IMEP = W_cycle / V_s  "indicated mean effective pressure [Pa]"
+W_dot_eng = W_cycle * i * n_c * N  "indicated power (4 cylinders) [W]"
 
 $IntegralTable theta:2 p T V m M_dot x_b W_tot Q_tot

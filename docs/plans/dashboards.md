@@ -53,7 +53,7 @@ template, opened live in the GUI or on its own as a snapshot, and saved with the
 | R4 | Easy for an LLM to write from good instructions (given when the user clicks *Add dashboard*); doable by hand by editing a simple HTML template, not inside the GUI | §4.3, §4.5, §10 |
 | R5 | Variables placed on a schematic, at the right place whatever the window size | §5.6, D4 |
 | R6 | Variables are outputs (read from the results) or inputs; inputs follow the rule of the parametric table: only isolated, directly defined variables | §7 |
-| R7 | `INTEGRAL` models: animate plots, diagrams and schematics, live, from the integral table, with proper animation buttons; animated drawings (e.g. an internal combustion engine) | §8, example `dashboards/engine.html` |
+| R7 | `INTEGRAL` models: animate plots, diagrams and schematics, live, from the integral table, with proper animation buttons; animated drawings (e.g. an internal combustion engine) | §8, example `engine.html` (§18) |
 | R8 | Users are encouraged to go through an LLM with clear instructions; better still if the LLM can run the `coolsolve` binary | §10.3 |
 | R9 | The important GUI buttons (Solve, Update guesses, …) can be placed on a dashboard; they do nothing when the page is not served by the GUI | §5.2 (`cs-button`), §5.3 (`data-cs-action`), §9.3, §9.4 |
 | R10 | The plan is in `docs/` but not served online | header of this file, D1 |
@@ -152,6 +152,7 @@ and exportable as a single file that anyone opens in a browser.
   cycle). Tab menu: rename, duplicate, delete, *edit in the Diagrams tab* (diagrams: the tab then
   edits that definition, through the selector coolplot_integration.md §3.4 announced), *pop out*
   (its own window), *copy name* (to paste in a dashboard).
+  *As built:* saved plots have no *pop out*; a dashboard holding one `<cs-plot ref>` covers the need.
 - The bottom tab bar scrolls horizontally when it is full; the panel can be maximised
   (double-click on its header) so that a tab fills the window.
 - Both files are in the bundle (§9.7), and the LaTeX report already draws every definition of
@@ -234,8 +235,8 @@ The GUI never calls an LLM itself (D16): no API key, no cost, works offline and 
 
 The contract is what an author — a person or an LLM — writes. It is small on purpose: a few custom
 elements, a few `data-cs-*` attributes, a safe expression language and one JavaScript hook; the
-rest is ordinary HTML, CSS and SVG. The prototype `dashboards/coolsolve-dashboard.js` implements it
-(Plotly aside) and the two examples use every part of it.
+rest is ordinary HTML, CSS and SVG. The contract as built is in
+[`docs/dashboards.md`](../dashboards.md); this section is the design.
 
 ### 5.1 File
 
@@ -361,7 +362,7 @@ the text grows and shrinks with the drawing (D4). The rest of the page (cards, p
 uses normal responsive CSS.
 
 Checked with the prototype at 1280 px and at 375 px wide: the labels stay on their state points,
-no horizontal scroll (`dashboards/heat_pump.html`).
+no horizontal scroll (`heat_pump.html`, §18).
 
 ### 5.7 Units
 
@@ -514,7 +515,7 @@ Everything bound to a name follows the player: `cs-value`, the `data-cs-*` bindi
 visibility, rotations, translations, flows), the cursors of the plots (`cursor`: a marker on a p–V
 loop, a vertical line on a time plot, a point on a CoolPlot diagram placed through its `axes`,
 §9.10), and the `onFrame` functions (mechanisms). Steady values stay as solved. See
-`dashboards/engine.html`: crank, rod, piston and intake valve follow the crank angle, the gas
+`engine.html` (§18): crank, rod, piston and intake valve follow the crank angle, the gas
 colour follows its temperature, the spark and the flame show at the right angles, the intake flow
 moves while the valve is open, the p–V loop and the pressure and temperature curves carry the
 cursor.
@@ -887,10 +888,10 @@ the dashboards restore what the import dropped).
 
 | Model | Kind | Exercises | Dashboard |
 |---|---|---|---|
-| `CSL-0025` *heat_pump_cycle_r22_30kw* (55 eq.) | steady, R22 | values on a schematic, numeric inputs, *Solve* / *Update guesses*, its p-h diagram (CoolPlot, the cycle from the arrays `P[i]`, `h[i]`) in `diagrams.json`, pipes coloured by temperature, flows moving with the mass flow, a warning limit | `dashboards/heat_pump.html` (prototype); to become the library's `dashboards/main.html` |
+| `CSL-0025` *heat_pump_cycle_r22_30kw* (55 eq.) | steady, R22 | values on a schematic, numeric inputs, *Solve* / *Update guesses*, its p-h diagram (CoolPlot, the cycle from the arrays `P[i]`, `h[i]`) in `diagrams.json`, pipes coloured by temperature, flows moving with the mass flow, a warning limit | `heat_pump.html` (§18); to become the library's `dashboards/main.html` |
 | `CSL-0345` *r134a_isenthalpic_throttle* (16 eq., variant R1234yf) | steady | the input-rule extension: **string input** (radio R134a / R1234yf) and **array-element inputs** (`T[1]`, `P[1]`); parity with the radio button and edit boxes of the EES Diagram window | throttle sketch, inlet/outlet states, T-h diagram |
 | `CSL-0339` *gas_spring_oscillator* (28 eq.) | dynamic (time, 5 s) | the EES animation of the original (`Ball.top`): `data-cs-translate`, colour by gas temperature, `realtime` player, L(t) and P(t) with cursors. The file has no `$IntegralTable`: the checker must tell which line to add for P and T | ball in a tube over a bottle |
-| `CSL-0024` *single_cylinder_engine_weibe* (72 eq.) | dynamic (crank angle) | a mechanism drawn by `onFrame`, declarative show / rotate / fill / flow, p–V loop on log axes with a cursor, a band for the combustion window | `dashboards/engine.html` (prototype), on a variant integrating from −360° to +180° (below) |
+| `CSL-0024` *single_cylinder_engine_weibe* (72 eq.) | dynamic (crank angle) | a mechanism drawn by `onFrame`, declarative show / rotate / fill / flow, p–V loop on log axes with a cursor, a band for the combustion window | `engine.html` (§18), on a variant integrating from −360° to +180° (below) |
 | `CSL-0009` *dhw_tank_dynamic* (20 eq.) | dynamic, 18 000 rows | a large integral table (decimation of exports, interpolation speed), schedules shown with `data-cs-show` (heater on, tap draw), tank colour by temperature, 5 h played in 15 s | tank, heater, tap, T(t), heat flows |
 | `CSL-0019` *orc_simple_r245fa* (182 eq.) | steady, large | about forty labels on a P&ID-like schematic, speed of the data builder and of the page, a T-s diagram | stretch goal |
 
@@ -1008,7 +1009,7 @@ Taken while hesitating, without asking (R14). Each can be revisited; the alterna
 | D11 | **Manual solve** by default; `autosolve` per dashboard | Always solve on change | Many library models take seconds; a slider that solves at each move would freeze the page |
 | D12 | Animation is a **playback of the integral table** in the browser, interpolated; *follow the solve* later | Re-solving per frame; streaming during the solve | "Live, but using the results of the integral table" (the request); smooth, instant, works in standalone files |
 | D13 | The bundle carries the runtime and `results.js` (generated, ignored at import), not Plotly | Nothing generated in the bundle; Plotly in every bundle | The unzipped folder opens offline from `file://` for a few kB; 1.4 MB in every bundle is too much, and the standalone export covers offline plots |
-| D14 | Dashboards and saved plots are **bottom-panel tabs**, with pop-out and presentation; a dashboard may ask to open in its pop-up window (D24) | A right-panel tab; a separate page only | The request places saved diagrams at the bottom; one place for both; the panel is resizable and maximisable, and pop-out gives a full window |
+| D14 | Dashboards and saved plots are **bottom-panel tabs**, with pop-out and presentation; a dashboard may ask to open in its pop-up window (D24). As built: no pop-out for saved plots (§4.1) | A right-panel tab; a separate page only | The request places saved diagrams at the bottom; one place for both; the panel is resizable and maximisable, and pop-out gives a full window |
 | D15 | Buttons: `solve` (with *Try Harder*), `update-guesses`, `stop`, `reset-inputs` | Also *Save*, *Open*, *Debug solve* | The actions that make sense while exploring; file actions stay in the toolbar (a dashboard must not trigger downloads) |
 | D16 | The GUI **does not call an LLM**: it generates the prompt, the user pastes it; the contract text has one source, `docs/dashboards.md` (markers), embedded in every build | Built-in LLM calls with an API key; a separate authoring guide | No key, no cost, offline, provider-neutral; one text for users and LLMs cannot drift |
 | D17 | CLI options `--dashboard-prompt`, `--dashboard-check`, `--dashboard-export` | Sub-commands (`coolsolve dashboard check`) | Consistent with the existing long options of `main.cpp` |
@@ -1078,35 +1079,12 @@ Taken while hesitating, without asking (R14). Each can be revisited; the alterna
 
 ## 18. The example files
 
-In [`dashboards/`](dashboards/), next to this plan (not served either):
-
-| File | What |
-|---|---|
-| `coolsolve-dashboard.js` | Prototype runtime (plain JavaScript, no dependency): stage scaling, `cs-value`, `cs-input`, `cs-button`, `cs-status`, `cs-plot` (diagrams: the CoolPlot SVG with state tooltips placed through its axes; columns: small SVG charts instead of Plotly), `cs-player`, the `data-cs-*` bindings, `data-cs-action` and `data-cs-set`, `CoolSolve.action` / `setInput(s)` / `onStatus` / `hosted`, the `cs-hosted` / `cs-standalone` classes, the expression language, units, problem badge, layout helper (<kbd>L</kbd>), and the host protocol of §9.3 (`data`, `status` with available actions and *Try Harder*) |
-| `engine.html` + `engine.results.js` | `CSL-0024` animated: slider-crank mechanism, valves, spark, flame, gas coloured by temperature, p–V loop and p(θ), T(θ) with cursors, player (the "animated internal combustion engine" of the request) |
-| `heat_pump.html` + `heat_pump.results.js` | `CSL-0025`: values on the schematic at the four states, COP, pipes coloured by temperature with moving flows, inputs and buttons, two preset buttons (`data-cs-set` + `data-cs-action="solve"`), a compressor that solves when clicked with a *click to solve* hint shown in the GUI only (all disabled standalone), saved P-h diagram |
-
-**Opening them.** Double-click the `.html` file (it reads its `*.results.js` from the same folder,
-`file://` is fine), or serve the folder: `python3 -m http.server -d docs/plans/dashboards`. Keys:
-space (play/pause), ←/→ (step), <kbd>L</kbd> (layout helper; drag a label, its new tag is copied).
-
-**Where the data come from.** `heat_pump.results.js`: the `.sol` baseline of `CSL-0025`, and its
-p-h diagram drawn by CoolSolve 0.5.0 (`coolsolve --no-sol --diagram diagrams.json -o ph.svg
-heat_pump_cycle_r22_30kw.eescode`) from this definition:
-
-```json
-{"format": "coolsolve-diagrams", "version": 1, "diagrams": [
- {"name": "ph", "fluid": "R22",
-  "spec": {"diagram": "ph", "units": "engineering", "limits": "ACHP",
-           "isolines": [{"key": "T", "num": 8}, {"key": "s", "num": 8}, {"key": "Q", "num": 5}],
-           "settings": {"labels": {"mode": "rails", "symbols": "unicode"}}},
-  "cycles": [{"name": "Cycle", "numbers": true, "arrays": {"p": "P", "h": "h"}, "closed": true}]}]}
-```
-
-(`"units": "engineering"` draws kJ/kg and bar; the Diagrams tab stores the model's units, which
-the server, the report and dashboards draw as stored.) `engine.results.js`: a CLI run of `CSL-0024`
-with the integration window extended to +180° (§11). Inputs were detected with the rule of §7.1,
-units taken from the comments of the model. They follow the data contract of §6.
+The plan came with a prototype runtime (plain JavaScript), removed now that `gui/src/dashboard/`
+replaces it (git history keeps it). Its two hand-written pages, `heat_pump.html` (`CSL-0025`) and
+`engine.html` (`CSL-0024`), with their `*.results.js` snapshots, are test fixtures in
+[`tests/fixtures/dashboards/`](../../tests/fixtures/dashboards/); the `dashboards/*.html` names of
+these two pages above refer to them. The data of the snapshots come from the `.sol` baseline of
+`CSL-0025` and from a run of `CSL-0024` with the integration window extended to +180° (§11).
 
 **Sketch of a generated prompt** (`CSL-0025`, abbreviated):
 

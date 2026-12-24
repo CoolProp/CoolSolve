@@ -97,6 +97,12 @@ Once the targeted tests pass, run the full suite to catch regressions:
 ./coolsolve_tests "[library-regression]"
 ```
 
+The dashboards have their own tests: `./coolsolve_tests "[dashboard]"` and, from
+`build/`, `python3 ../tests/test_dashboard_standalone.py ./coolsolve`,
+`test_dashboard_api.py --auto` and `test_gui_dashboards.py --auto`. Their browser
+checks need Chromium and the Python package `websockets`: set `CHROME=<path>`
+and check that they ran, as they are skipped silently otherwise.
+
 A contribution is **not ready for review** until all three of the first
 suites pass on your machine. Pay special attention to `examples/test_examples.md` and
 `examples/solver_robustness_report.md` — large changes in iteration count or
@@ -218,6 +224,10 @@ Beyond the config editor, several other GUI surfaces may need updates:
       **`diagram/`** (Diagrams tab), **`PlotlyChart.tsx`**,
       **`DebugViewer.tsx`**, **`Toolbar.tsx`**, **`Tooltip.tsx`** —
       update only the components that actually expose the feature.
+- [ ] **Dashboards**: the pages' runtime is `gui/src/dashboard/`, their host
+      `gui/src/components/Dashboard*.tsx`. A new element, attribute or binding
+      is added to the runtime, to the checker (`src/dashboard.cpp`) and to the
+      contract in [`dashboards.md`](dashboards.md), which is also the AI prompt.
 
 ### 3.6 Server / REST API
 
@@ -258,6 +268,11 @@ The GUI exchanges complete model state as a ZIP bundle through
       session state is identical.
 - [ ] If you change the bundle layout, document the new convention here
       and in `docs/gui.md`.
+
+The entries beside the model files ([GUI §7.2](gui.md#72-zip-bundle-format)):
+`diagrams.json`, `plots.json`, `dashboards/*.html`, `dashboards/assets/*`, and
+the generated `dashboards/coolsolve-dashboard.js` and `dashboards/results.js`,
+which the upload ignores.
 
 ### 3.8 Debug Mode (`-d` flag)
 
@@ -338,6 +353,9 @@ it** — models meant for users belong to the
       result is not validated.**
 - [ ] If the example needs initial guesses, add a
       `examples/<feature_name>.initials` file.
+- [ ] `[examples-comprehensive]` does not visit subfolders: the models of
+      `examples/dashboards/` are solved by `test_dashboard_standalone.py`
+      (export), not checked against expected values.
 
 ### 3.12 README and Documentation
 
@@ -574,7 +592,7 @@ concern lives.
 | Dashboards & model inputs (C++ core)     | `include/coolsolve/dashboard.h`, `src/dashboard.cpp`, `include/coolsolve/model_inputs.h`, `src/model_inputs.cpp`, `cmake/embed_dashboard_doc.cmake` |
 | Dashboards & saved plots (server routes, bundle, library snapshots) | `src/server.cpp` (`/api/v1/dashboards/*`, `/api/v1/dashboard-data`, `/api/v1/inputs`, `/api/v1/plots/*`, `/d/{sid}/*`, `/library/.../dashboards/*.html`), `cmake/embed_library.cmake`, `src/library_store.cpp` |
 | GUI Dashboards & saved plot tabs         | `gui/src/dashboard/` (runtime + templates), `gui/src/plots/figures.ts`, `gui/src/components/Dashboard{Host,Tab,Window,Menu}.tsx`, `AddDashboardModal.tsx`, `SavedPlotTab.tsx`, `gui/src/utils/session{Actions,Channel}.ts` |
-| Dashboard tests                          | `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py`, `tests/test_dashboard_api.py`, `tests/test_gui_dashboards.py`, `examples/dashboards/` |
+| Dashboard tests                          | `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py`, `tests/test_dashboard_api.py`, `tests/test_gui_dashboards.py`, `tests/fixtures/dashboards/`, `examples/dashboards/` |
 | Diagram tests and CoolPlot fixtures      | `tests/test_diagram.cpp`, `tests/test_diagram_outputs.cpp` (badge, files, report, CLI), `tests/test_diagram_api.py`, `tests/test_gui_diagrams.py`, `tests/fixtures/coolplot/`, `tools/coolplot_fixtures.py`; the grouping of states on the library models: `tests/test_diagram_states_library.cpp` (hidden tag `[diagram-states-library]`) |
 | Comprehensive example tests              | `tests/test_examples.cpp` (`EXPECTED_SOLUTIONS`)     |
 | Solver robustness tests                  | `tests/test_solver_robustness.cpp`                   |
