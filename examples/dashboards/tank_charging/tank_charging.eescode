@@ -31,7 +31,7 @@ P = pressure(R134a, D=rho, u=u)
 h = enthalpy(R134a, D=rho, u=u)
 s = entropy(R134a, D=rho, u=u)
 x = quality(R134a, D=rho, u=u)
-"Liquid volume fraction inside the tank (0 once superheated, where CoolProp quality = -1)"
+"Liquid volume fraction inside the tank (0 once superheated, where the quality is 100)"
 rho_l = density(R134a, T=T_init, x=0)
 liq_frac = IF(x, IF(1 - x, (1 - x) * rho / rho_l, 0), 0)
 E_added = Q_dot_in * time  "cumulative thermal energy added [J]"
