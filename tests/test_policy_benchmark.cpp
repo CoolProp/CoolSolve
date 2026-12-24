@@ -13,7 +13,6 @@
 #include "expected_solutions.h"
 #include "coolsolve/evaluator.h"
 #include "coolsolve/runner.h"
-#include "coolsolve/solution_checker.h"
 #include "coolsolve/version.h"
 #include <catch2/catch_test_macros.hpp>
 #include <algorithm>
@@ -135,7 +134,7 @@ RunOutcome runOnce(const Case& c, const fs::path& file, const std::string& polic
     for (const auto& [name, value] : solve.variables)
         if (!solve.isStringVariable(name)) out.values[name] = value;
     if (!success) {
-        out.verdict = stopped ? "timeout" : "not-solved";
+        out.verdict = stopped ? "timeout" : solve.status == coolsolve::SolverStatus::CheckFailed ? "check-failed" : "not-solved";
         if (out.detail.empty())
             out.detail = oneLine(coolsolve::statusToString(solve.status) + ": " + solve.errorMessage);
         return out;
@@ -146,17 +145,6 @@ RunOutcome runOnce(const Case& c, const fs::path& file, const std::string& polic
             out.detail = name;
             return out;
         }
-    const auto check = coolsolve::checkSolution(runner.getIR(), solve.variables, solve.stringVariables,
-                                                options.coolpropConfig, 1e-3, &runner.getLookupTableStore());
-    if (!check.allSatisfied) {
-        out.verdict = "check-failed";
-        for (const auto& chk : check.checks)
-            if (!chk.satisfied) {
-                out.detail = oneLine(chk.originalText);
-                break;
-            }
-        return out;
-    }
     out.verdict = "verified";
     return out;
 }

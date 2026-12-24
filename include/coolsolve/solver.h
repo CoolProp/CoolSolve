@@ -66,7 +66,8 @@ enum class SolverStrategy {
     Partitioned,       ///< Per-variable diagonal updates (tear-based)
     BisectionND,       ///< Multi-dimensional bisection (small systems only, n≤8)
     Homotopy,          ///< Homotopy continuation (global convergence)
-    Kinsol             ///< SUNDIALS-KINSOL-style inexact Newton / Picard / Anderson-accelerated fixed point
+    Kinsol,            ///< SUNDIALS-KINSOL-style inexact Newton / Picard / Anderson-accelerated fixed point
+    PseudoTransient    ///< Pseudo-transient continuation (steady state of the pseudo-time flow V dx/dt = -F)
 };
 
 /**
@@ -381,6 +382,9 @@ struct SolverOptions {
     // Raised by another attempt at the same block whose success makes this one useless (parallel attempts).
     const std::atomic<bool>* stopFlag = nullptr;
 
+    // Passes through the pipeline while each lowers the residual (solveBlockSequential); fewer for an attempt of the ladder.
+    int pipelineRounds = 10;
+
     /// Set the deadline `timeoutSeconds` from now, unless there is none to set or an earlier one already runs.
     void startClock() {
         if (timeoutSeconds > 0)
@@ -517,6 +521,14 @@ struct SolverAttempt {
 /**
  * @brief Records the iteration history for debugging.
  */
+/// One attempt of *Try Harder* on a block that *Solve* did not solve (Solver::solveBlockTryHarder).
+struct LadderStep {
+    std::string label;                 ///< what was tried
+    SolverStatus status;
+    double milliseconds = 0.0;
+    std::string note;                  ///< why it failed, or which value of its root is physically impossible
+};
+
 struct SolverTrace {
     struct Iteration {
         int iter;
@@ -563,6 +575,9 @@ struct SolverTrace {
     bool redecompositionApplied = false;
     int numSubBlocks = 0;
     std::vector<int> subBlockSizes;   // size of each sub-block after re-decomposition
+
+    /// The attempts of *Try Harder* up to the one that solved the block; empty for a block that *Solve* solves.
+    std::vector<LadderStep> ladder;
     
     std::string toString() const;
 };
@@ -576,6 +591,8 @@ struct SolverTrace {
  * 
  * Defines the interface for solving F(x) = 0 where F: R^n -> R^n.
  */
+class PhysicalBounds;
+
 class NonLinearSolver {
 public:
     /**
@@ -867,6 +884,22 @@ private:
                                  std::string* detailedError);
 };
 
+/**
+ * @brief Pseudo-transient continuation (Kelley & Keyes 1998, docs/solver_roadmap.md §9.4): the pseudo-time flow
+ *        V dx/dt = -F(x) followed to its steady state by implicit Euler steps, (V/d + J) s = -F.
+ *
+ * A small pseudo-time step d gives short, safe steps (each equation relaxes its own variable); as the residual falls d
+ * grows and the iteration becomes Newton's. A step that cannot be evaluated or that raises the residual much is retried
+ * with a smaller d. Its stationary points are the roots of F, and V keeps the step defined where J is singular.
+ * V holds the entries J_{i,m(i)} of the matching m of equations and variables with the largest product of scaled entries.
+ * No user option: the parameters are those of src/solver_ptc.cpp.
+ */
+class PseudoTransientSolver : public NonLinearSolver {
+public:
+    SolverStatus solve(Problem& problem, Eigen::VectorXd& x_guess, const SolverOptions& options = SolverOptions(),
+                       SolverTrace* trace = nullptr, std::string* detailedError = nullptr) override;
+};
+
 // ============================================================================
 // Specialized 1D Root-Finding Solver
 // ============================================================================
@@ -1024,6 +1057,10 @@ struct SolveResult {
         // Per-solver attempt results (only populated when tracing is enabled)
         std::vector<SolverAttempt> solverAttempts;
 
+        /// The attempts of *Try Harder* on this block (SolverTrace::ladder), and the one that solved it (empty: none needed).
+        std::vector<LadderStep> ladder;
+        std::string rescuedBy;
+
         // Re-decomposition info
         bool redecompositionApplied = false;
         int numSubBlocks = 0;
@@ -1122,6 +1159,8 @@ private:
     const LookupTableStore* lookupTableStore_ = nullptr;
     /// Variables for which the warning W002 (value below the tolerance) has been given: once per variable.
     std::set<std::string, CaseInsensitiveLess> tinyValueWarned_;
+    std::shared_ptr<const PhysicalBounds> bounds_;                  ///< of the model, built when *Try Harder* first needs it
+    std::chrono::steady_clock::duration ladderTime_{0};             ///< spent by the ladder on the blocks of this solve
 
     /**
      * @brief Warning W002 for the unknowns of a block solved implicitly (not an explicit equation `x = expr`,
@@ -1182,6 +1221,17 @@ private:
                                          SolverTrace* trace,
                                          std::string* outErrorMessage,
                                          std::string* multistartInfo);
+
+    /**
+     * @brief *Try Harder* on a block (src/solver_ladder.cpp): solveBlock with the options of *Solve*, then, if it fails or
+     *        gives a physically impossible value, the ladder of reformulations, methods and starts.
+     *
+     * The first attempt in the order of the ladder that succeeds gives the solution, whatever the number of threads
+     * (`multiStartNumCores`). All the blocks of a solve share a budget of time.
+     * @param rescue  the attempt that solved the block, for the user; empty when *Solve* did
+     */
+    SolverStatus solveBlockTryHarder(size_t blockIndex, const SolverOptions& options, SolverTrace* trace,
+                                     std::string* outErrorMessage, std::string* rescue);
 
     /**
      * @brief Build alternative starting vectors for a block from the inferred

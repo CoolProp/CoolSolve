@@ -22,6 +22,15 @@ struct PropertyCall {
     std::string fluid;                                        ///< CoolSolve fluid name (FluidRegistry::getName)
     std::vector<std::pair<std::string, std::string>> vars;    ///< (variable, quantity key), inputs then output
     bool quality = false;                                     ///< a vapour quality among its inputs or output (a value too)
+    std::map<std::string, double> numbers;                    ///< its inputs that are plain numbers, by quantity key (R=1, x=0)
+};
+
+/// The property calls of a model that describe one state: the first variable of each quantity, and the quantities that
+/// the calls give as numbers.
+struct CallGroup {
+    std::string fluid;
+    std::map<std::string, std::string> vars;   ///< quantity key -> variable
+    std::map<std::string, double> numbers;     ///< quantity key -> value
 };
 
 /// The property calls of a model's equations, in the order of the equations: functions of a state (temperature,
@@ -49,6 +58,10 @@ struct ModelState {
 
 /// The states of a model by fluid.
 using ModelStates = std::map<std::string, std::vector<ModelState>>;
+
+/// The property calls \p calls grouped by state (the rule of groupStates), in the order of the calls: every group, those
+/// of a single variable included. For the starts of the solver (solver_starts.h) and groupStates.
+std::vector<CallGroup> groupCalls(const std::vector<PropertyCall>& calls, bool mergeOnTp = true);
 
 /**
  * @brief The states of a model by fluid from its property calls (§4.2): calls on the same fluid that share two

@@ -1,4 +1,5 @@
 #include "coolsolve/runner.h"
+#include "coolsolve/physical_bounds.h"
 #include "coolsolve/latex_report.h"
 #include "coolsolve/variable_inference.h"
 #include "coolsolve/evaluator.h" // For getProfilingStatsString
@@ -161,17 +162,18 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
         addIncludedLookupTables(lookupTableStore_, parseResult_, &diagnostics_);
 
         t1 = std::chrono::high_resolution_clock::now();
+        SolverOptions solveOptions = options;
+        solveOptions.startClock();   // timeoutSeconds: the budget of the whole solve, from here
 
         if (integralModel_) {
             // ----- Dynamic (INTEGRAL) path -----
-            IntegralSolver isolver(parseResult_.program, *ir_, analysisResult_, options,
+            IntegralSolver isolver(parseResult_.program, *ir_, analysisResult_, solveOptions,
                                    &lookupTableStore_);
-            integralResult_ = isolver.solve(makeIntegratorOptions(options));
+            integralResult_ = isolver.solve(makeIntegratorOptions(solveOptions));
             // Map the integral result onto solveResult_ so the existing
             // debug/JSON/.sol downstream code keeps working unchanged.
             solveResult_.success = integralResult_.success;
-            solveResult_.status = integralResult_.success ? SolverStatus::Success
-                                                          : SolverStatus::EvaluationError;
+            solveResult_.status = integralResult_.success ? SolverStatus::Success : integralResult_.status;
             solveResult_.errorMessage = integralResult_.errorMessage;
             solveResult_.detailedError = integralResult_.errorMessage;
             solveResult_.variables = integralResult_.algebraicResult.variables;
@@ -182,8 +184,9 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
             // ----- Algebraic path (unchanged) -----
             Solver solver(*ir_, analysisResult_, options.coolpropConfig);
             solver.setLookupTableStore(&lookupTableStore_);
-            solveResult_ = solver.solve(options, enableTracing);
+            solveResult_ = solver.solve(solveOptions, enableTracing);
         }
+        if (solveResult_.success) verifySolution(options);
 
         t2 = std::chrono::high_resolution_clock::now();
         timing_.solve_time_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
@@ -203,6 +206,38 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
     }
     
     return solveResult_.success;
+}
+
+void CoolSolveRunner::verifySolution(const SolverOptions& options) {
+    checkResult_ = checkSolution(*ir_, solveResult_.variables, solveResult_.stringVariables, options.coolpropConfig, 1e-3,
+                                 &lookupTableStore_);
+    if (checkResult_.allSatisfied) {
+        if (integralModel_) return;
+        // A root of every equation can still be no solution of the problem
+        const PhysicalBounds bounds(*ir_);
+        for (const auto& [name, value] : solveResult_.variables)
+            if (const std::string what = bounds.violation(name, value); !what.empty())
+                solveResult_.diagnostics.push(DiagnosticSeverity::Warning, "W003",
+                    what + " — every equation is met, but the root is not physical: change the guess values, or use Try Harder", "solver");
+        return;
+    }
+    solveResult_.diagnostics.merge(checkResult_.diagnostics);
+    solveResult_.success = false;
+    if (!checkResult_.fatalError.empty()) {   // a CALL ERROR of the model at its solution
+        solveResult_.status = SolverStatus::EvaluationError;
+        solveResult_.errorMessage = checkResult_.fatalError;
+    } else {
+        solveResult_.status = SolverStatus::CheckFailed;
+        const EquationCheckResult* worst = nullptr;
+        for (const EquationCheckResult& check : checkResult_.checks)
+            if (!check.satisfied && (!worst || check.relativeError > worst->relativeError)) worst = &check;
+        std::ostringstream message;
+        message << "Solution verification failed: " << checkResult_.violatedCount << " of " << checkResult_.totalEquations
+                << " equations not met at the solution of the solver";
+        if (worst) message << ", first of all " << worst->originalText << " (left " << worst->lhsValue << ", right " << worst->rhsValue << ")";
+        solveResult_.errorMessage = message.str();
+    }
+    solveResult_.detailedError = solveResult_.errorMessage;
 }
 
 int CoolSolveRunner::loadInitials(const std::string& initialsPath) {

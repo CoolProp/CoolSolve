@@ -3,6 +3,7 @@
 #include "coolsolve/parser.h"
 #include "coolsolve/ir.h"
 #include "coolsolve/structural_analysis.h"
+#include "coolsolve/solution_checker.h"
 #include "coolsolve/solver.h"
 #include "coolsolve/lookup_table.h"
 #include "coolsolve/diagnostic.h"
@@ -46,6 +47,9 @@ public:
     const StructuralAnalysisResult& getAnalysisResult() const { return analysisResult_; }
     const SolveResult& getSolveResult() const { return solveResult_; }
     const PipelineTiming& getTiming() const { return timing_; }
+    /// The check of the solution (every equation evaluated again): run() makes it once the solver has converged, and a
+    /// solution that fails it is no success (SolverStatus::CheckFailed). Empty when the solver did not converge.
+    const SolutionCheckResult& getCheckResult() const { return checkResult_; }
 
     /// True if the last run solved an equation-based dynamic (INTEGRAL) model.
     bool hasIntegralResult() const { return integralResult_.success || integralModel_; }
@@ -101,6 +105,9 @@ public:
     }
 
 private:
+    /// The last word on a converged solve: checkSolution, then the values that are physically impossible (warning W003).
+    void verifySolution(const SolverOptions& options);
+
     /// Sets \p eval to the state where the solve stopped: the solution after a success; after a failure the blocks
     /// solved at their solution, the block that failed at the last iterate of its solver (when its trace holds one of
     /// the size of the block), the later blocks at their guesses. Before any solve, the guesses.
@@ -114,6 +121,7 @@ private:
     std::unique_ptr<IR> ir_;
     StructuralAnalysisResult analysisResult_;
     SolveResult solveResult_;
+    SolutionCheckResult checkResult_;
     IntegralSolveResult integralResult_;
     bool integralModel_ = false;   ///< set when the parsed model contains INTEGRAL()
     PipelineTiming timing_;

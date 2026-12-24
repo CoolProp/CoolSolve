@@ -1,4 +1,5 @@
 #include "coolsolve/solver.h"
+#include "coolsolve/solver_block_eval.h"
 #include "coolsolve/solver_common.h"
 #include "coolsolve/symbolic_reduction.h"
 #include "coolsolve/variable_inference.h"
@@ -149,6 +150,7 @@ std::string strategyToString(SolverStrategy strategy) {
         case SolverStrategy::BisectionND:       return "BisectionND";
         case SolverStrategy::Homotopy:          return "Homotopy";
         case SolverStrategy::Kinsol:            return "Kinsol";
+        case SolverStrategy::PseudoTransient:   return "PseudoTransient";
         default:                                return "Unknown";
     }
 }
@@ -168,6 +170,8 @@ bool parseStrategy(const std::string& name, SolverStrategy& out) {
     if (lower == "homotopy" || lower == "continuation")
                                                     { out = SolverStrategy::Homotopy; return true; }
     if (lower == "kinsol" || lower == "kin")        { out = SolverStrategy::Kinsol; return true; }
+    if (lower == "pseudotransient" || lower == "pseudo_transient" || lower == "ptc")
+                                                    { out = SolverStrategy::PseudoTransient; return true; }
     return false;
 }
 
@@ -220,6 +224,8 @@ std::unique_ptr<NonLinearSolver> createSolver(SolverStrategy strategy) {
             return std::make_unique<HomotopySolver>();
         case SolverStrategy::Kinsol:
             return std::make_unique<KINSOLSolver>();
+        case SolverStrategy::PseudoTransient:
+            return std::make_unique<PseudoTransientSolver>();
         case SolverStrategy::Partitioned:
             // Partitioned is handled specially by the orchestrator (needs structural info).
             return nullptr;
@@ -510,15 +516,6 @@ void Solver::setStringVariable(const std::string& name, const std::string& value
     evaluator_.setStringVariableValue(name, value);
 }
 
-namespace {
-
-/**
- * Give \p problem the callback that evaluates \p blockEval: residuals F and, on request, the Jacobian J.
- * Each evaluation that computes the Jacobian also stores the residual scale S of the block in
- * `problem.residualScale` (EvaluationResult::scale), and a residual-only evaluation leaves it as it was:
- * the solvers weight their convergence tests with the scale of the last Jacobian evaluation.
- * The problem is written by its callback: one problem per thread.
- */
 void setBlockEvaluate(NonLinearSolver::Problem& problem, BlockEvaluator& blockEval,
                       const VariableValues& externalVars, const StringValues& externalStringVars) {
     problem.evaluate = [&problem, &blockEval, &externalVars, &externalStringVars]
@@ -537,6 +534,8 @@ void setBlockEvaluate(NonLinearSolver::Problem& problem, BlockEvaluator& blockEv
         }
     };
 }
+
+namespace {
 
 /// `isAtNoiseFloor` (solver_common.h) at the point \p x of a block, evaluated there: residuals \p F, \p at.
 bool blockAtNoiseFloor(BlockEvaluator& blockEval, const Eigen::VectorXd& x, const Eigen::VectorXd& F, const EvaluationResult& at,
@@ -1255,6 +1254,7 @@ int strategyIterationLimit(SolverStrategy strategy, size_t blockSize, const Solv
         case SolverStrategy::Kinsol:               // its fixed-point modes converge slowly
             least = blockSize > 10 ? 500 : 300;
             break;
+        case SolverStrategy::PseudoTransient:      // short steps far from the root
         case SolverStrategy::Homotopy:             // steps along the path, each with its own corrector
             least = 200;
             break;
@@ -1423,12 +1423,11 @@ SolverStatus Solver::solveBlockSequential(size_t blockIndex,
     // from the best solution found so far.  This lets later-stage
     // solvers (such as Newton) finish the job when the initial guess
     // was originally too far away.
-    constexpr int    MAX_ROUNDS             = 10;
     constexpr double RESTART_MIN_IMPROVEMENT = 0.05; // restart if residual dropped by at least 5%
     bool skipPartitioned = false; // set if Partitioned worsens the solution
     std::optional<SolverStatus> stop;   // the solve is interrupted (cancelled, or its time budget used up)
 
-    for (int round = 0; round < MAX_ROUNDS && !stop; ++round) {
+    for (int round = 0; round < options.pipelineRounds && !stop; ++round) {
         Eigen::VectorXd roundStartF = bestF;
 
     for (size_t idx = 0; idx < options.solverPipeline.size(); ++idx) {
@@ -2853,23 +2852,7 @@ void Solver::warnTinyValues(size_t blockIndex, double tolerance, DiagnosticColle
 }
 
 SolverOptions Solver::effectiveOptions(const SolverOptions& options) {
-    // Deep Search override: when options.deepSearch is set (the GUI's "Try
-    // Harder" button), substitute the deep-search pipeline and force tearing,
-    // symbolic reduction and equation scaling on, regardless of their normal
-    // defaults.  Multi-start engagement is decided later via
-    // isMultiStartActive(), which already consults `deepSearch`.
     SolverOptions effOpts = options;
-    if (effOpts.deepSearch) {
-        if (!effOpts.deepSearchPipeline.empty()) {
-            effOpts.solverPipeline = effOpts.deepSearchPipeline;
-        }
-        // Mirror the deep-search-specific execution mode (sequential/parallel)
-        // onto the active pipeline mode so solveBlock sees it.
-        effOpts.pipelineMode = effOpts.deepSearchPipelineMode;
-        effOpts.enableTearing = true;
-        effOpts.enableSymbolicReduction = true;
-        effOpts.enableEquationScaling = true;
-    }
     return effOpts;
 }
 
@@ -2881,8 +2864,9 @@ SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts
 
     // Multi-start fallback (roadmap §4.2): retries the block from
     // alternative starting points if the normal pipeline fails.
-    SolverStatus blockStatus = solveBlockWithMultiStart(
-        blockIdx, opts, trace, &blockError, &multistartInfo);
+    SolverStatus blockStatus = opts.deepSearch
+        ? solveBlockTryHarder(blockIdx, opts, trace, &blockError, &multistartInfo)
+        : solveBlockWithMultiStart(blockIdx, opts, trace, &blockError, &multistartInfo);
 
     // A CALL that computes a string (CS-BUG-STRING-CALL-OUT) hands it to the next blocks, and the
     // CALL WARNING that holds at the solution is reported (not those of the iterates); a property

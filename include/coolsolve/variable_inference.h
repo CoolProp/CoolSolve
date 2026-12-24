@@ -34,4 +34,28 @@ std::optional<double> computeThermoGuessAt(const std::string& inferredFluid,
                                            double T_K, double P_Pa,
                                            const std::string& units);
 
+/**
+ * @brief Value of a quantity of a fluid at a state, in the unit of a variable: like computeThermoGuessAt, by the quantity
+ *        keys of diagram::propertyCalls (T p h s u v rho Q; humid air T p W RH Twb Tdp h v), and at a third property.
+ *
+ * @param key     quantity key
+ * @param third   the vapour quality (0 to 1) of a two-phase state of a pure fluid at \p P_Pa (\p T_K is not used then),
+ *                or the relative humidity of humid air (0.5 when there is none); NaN: a single-phase state at (T, p)
+ * @param units   unit of the variable; empty: the default unit
+ * @return nothing when the state cannot be computed
+ */
+std::optional<double> computeStateValue(const std::string& fluid, const std::string& key, double T_K, double P_Pa,
+                                        double third, const std::string& units);
+
+/// The temperature (K) of a pure fluid at \p P_Pa and the enthalpy or entropy \p value (\p key "h" or "s", in \p units).
+std::optional<double> temperatureAt(const std::string& fluid, double P_Pa, const std::string& key, double value,
+                                    const std::string& units);
+
+/// The range of saturation of a pure real fluid: its triple (or lowest) and critical temperatures and the critical pressure;
+/// nothing for any other fluid.
+struct SaturationRange { double Tmin_K, Tcrit_K, Pcrit_Pa; };
+std::optional<SaturationRange> saturationRange(const std::string& fluid);
+/// Its saturation pressure at \p T_K.
+std::optional<double> saturationPressure(const std::string& fluid, double T_K);
+
 } // namespace coolsolve

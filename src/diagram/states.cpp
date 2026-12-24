@@ -139,6 +139,7 @@ std::optional<PropertyCall> stateCall(const FunctionCall& call, const Variable* 
         if (!argKey || !arg) continue;
         if (*argKey == "Q") out.quality = true;
         if (arg->is<Variable>()) add(arg->as<Variable>().flattenedName(), *argKey);
+        else if (arg->is<NumberLiteral>()) out.numbers.emplace(*argKey, arg->as<NumberLiteral>().value);
     }
     if (output) add(output->flattenedName(), *key);
     return out;
@@ -284,13 +285,7 @@ std::map<std::string, double> solutionFractions(const IR& ir, const SolutionValu
     return fractions;
 }
 
-ModelStates groupStates(const IR& ir, const SolutionValues* solution, bool mergeOnTp) {
-    std::vector<PropertyCall> calls = propertyCalls(ir);
-    if (solution)  // the variables of the solved model only
-        for (PropertyCall& call : calls)
-            call.vars.erase(std::remove_if(call.vars.begin(), call.vars.end(),
-                                           [solution](const auto& var) { return !solution->count(var.first); }),
-                            call.vars.end());
+std::vector<CallGroup> groupCalls(const std::vector<PropertyCall>& calls, bool mergeOnTp) {
     // Calls that share a variable, through an index of the variables
     std::map<std::string, std::vector<size_t>, CaseInsensitiveLess> callsOf;
     for (size_t i = 0; i < calls.size(); ++i)
@@ -317,26 +312,30 @@ ModelStates groupStates(const IR& ir, const SolutionValues* solution, bool merge
         }
     }
     // The variables of each group, the first one of each key, in the order of the calls
-    std::map<std::string, std::vector<std::map<std::string, std::string>>> byFluid;
-    std::map<size_t, std::pair<std::string, size_t>> slot;  // root call -> (fluid, position in byFluid)
+    std::vector<CallGroup> out;
+    std::map<size_t, size_t> slot;  // root call -> position in out
     for (size_t i = 0; i < calls.size(); ++i) {
-        const size_t root = groups.find(i);
-        auto found = slot.find(root);
-        if (found == slot.end()) {
-            byFluid[calls[i].fluid].push_back({});
-            found = slot.emplace(root, std::make_pair(calls[i].fluid, byFluid[calls[i].fluid].size() - 1)).first;
-        }
-        std::map<std::string, std::string>& vars = byFluid[found->second.first][found->second.second];
-        for (const auto& [var, key] : calls[i].vars) vars.emplace(key, var);
+        const auto [found, isNew] = slot.emplace(groups.find(i), out.size());
+        if (isNew) out.push_back({calls[i].fluid, {}, {}});
+        CallGroup& group = out[found->second];
+        for (const auto& [var, key] : calls[i].vars) group.vars.emplace(key, var);
+        group.numbers.insert(calls[i].numbers.begin(), calls[i].numbers.end());
     }
+    return out;
+}
+
+ModelStates groupStates(const IR& ir, const SolutionValues* solution, bool mergeOnTp) {
+    std::vector<PropertyCall> calls = propertyCalls(ir);
+    if (solution)  // the variables of the solved model only
+        for (PropertyCall& call : calls)
+            call.vars.erase(std::remove_if(call.vars.begin(), call.vars.end(),
+                                           [solution](const auto& var) { return !solution->count(var.first); }),
+                            call.vars.end());
+    std::map<std::string, std::vector<std::map<std::string, std::string>>> byFluid;
+    for (CallGroup& group : groupCalls(calls, mergeOnTp))
+        if (hasIndependentPair(group.vars, FluidClass(group.fluid))) byFluid[group.fluid].push_back(std::move(group.vars));
     ModelStates states;
-    for (auto& [fluid, groupsOfFluid] : byFluid) {
-        std::vector<std::map<std::string, std::string>> kept;
-        const FluidClass kind(fluid);
-        for (auto& vars : groupsOfFluid)
-            if (hasIndependentPair(vars, kind)) kept.push_back(std::move(vars));
-        if (!kept.empty()) states[fluid] = numberStates(kept);
-    }
+    for (const auto& [fluid, groupsOfFluid] : byFluid) states[fluid] = numberStates(groupsOfFluid);
     return states;
 }
 
