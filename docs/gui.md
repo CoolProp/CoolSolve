@@ -118,6 +118,9 @@ unless noted otherwise.
 - Behind a reverse proxy, the proxy must pass the browser's host name, either in
   `Host` (Apache `ProxyPreserveHost On`, nginx `proxy_set_header Host $host;`) with
   that name given to `--allowed-host`, or in `X-Forwarded-Host` (Apache adds it).
+  Dashboards also need one of the two: the policy of a dashboard page names that host
+  as the only source of its scripts (§4.14).
+- A request body is limited to 256 MB (`413`).
 
 ### 4.1 Health & Lifecycle
 
@@ -242,14 +245,19 @@ each grid point uses the nearest previously-converged solution as initial
 guesses. For the first point, the current `.initials` file is used. Progress
 events are streamed via the existing SSE channel (`/api/v1/solve/stream`).
 
-The sweep works by modifying the source code at each grid point: imposed
-variable assignments (e.g. `T_in = 25`) are replaced with the sweep value
-using regex substitution. Each point runs a full `CoolSolveRunner::solve()`.
+A swept variable must be an **input**: exactly one statement of the main program sets it to
+a constant (`T_in = 25`, `P[1] = 1e5`), even if other equations contain it, such as
+`pinch_cd = 10` with `pinch_cd = min(...)`. At each grid point the line that sets the input is
+rewritten (`src/model_inputs.cpp`, shared with the dashboard inputs), and the point runs a full
+`CoolSolveRunner::solve()`. A variable that is not an input, or cannot be rewritten on its line,
+is refused before the first point (`400 Cannot sweep: ...`).
 
 **Parse endpoint enhancement**: `POST /api/v1/parse` now returns additional
 fields per variable:
-- `isImposed` (boolean): `true` if the variable appears as `var = constant`
+- `isImposed` (boolean): `true` if the variable is a numeric input (above)
 - `imposedValue` (number): the constant value (for imposed variables)
+- `isStringInput`, `imposedStringValue`, `stringOptions`: the same for a string input, with the
+  strings the code compares it with
 - `unitSource` (string): `"code"`, `"inferred"`, or `""` indicating unit origin
 
 **Bundle persistence**: ZIP bundles now include `parametric_studies.json`
@@ -363,6 +371,7 @@ The CoolSolve Library is embedded in the binary (§9.6) and served by these rout
 | `POST` | `/api/v1/library/open` | Load a model folder into the session; body: `{"id":"CSL-0012"}` (ID or name; optional `"file":"x_coolsolve.eescode"` for another `.eescode` of the folder). **Any status can be opened**, blocked models included. Returns `{libraryId, title, status, modelName, file, variants, hasInitials, hasSol, hasConf, tables}`; 404 for an unknown model or file |
 | `GET` | `/library/` | The library dashboard (`library.html`): **all** the models, blocked ones included, with their gaps, functions and a link to open each in CoolSolve |
 | `GET` | `/library/<path>` | Any embedded file of the snapshot (README figures, `model.json`, …); only the allow-listed files exist (§9.6): `sources/`, `tools/` and `templates/` are not embedded |
+| `GET` | `/library/<model path>/dashboards/<name>.html` | A dashboard of a library model as a sandboxed snapshot, computed from the model's `.sol` baseline (no solve) |
 | `GET` | `/docs/raw/library/<path>/README.md` | A model README, rendered by the documentation viewer (`/docs/#library%2Fmodels%2F…%2FREADME.md`) with a banner that opens the model in CoolSolve |
 
 `GET /api/v1/files/eescode` returns `libraryId` (empty when the model does not come from the library), so the
@@ -385,6 +394,35 @@ drawn by the server itself (§6.8), never uploaded. On Linux and macOS (TeX Live
 `-no-shell-escape`; on Windows the TeX installation keeps its own default
 (restricted in MiKTeX), because MiKTeX documents `--disable-write18` instead.
 
+### 4.14 Dashboards, Saved Plots and Inputs
+
+What a dashboard is, and its authoring contract: [Dashboards](dashboards.md).
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/v1/dashboards` | `{sessionId, dashboards: [{name, title, open, windowSize, stageWidth, stageHeight, autosolve, bytes}]}` |
+| `GET` | `/api/v1/dashboards/{name}` | The source, as `text/plain` with `nosniff` (never a page of this origin) |
+| `PUT` | `/api/v1/dashboards/{name}` | Store a dashboard (body: the HTML, UTF-8); returns `meta` and the checker report `check`. Names are `[A-Za-z0-9_-]+` |
+| `DELETE` | `/api/v1/dashboards/{name}` | Remove it |
+| `POST` | `/api/v1/dashboards/{name}/reload` | Re-read `dashboards/<name>.html` and `dashboards/assets/` of a model opened from disk, and nothing else; `409` otherwise, `404` when the file is gone |
+| `PUT` / `DELETE` | `/api/v1/dashboards/assets/{file}` | An image (`svg`, `png`, `jpg`, `webp`), 10 MB at most (`413`) |
+| `POST` | `/api/v1/dashboards/check` | Checker report of an HTML text (raw, or `{"html"}`) against the session's model |
+| `POST` | `/api/v1/dashboards/prompt` | `{request, dashboardName, includeCode, includeValues}` → `{prompt}`, the text for an AI assistant |
+| `GET` | `/api/v1/dashboards/{name}/standalone` | The single-file snapshot |
+| `GET` / `POST` | `/api/v1/dashboard-data` | The data document of the hosted view ([contract](dashboards.md#data-contract-coolsolve-dashboard-data1)); `theme` and the requested `plots` in the query or the body |
+| `POST` | `/api/v1/inputs` | `{values: {name: number or string}, eescode?, applyToSession?}`: rewrite inputs; returns `{eescode, changed: [{name, line, old, new}]}`, `400` with `errors` when one cannot be rewritten |
+| `GET` / `PUT` | `/api/v1/plots` | `plots.json` |
+| `PUT` / `DELETE` | `/api/v1/plots/{id}` | One saved plot |
+| `GET` | `/d/{sid}/{name}.html` | The dashboard page as framed by the GUI, with its policy (below) |
+| `GET` | `/d/{sid}/coolsolve-dashboard.js`, `plotly.js`, `assets/{file}` | The runtime, Plotly and the images; assets carry a `sandbox` policy |
+
+`plots.json` is `{"plots": [...]}` or a bare array of objects with a string `id` (letters, digits, `_`, `-`)
+and an optional string `title`. An invalid file is ignored when the model is opened and refused (`400`) on `PUT`.
+
+The policy of `/d/{sid}/{name}.html` is `sandbox allow-scripts` with `default-src 'none'` and
+`connect-src 'none'`: an opaque origin without network access, whose scripts, styles and images come only
+from `/d/{sid}/` on the request's host, and `frame-ancestors 'self'`.
+
 ---
 
 ## 5. Session Management
@@ -403,6 +441,13 @@ Each `Session` holds:
 - `solveInProgress`, `cancelToken` — concurrency control for async solve
 - `lookupTableCSVs` — map from table name to raw CSV text (in-memory store for lookup tables)
 - `lastIntegralResult` / `lastIntegralCSV` / `lastIntegralCsvName` — last integral-solve trajectory (columnar JSON + raw CSV), guarded by a dedicated mutex; cleared on new/open/reset
+- `dashboards` / `dashboardAssets` / `savedPlots` — the dashboards of the model, their images and `plots.json`
+- `verdict` — state, message and time of the last solve, after the verification of its solution
+- `modelTitle` — title of a library model
+
+The source and the last `.sol` are read and replaced only through `eescode()`/`setEescode()` and
+`sol()`/`setSol()`, under a mutex. `clearModel()` empties what belongs to the model (New, Open, library
+model, upload).
 
 A request is attributed to a session in this order: `X-CoolSolve-Session` header, `?sid=` query parameter
 (both only if the ID is 32 lowercase hex digits — it names a temp folder — anything else is ignored), then
@@ -449,7 +494,7 @@ The "New" action clears all in-memory state while keeping the session alive.
 │                            │  └──────────────────────────────────────┘   │
 ├────────────────────────────┴─────────────────────────────────────────────┤
 │  BOTTOM PANEL (collapsible, tabbed)                                      │
-│  Console │ Parametric │ Lookup Tables │ Integral                         │
+│  Console │ Parametric │ Lookup Tables │ Integral │ saved plots, dashboards│
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -479,6 +524,7 @@ Implemented in `Toolbar.tsx`.  All actions include keyboard shortcuts:
 | Toggle `{ }` Comment | `Ctrl+/` | Wrap/unwrap selection in brace comments |
 | Toggle `" "` Comment | `Ctrl+Shift+/` | Wrap/unwrap selection in double-quote comments |
 | Theme | — | Toggle light/dark theme (persisted in `localStorage`) |
+| Dashboards | — | Drop-down: the dashboards of the model, add or import one, export, check, delete (§6.12) |
 
 ### 6.3 Code Editor (Left Pane) — `CodeEditor.tsx`
 
@@ -671,6 +717,10 @@ The badge in a corner of the chart names the equation of state of the fluid
 (`R134a: Tillner-Roth and Baehr (1994)`) and the versions (`CoolProp 8.1.0 (4e19537),
 CoolPlot 1.5.0`), as CoolPlot writes them; definitions saved before it keep no badge.
 
+**Save** (pin button) keeps a named copy of the chart: `diagrams.json` then holds several definitions,
+each shown as a tab of the bottom panel (`SavedPlotTab.tsx`, with *Edit*, *Rename*, *Duplicate*, *Delete*
+and *Copy name*). *Save plot* does the same for a parametric or integral plot (`plots.json`).
+
 The definition is stored in the session (`PUT /api/v1/diagram/definitions`, debounced) and travels
 in the ZIP bundle as `diagrams.json` (§7.2); opening a bundle, *Back* and the reload of a library
 tab restore it (`showSessionModel()`). The status line has three downloads: **SVG** and **PDF**
@@ -753,6 +803,23 @@ message is shown when no integral has been solved.  It does not auto-switch on
 solve — it only ensures the bottom panel is open — so the user keeps console
 focus during a solve; the tab populates immediately once clicked.
 
+### 6.12 Dashboards
+
+The user side is described in [Dashboards](dashboards.md#using-dashboards-in-the-gui). Architecture:
+
+- `DashboardHost.tsx` frames `/d/{sid}/{name}.html` in an `<iframe sandbox="allow-scripts">` and talks to
+  the runtime (`gui/src/dashboard/`, built apart from the GUI) with `postMessage`: it sends the data and the
+  status, and receives actions and input changes, run one after the other (*stop* goes first).
+- `sessionActions.ts` holds Solve, Stop, Update guesses and the input rewrite, shared by the toolbar, the
+  shortcuts and the dashboards. The editor's code is sent to the session before the data, the check and the
+  AI prompt are built.
+- Pop-up: `/?dashboard=<name>` (`DashboardWindow.tsx`) takes the opener's session. The windows of a session
+  talk on a `BroadcastChannel` (`sessionChannel.ts`): the pop-up forwards actions to the editor window and,
+  if none answers, acts on the server's copy of the model. Its *Open the editor* button opens `/?reconnect`.
+- The GUI page sends `frame-src 'self'` (`index.html`), so that a dashboard cannot send its frame, with the
+  model's data, to another site.
+- A reloaded tab whose editor starts empty shows no dashboard tabs.
+
 ---
 
 ## 7. File Management
@@ -833,6 +900,9 @@ as *Open* does for a folder on disk: the table name is what follows `<name>-` in
 `.initials`/`.sol` of the model are used by its variants (`x_coolsolve.eescode`). The README and the figures stay
 on the server side and are shown by the documentation viewer. Because everything lives in the session, the usual
 *Save* (ZIP bundle) round-trips a library model like any other.
+
+A model folder may also hold `diagrams.json`, `plots.json`, `dashboards/*.html` and `dashboards/assets/`,
+loaded with the model as the files of a folder on disk are.
 
 *Open in CoolSolve* links (dashboard, README banner) point to `/?library=CSL-0012[&file=…]`. The GUI then
 gives the tab its own session (§5), opens the model, and removes the parameter from the address: a reload shows
@@ -948,7 +1018,7 @@ cd build && cmake .. && make -j$(nproc) coolsolve
 # Terminal 2: start Vite dev server
 cd gui && npm install && npm run dev
 # Frontend at http://localhost:5173
-# /api, /docs and /library are proxied to port 8550 via vite.config.ts
+# /api, /d, /docs and /library are proxied to port 8550 via vite.config.ts
 ```
 
 ### 9.3 Production Build (Single Binary)
@@ -956,7 +1026,8 @@ cd gui && npm install && npm run dev
 ```bash
 # Build frontend
 cd gui && npm run build
-# Produces gui/dist/ (~5 MB JS + ~10 kB CSS)
+# Produces gui/dist/ (~5 MB JS + ~10 kB CSS), and with a second Vite build
+# (vite.dashboard.config.ts) gui/dist/dashboard/: the dashboard runtime and Plotly
 
 # Rebuild backend — CMake embeds gui/dist/ into the binary
 cd build && cmake .. && make -j$(nproc) coolsolve
@@ -1016,7 +1087,8 @@ The model library is embedded by `cmake/embed_library.cmake` (shared helpers in 
 gui/
 ├── package.json                   # Dependencies: react, @monaco-editor/react, zustand, lucide-react, plotly.js-basic-dist-min
 ├── tsconfig.json / tsconfig.app.json / tsconfig.node.json
-├── vite.config.ts                 # Vite config; /api proxy → port 8550
+├── vite.config.ts                 # Vite config; /api, /d, /docs, /library proxy → port 8550
+├── vite.dashboard.config.ts       # Second build: dist/dashboard/coolsolve-dashboard.js + plotly.js
 ├── eslint.config.js
 ├── index.html                     # HTML entry point
 ├── public/
@@ -1038,7 +1110,18 @@ gui/
     │   └── useFilePersistence.ts  # Desktop-style Save, Save As, and Open workflow (File System Access API + Blob fallback)
     ├── languages/
     │   └── ees.ts                 # Monaco Monarch language definition for CoolSolve syntax
+    ├── dashboard/                 # Runtime of the dashboard pages (not part of the SPA; templates.ts is)
+    │   ├── runtime.ts             # Entry point: data, messages of the host, standalone mode
+    │   ├── elements.ts            # cs-value, cs-input, cs-button, cs-status, data-cs-* bindings
+    │   ├── plots.ts / player.ts   # cs-plot (CoolPlot SVG, Plotly), cs-player
+    │   ├── stage.ts / layout.ts   # cs-stage scaling, layout helper
+    │   ├── expr.ts / units.ts / colormap.ts / style.ts / types.ts
+    │   └── templates.ts           # Starter pages of the Add dashboard dialog
+    ├── plots/
+    │   └── figures.ts             # Plotly figures shared by the GUI and the runtime
     ├── utils/
+    │   ├── sessionActions.ts      # Solve, stop, guesses and input rewrite (toolbar and dashboards)
+    │   ├── sessionChannel.ts      # BroadcastChannel and pop-up windows of a session
     │   ├── diagrams.ts            # Diagram definitions: empty document, debounced PUT to the session
     │   ├── download.ts            # downloadBlob(): save a file of the server (diagram, PDF/TeX, fallback bundle downloads)
     │   ├── filePersistence.ts     # Strictly typed File System Access API wrappers (`showSaveFilePicker`, `showOpenFilePicker`, `createWritable`)
@@ -1064,6 +1147,12 @@ gui/
         │   └── svgCoords.ts       # Pointer → display units → SI (log axes)
         ├── ParametricStudy.tsx    # Parametric sweep: variable selector, range inputs, 1D/2D plots, results table
         ├── LookupTableEditor.tsx  # Lookup table manager: list view + inline editable grid + CSV import/export
+        ├── DashboardMenu.tsx      # Toolbar "Dashboards" drop-down
+        ├── DashboardTab.tsx       # Bottom-panel tab of one dashboard
+        ├── DashboardWindow.tsx    # Pop-up window of one dashboard
+        ├── DashboardHost.tsx      # Sandboxed iframe and postMessage bridge
+        ├── AddDashboardModal.tsx  # AI assistant, template or imported file
+        ├── SavedPlotTab.tsx       # Bottom-panel tab of a saved diagram or plot
         ├── IntegralTable.tsx      # Read-only trajectory viewer for INTEGRAL models: table + Plotly plot + CSV export
         ├── UsageStats.tsx         # Solve usage statistics dashboard (hidden /stats page)
         ├── SplitPane.tsx          # Reusable resizable split-pane (horizontal/vertical)

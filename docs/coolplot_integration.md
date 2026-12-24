@@ -375,7 +375,7 @@ The diagrams of a model are one JSON document, `diagrams.json`:
 
 - It travels in the ZIP bundle next to `parametric_studies.json`, and the GUI reads it back
   through `showSessionModel()` (opening a bundle, *Back*, reloading a library tab). The
-  Diagrams tab edits one diagram of the list (phase 1: the first; a selector later).
+  Diagrams tab edits one diagram of the list (the first, or the one chosen with *Edit* on its bottom tab).
 - The `.eescode` stays EES code: EES keeps its plots in the GUI too.
 - **In model folders & dashboards.** `diagrams.json` is now embedded in library folders (`cmake/embed_library.cmake`, `LibraryStore::loadModel`), auto-discovered for disk-opened models, editable as multiple saved diagrams via the Diagrams tab's **Save** button & selector (each shown as a bottom tab), and embedded into HTML dashboards via `<cs-plot ref="...">` ([Dashboards](dashboards.md)).
 

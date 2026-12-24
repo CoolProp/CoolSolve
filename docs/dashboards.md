@@ -18,11 +18,16 @@ that opens offline in any browser.
 
 ## Using dashboards in the GUI
 
-- **Toolbar *Dashboards* menu**: opens any dashboard of the model, launches the three-route **Add dashboard…** dialog (*With an AI assistant*, *From a template*, or *Import HTML file*), and provides *Export standalone file*, *Download source*, *Check*, and *Delete* for the active dashboard.
-- **Bottom tabs & pop-up windows**: dashboards open in bottom-panel tabs alongside saved CoolPlot diagrams (`diagrams.json`, pinned with **Save** on the *Diagrams* tab) and saved parametric/integral plots (`plots.json`, pinned with **Save plot**). Each dashboard tab offers **Pop out** (synchronised with the main window over `BroadcastChannel`, with automatic server-side fallback if the main window is closed), **Always in window** (`<cs-dashboard open="window">`), **Present** (fullscreen), **Reload**, and **Export**.
-- **Security**: hosted dashboards always run in an `<iframe sandbox="allow-scripts">` with strict CSP (`connect-src 'none'`, path-scoped `/d/<session>/` runtime/assets) and communicate only via `postMessage`.
-- **Undoable input edits**: changing a `<cs-input>` or clicking a `data-cs-set` preset rewrites the defining constant line(s) in the code editor as a single undoable edit (`Ctrl+Z` reverts all lines changed by a move or preset).
-- **ZIP bundle & model folders**: ZIP bundles carry `diagrams.json`, `plots.json`, `dashboards/*.html`, `dashboards/assets/*`, plus generated `dashboards/coolsolve-dashboard.js` and `dashboards/results.js` so unzipped folders open directly via `file://`. Model-library dashboards are also served as cached standalone snapshots from their `.sol` baseline at `/library/<model-path>/dashboards/<name>.html`.
+- **Toolbar *Dashboards* menu**: opens a dashboard of the model, *Add dashboard…* (an AI assistant, a template or an HTML file), *Import HTML…*, and, for the dashboard shown, *Export standalone file*, *Download source*, *Check* and *Delete*. Deleting, or replacing a dashboard of the same name, asks for confirmation.
+- **Tabs**: each dashboard is a tab of the bottom panel, with *Always in window* (`<cs-dashboard open="window">`), *Pop out*, *Present* (full screen), *Reload* and *Export*. Saved diagrams (*Save* on the *Diagrams* tab) and saved parametric or integral plots (*Save plot*) are tabs too. Double-click the empty part of the tab bar to maximise the panel.
+- **Pop-up windows** follow the editor window. If it is closed, they act on the server's copy of the model and offer *Open the editor*.
+- **Inputs**: a `<cs-input>` or a `data-cs-set` preset rewrites the line that sets the value, as one edit of the editor (`Ctrl+Z` reverts it). *Reset inputs* restores only the inputs that this dashboard changed since the model was loaded.
+- **Keys**: with the focus in a dashboard, `F2` and `Ctrl+Enter` solve and `Escape` stops a solve; the other shortcuts of the GUI need the focus outside it.
+- **Reload** re-reads the dashboard and `dashboards/assets/` from the folder of a model opened from disk; other models only restart the page.
+- **Security**: a dashboard runs in a sandboxed frame without network access and talks to the GUI only through messages.
+- **Files**: the ZIP bundle carries `diagrams.json`, `plots.json`, `dashboards/*.html` and `dashboards/assets/*` (10 MB at most per asset), plus a generated `coolsolve-dashboard.js` and `results.js` so that the unzipped dashboards open from `file://`. A dashboard of the model library is also served at `/library/<model-path>/dashboards/<name>.html`, computed from the model's `.sol`.
+
+A **snapshot** (export, `results.js`, library page) keeps inputs and results together: it shows the solved values, with a warning when the code has changed since the solve. A dashboard open in the GUI shows the input values of the code and the status `stale`.
 
 ---
 
@@ -38,7 +43,7 @@ coolsolve --gui examples/dashboards/ice_engine/ice_engine.eescode
 # Generate an LLM authoring prompt for a model (reads .sol if present; no solve)
 coolsolve --dashboard-prompt model.eescode [--request "…"] [--no-code] > prompt.md
 
-# Check a dashboard against a model (parse only; exit code 1 if errors)
+# Check a dashboard against a model (parse only; exit code 1 if there are errors)
 coolsolve --dashboard-check dashboards/main.html model.eescode [--format json]
 
 # Solve the model (or read its .sol with --from-sol) and export one standalone HTML file
@@ -61,6 +66,10 @@ Options for `--dashboard-export`:
 - `--from-sol`: read variable values, units and `# IntegralTable` from `<model>.sol` without solving.
 - `--diagram <file>`: diagram definitions JSON file (default: `diagrams.json` next to the model, if present).
 - `--dashboard-max-rows <N>`: maximum integral-table rows in the exported snapshot (default: `5000`; larger tables are decimated evenly while keeping the first and last row).
+
+- `--from-sol` and `--dashboard-max-rows` need `--dashboard-export`; `--request` and `--no-code` need `--dashboard-prompt`.
+
+The export reads the dashboard before solving and prints the checker's errors and warnings on stderr; they do not make it fail. The model title of the page is the model file name.
 
 > Note: standalone export embeds the dashboard runtime (and Plotly when the
 > page uses non-diagram plots) from the GUI assets, so it requires a GUI build.
@@ -107,17 +116,37 @@ Optional `<cs-dashboard>` attributes:
 - `open="tab"` (`tab` default, or `window` to open in a pop-up window when clicked in the GUI).
 - `window-size="1100x750"` (preferred pop-up size in pixels).
 
+Images go in `dashboards/assets/` and are referenced as `assets/<file>` (`svg`, `png`, `jpg`, `webp`; no `..` or backslash), also in CSS `url()`. A dashboard has no network access.
+
+In CoolSolve the page reloads itself when the set of variables, their units or input kind, the table columns or the plots change (for example at the first solve): scripts run again and the player returns to its start.
+
 ### Custom elements
+
+There are no other `cs-` elements than `<cs-dashboard>` and these:
 
 | Element | Key attributes | Purpose |
 |---|---|---|
-| `<cs-stage>` | `width`, `height` (design units), `fit` (`width` default, `contain`) | Scales its schematic and positioned children (`x`, `y`, `anchor`) together as one piece so labels never drift on resize. |
-| `<cs-value>` | `name` or `expr`, `unit` (display unit), `scale`, `decimals`, `label`, `hide-unit`, `warn-above`, `warn-below`, `units` (unit of an `expr`) | Displays a formatted value and unit; turns red (`cs-warn`) outside warning limits. |
-| `<cs-input>` | `name`, `label`, `min`, `max`, `step`, `unit`, `widget` (`slider` default, `number`, `select`, `radio`), `options` (comma-separated choices for string inputs) | Edits a directly defined constant input (`name = value` line of the model). Disabled in standalone snapshots. |
-| `<cs-button>` | `action` (`solve`, `update-guesses`, `stop`, `reset-inputs`); inner text = label | Triggers a GUI action. `solve` turns into *Try Harder* after a failed solve. Disabled in standalone snapshots. |
-| `<cs-status>` | — | Shows solve status pill (`solved`, `failed`, `solving`, `stale`) and message (or snapshot timestamp). |
-| `<cs-plot>` | `ref` (saved diagram or plot name) **or** `x`, `y` (comma-separated columns), `source` (`integral` default, `parametric`), `x-unit`, `y-unit`, `log-x`, `log-y`, `x-range`, `y-range`, `cursor` (boolean or `"xVar, yVar"` for diagrams), `band-x` (`"lo; hi"` expressions) + `band-label`, `title`, `width`, `height` (diagram figure points, default `640` × `440`) | Shows a CoolPlot thermodynamic diagram (`ref` from `diagrams.json`, rendered as SVG with state tooltips) or an interactive chart of integral/parametric data. |
-| `<cs-player>` | `duration` (seconds at ×1, default `10`), `realtime`, `autoplay`, `no-loop`, `source` (`integral` default, `parametric`) | Playback controls (start, step, play/pause, scrubber, speed, loop) with linear interpolation across rows. Keys: `Space`, `←`/`→`, `Home`. |
+| `<cs-stage>` | `width`, `height` (design units), `fit` (`width` default, `contain`) | Scales its schematic and placed children together. `contain` also fits the height of the parent if it has one of its own, else of the window below the stage. |
+| `<cs-value>` | `name` (one variable) or `expr`, `unit` (display unit), `scale`, `decimals`, `label`, `hide-unit`, `warn-above`, `warn-below`, `units` (model unit of an `expr`) | Formatted value and unit; class `cs-warn` outside the limits. |
+| `<cs-input>` | `name`, `label`, `min`, `max`, `step`, `unit`, `widget` (`slider` default, `number`, `select`, `radio`), `options` (comma-separated) | Changes an input of the model. Disabled in snapshots. |
+| `<cs-button>` | `action` (`solve`, `update-guesses`, `stop`, `reset-inputs`); inner text = label | GUI action. After a failed solve, `solve` reads *Try Harder*, whatever its label. Disabled in snapshots. |
+| `<cs-status>` | — | State (`unsolved`, `solving`, `solved`, `failed`, `stale`) and message; in a snapshot, its date and any warning. |
+| `<cs-plot>` | see below | Saved diagram or plot, or a chart of table columns. |
+| `<cs-player>` | `duration` (seconds at ×1, default `10`), `realtime`, `autoplay`, `no-loop`, `source` (`integral` default, `parametric`) | Plays the integral table or a parametric study. One `source` per page. Keys: `Space` (unless a button or link has the focus), `←`/`→`, `Home`. |
+
+**Inputs.** A variable is an input when exactly one statement of the main program sets it to a constant (`T_ev = 8`, `P[1] = 1e6`, `R$ = 'R134a'`), even if other equations contain it. An array element set by a `DUPLICATE` loop is not one.
+
+- `select` and `radio` take string inputs (default `options`: the strings the code compares them with) and numeric inputs, for which `options="..."` lists numbers in the display unit.
+- A `select` shows the model's value also when it is not among the options.
+
+**`<cs-plot>` attributes.**
+
+- `ref="name"`: a saved diagram (`diagrams.json`) or plot (`plots.json`). For a diagram, `width` and `height` are the figure size in points, plain positive numbers (default `640` × `440`).
+- Or columns: `x`, `y` (comma-separated), `source` (`integral` default, `parametric`), `height` (pixels).
+- `x-unit`, `y-unit` (each `y` column is converted from its own unit), `log-x`, `log-y`, `title`.
+- `x-range`, `y-range`: `"lo, hi"` or `"lo; hi"`, in display units.
+- `cursor`: shows the player position; on a diagram, `cursor="xVar, yVar"`.
+- `band-x="lo; hi"` (expressions) with `band-label`: a shaded band.
 
 ### Placement on `<cs-stage>`
 
@@ -140,7 +169,7 @@ Custom elements cannot be placed inside `<svg>`, so SVG elements bind via `data-
 | `data-cs-flow="M_dot_r"` + `data-cs-flow-ref="0.16"` | Animates dashed flow along a path (1 s period when value equals ref). |
 | `data-cs-model-title` | Sets element text to the model title. |
 | `data-cs-action="solve"` | Makes any HTML or SVG element trigger a GUI action (`solve`, `update-guesses`, `stop`, `reset-inputs`). |
-| `data-cs-set="T_ev = -5; T_cond = 45"` | Preset: sets constant inputs as one undoable edit. Combine with `data-cs-action="solve"` to set and solve. |
+| `data-cs-set="T_ev = -5; T_cond = 45"` | Preset: sets inputs as one undoable edit. Combine with `data-cs-action="solve"` to set and solve. |
 
 The runtime sets class `cs-hosted` (in the CoolSolve GUI) or `cs-standalone` (outside the GUI) on `<html>`. Hide GUI-only hints in snapshots with:
 
@@ -157,6 +186,8 @@ Safe expression grammar (evaluated without `eval`):
 - Constant: `pi`.
 - Functions: `abs`, `sqrt`, `exp`, `ln`, `log10`, `min`, `max`, `floor`, `round`, `clamp`, `sin`, `cos`, `tan` (**degrees**, matching CoolSolve).
 
+The lists of `data-cs-translate`, `cursor` and `y` are split at top-level commas only, so `min(a, b)` and `T[1,2]` can be used.
+
 ### Units
 
 Model values are in CoolSolve's fixed SI units (`Pa`, `J`, `J/kg`, `J/kg-K`, `W`, `kg`, `kg/s`, `m`, `m^3`, `°C`). Automatic display unit conversions via `unit="..."`:
@@ -168,7 +199,7 @@ Model values are in CoolSolve's fixed SI units (`Pa`, `J`, `J/kg`, `J/kg-K`, `W`
 - Geometry: `m → mm, cm`; `m^3 → cm3, L`
 - Dimensionless: `- → %`
 
-For any other conversion, supply an explicit numeric `scale="..."` attribute.
+`degC` and `°C` mean `C`, `l` means `L`, and `J/kg·K` means `J/kg-K`. For any other conversion, give a numeric `scale="..."` (a factor only: there is no °C to K offset). Without one the value stays in the model unit and a binding problem is reported.
 
 ### JavaScript API (`window.CoolSolve`)
 
@@ -203,9 +234,12 @@ Restyle dashboards cleanly by overriding or referencing the default theme tokens
 
 Dashboards receive one JSON document with schema `"coolsolve-dashboard-data/1"`:
 
-- `model`: `{ name, title, libraryId }`
-- `status`: `{ state, message, solvedAt, coolsolve, canTryHarder }`
-- `variables`: map of variable name to `{ value, units, input, line?, description?, type?, options? }`
+- `model`: `{ name, title, libraryId? }`. `title` is the library title of a library model, else the model name; never the `<title>` of the dashboard.
+- `status`: `{ state, message, coolsolve, canTryHarder, solvedAt?, warning? }`
+  - `state`: `unsolved`, `solving`, `solved` or `failed` (also when the solution does not pass verification). In the GUI, the editor adds `stale`.
+  - `solvedAt` (ISO 8601 UTC): time of the solve; time of the `.sol` file with `--from-sol`; absent for a library snapshot and for results loaded from a `.sol` in the GUI.
+  - `warning`: in a snapshot whose code differs from its solution.
+- `variables`: map of variable name to `{ value, units, input, line?, description?, type?, options? }`. `value` of an input is the constant of the code in the GUI, and the solved value in a snapshot.
 - `integral`: optional `{ var, units, columns }` for `INTEGRAL` models
 - `parametric`: optional `{ sweep, runs }` for the latest parametric study
 - `plots`: map of plot `ref` to either a rendered CoolPlot diagram (`kind: "diagram"`, `svg`, optional `svgDark`, `axes`, `states`) or a saved Plotly plot spec (`kind: "integral" | "parametric"`).
