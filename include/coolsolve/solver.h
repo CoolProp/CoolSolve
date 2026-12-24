@@ -1060,6 +1060,9 @@ public:
     SolveResult solve(const SolverOptions& options = SolverOptions(),
                       bool enableTracing = false);
 
+    /// Variables without a value, with the reason (solveBlocks).
+    using UndefinedValues = std::map<std::string, std::string, CaseInsensitiveLess>;
+
     /**
      * @brief Solve the blocks \p blocks (indices, in topological order) in the current state, block by block
      *        as solve() does, without building a SolveResult: the other blocks keep their values.
@@ -1069,10 +1072,12 @@ public:
      * of its right-hand side only the blocks that depend on the time or on a state.
      *
      * @param errorMessage On failure, the message of SolveResult::errorMessage (the block, its status, the error)
+     * @param undefined If given, an explicit variable whose value is not finite (0/0) is no failure: it is added here
+     *        with the reason, as is an explicit variable that reads it, and both keep the value they had
      * @return Success, or the status of the first block that failed
      */
     SolverStatus solveBlocks(const std::vector<size_t>& blocks, const SolverOptions& options,
-                             std::string* errorMessage = nullptr);
+                             std::string* errorMessage = nullptr, UndefinedValues* undefined = nullptr);
     
     /**
      * @brief Set initial guess for a variable.
@@ -1114,13 +1119,20 @@ private:
      */
     void warnTinyValues(size_t blockIndex, double tolerance, DiagnosticCollector& out);
 
+    /// How *Try Harder* solved a block that *Solve* does not solve.
+    struct Rescue {
+        std::string attempt;   ///< the attempt that solved it, for the user; empty when *Solve* did
+        std::string doubt;     ///< what is impossible in the root, when no attempt found a better one
+    };
+
     /**
      * @brief Solve block \p blockIdx of the system (solve() and solveBlocks()): the pipeline, or Try Harder, with what
-     *        solved a block that failed at first in \p rescue; then at the solution the strings its CALLs set, its CALL WARNING, the check of its clamped
-     *        inputs and the warning W002. The diagnostics of its evaluations go to \p blockDiag.
+     *        solved a block that failed at first in \p rescue; then at the solution the strings its CALLs set, its CALL
+     *        WARNING, the check of its clamped inputs and the warning W002. The diagnostics of its evaluations go to
+     *        \p blockDiag.
      */
     SolverStatus solveSystemBlock(size_t blockIdx, const SolverOptions& opts, SolverTrace* trace,
-                                  DiagnosticCollector& blockDiag, std::string& blockError, std::string& rescue);
+                                  DiagnosticCollector& blockDiag, std::string& blockError, Rescue& rescue);
 
     /// Warning W004 for a solved block whose equations do not determine all of its variables (`findRankLoss`).
     void warnRankLoss(size_t blockIndex, SolverTrace& trace, DiagnosticCollector& out);
@@ -1151,10 +1163,9 @@ private:
      *
      * The first attempt in the order of the ladder that succeeds gives the solution, whatever the number of threads
      * (`multiStartNumCores`). All the blocks of a solve share a budget of time.
-     * @param rescue  the attempt that solved the block, for the user; empty when *Solve* did
      */
     SolverStatus solveBlockTryHarder(size_t blockIndex, const SolverOptions& options, SolverTrace* trace,
-                                     std::string* outErrorMessage, std::string* rescue);
+                                     std::string* outErrorMessage, Rescue* rescue);
 
     /**
      * @brief Build alternative starting vectors for a block from the inferred

@@ -81,6 +81,36 @@ TEST_CASE("False success: no value of a trajectory is infinite, undefined or inv
     CHECK_THAT(valid["y"], WithinAbs(1.0 + std::sqrt(299.0 * 299.0 + 4.0), 1e-7));
 }
 
+TEST_CASE("An output of a march without a value at a row leaves its cell empty", "[integral][solver]") {
+    // eta = 0/0 at the first row, and eta_pc reads it. q_dot, a plain variable, is the integrand: it is solved at every stage
+    const std::string method = GENERATE("EulerExplicit", "EulerImplicit", "RK4", "RK45", "BDF");
+    const auto march = [&](const std::string& model) {
+        return runText(model, [&](SolverOptions& o) { o.integralMethod = method; });
+    };
+    const std::string engine = "Q = INTEGRAL(q_dot, t, 0, 1, 0.25)\nW = INTEGRAL(0.4*q_dot, t, 0, 1, 0.25)\nq_dot = 1 + t\n";
+    const auto run = march(engine + "eta = W/Q\neta_pc = 100*eta\n$IntegralTable t Q eta eta_pc\n");
+    INFO(method << ": " << run.result().errorMessage);
+    REQUIRE(run.success);
+    if (method != "EulerExplicit" && method != "EulerImplicit") CHECK_THAT(run["Q"], WithinAbs(1.5, 1e-6));   // integralRelTol
+    CHECK_THAT(run["eta_pc"], WithinAbs(40.0, 1e-9));
+    CHECK(run.diagnostic("I003").find("eta has no value at t=0") != std::string::npos);
+    const IntegralTable& table = run.runner->getIntegralResult().table;
+    for (const char* name : {"eta", "eta_pc"}) {
+        CHECK(std::isnan(table.column(name).front()));
+        for (size_t row = 1; row < table.column(name).size(); ++row) CHECK_THAT(table.column(name)[row], WithinAbs(name == std::string("eta") ? 0.4 : 40.0, 1e-9));
+    }
+
+    // not at the last row, the solution of the model, nor in what an integrand reads
+    const struct { std::string model, cause; } wrong[] = {{engine + "late = Q/(1 - t)\nlater = 2*late\n", "at t=1: late is not a finite number"},
+                                                          {engine + "z = INTEGRAL(r, t, 0, 1, 0.25)\nr = W/Q\n", "at t=0"}};
+    for (const auto& c : wrong) {
+        const auto failed = march(c.model);
+        INFO(failed.result().errorMessage);
+        CHECK_FALSE(failed.success);
+        CHECK(failed.result().errorMessage.find(c.cause) != std::string::npos);
+    }
+}
+
 TEST_CASE("False success: a row of a trajectory that cannot be solved is not published", "[false-success][integral]") {
     // f has no value at t = 0.5, where no step of BDF ends: the row there held the z of t = 0.25
     const auto run = runText("FUNCTION f(t)\n f := t\n IF (t = 0.5) THEN CALL ERROR('no value')\nEND\n"
@@ -146,6 +176,14 @@ TEST_CASE("Warning W003: a root that no physical state has", "[physical-bounds][
     CHECK_THAT(harder["x_a"], WithinAbs(0.2, 1e-8));
     CHECK(harder.diagnostic("W003").empty());
     CHECK_FALSE(harder.diagnostic("V006").empty());
+}
+
+TEST_CASE("Try Harder does not recommend a root that is impossible, when it finds no other", "[physical-bounds][ladder][solver]") {
+    const auto run = runText("x_a + x_b = 1\nx_a^3 = -0.008\n", tryHarder);
+    REQUIRE(run.success);
+    INFO(run.diagnostic("V006"));
+    CHECK(run.diagnostic("V006").find("impossible value: x_a") != std::string::npos);
+    CHECK(run.diagnostic("V006").find("Keep the solution") == std::string::npos);
 }
 
 TEST_CASE("A solution that the equations do not determine gives a warning with its variables and equations", "[solver][rank-loss]") {

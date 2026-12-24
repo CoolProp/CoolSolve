@@ -126,14 +126,14 @@ private:
 
     /// The point whose solution `march_` holds, and f there: the end of a step, its row and the start of the
     /// next step are one point, solved once.
-    struct SolvedPoint { double t; Eigen::VectorXd y, f; };
+    struct SolvedPoint { double t; Eigen::VectorXd y, f; bool outputs = false; };   ///< `outputs`: solveOutputs was called
     std::optional<SolvedPoint> solved_;
 
     /// Solve blocks of `sys` in its current state. On failure, throws "<failure> at <t>: <cause>":
     /// RhsEvaluationError when another point may have a solution, else (an error raised by the model, an
-    /// interruption) another std::runtime_error.
+    /// interruption) another std::runtime_error. `undefined`: see Solver::solveBlocks.
     void solveBlocks(ReducedSystem& sys, const std::vector<size_t>& blocks, const char* failure,
-                     std::optional<double> t = std::nullopt);
+                     std::optional<double> t = std::nullopt, Solver::UndefinedValues* undefined = nullptr);
 
     /// " at <integration variable>=<t>", for the messages.
     std::string atPoint(double t) const;
@@ -153,6 +153,16 @@ private:
     /// The blocks of `march_` that depend on the integration variable or on a state, and the others, solved
     /// once before the march: they keep their values along the trajectory. Both in topological order.
     std::vector<size_t> marchBlocks_, initialBlocks_;
+
+    /// Those of the first that only the results need: explicit variables that no integrand, no block to solve by
+    /// iteration and no check equation reads. They are solved at the rows of the table, not at every trial point.
+    std::vector<size_t> outputBlocks_;
+
+    /// The outputs without a value at the point solved last (an efficiency 0/0 at the start), with the reason.
+    Solver::UndefinedValues undefined_;
+
+    /// Solve `outputBlocks_` at the point solved last by evaluateRHS.
+    void solveOutputs();
 
     /// Driver equations (`v = <literal>`) for integrator-owned variables
     /// (states + integration var). Each step the literal is updated to the

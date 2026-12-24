@@ -2050,7 +2050,7 @@ void Solver::warnRankLoss(size_t blockIndex, SolverTrace& trace, DiagnosticColle
 
 SolverStatus Solver::solveSystemBlock(size_t blockIdx, const SolverOptions& opts, SolverTrace* trace,
                                       DiagnosticCollector& blockDiag, std::string& blockError,
-                                      std::string& rescue) {
+                                      Rescue& rescue) {
     // Set up per-block diagnostic collection for CoolProp errors
     evaluator_.getBlock(blockIdx).setDiagnostics(&blockDiag);
 
@@ -2107,7 +2107,7 @@ std::string Solver::blockFailureMessage(size_t blockIdx, SolverStatus status, co
 }
 
 SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const SolverOptions& opts,
-                                 std::string* errorMessage) {
+                                 std::string* errorMessage, UndefinedValues* undefined) {
     for (size_t blockIdx : blocks) {
         if (const auto stop = opts.interruption()) {
             if (errorMessage) *errorMessage = interruptedSolveMessage(*stop, opts);
@@ -2118,6 +2118,14 @@ SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const Solver
         // solveSystemBlock (this function keeps neither the trace nor the diagnostics). If the evaluation fails,
         // solveSystemBlock tries the block again and says why.
         const BlockEvaluator& block = evaluator_.getBlock(blockIdx);
+        if (undefined && !undefined->empty() && block.isExplicitAssignment()) {
+            const auto& reads = ir_.getEquations()[block.getEquationIds()[0]].variables;
+            const auto cause = std::find_if(reads.begin(), reads.end(), [&](const std::string& v) { return undefined->count(v) > 0; });
+            if (cause != reads.end()) {
+                undefined->emplace(block.getVariables()[0], "it reads " + *cause + ", which has no value");
+                continue;
+            }
+        }
         if (block.isExplicitAssignment() && !block.hasStringCallOutputs() && !block.mayCallWarning() &&
             !block.unitHintsPending() && tryExplicitSolve(blockIdx)) {
             try {
@@ -2131,9 +2139,14 @@ SolverStatus Solver::solveBlocks(const std::vector<size_t>& blocks, const Solver
         SolverTrace trace;
         DiagnosticCollector blockDiag;
         std::string blockError;
-        std::string rescue;
+        Rescue rescue;
         const SolverStatus status = solveSystemBlock(blockIdx, opts, &trace, blockDiag, blockError, rescue);
         if (status != SolverStatus::Success) {
+            std::string notFinite;
+            if (undefined && status == SolverStatus::EvaluationError && !tryExplicitSolve(blockIdx, &notFinite) && !notFinite.empty()) {
+                undefined->emplace(block.getVariables()[0], notFinite);
+                continue;
+            }
             if (errorMessage) *errorMessage = blockFailureMessage(blockIdx, status, blockError);
             return status;
         }
@@ -2182,7 +2195,7 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
 
         DiagnosticCollector blockDiag;
         std::string blockError;
-        std::string rescue;
+        Rescue rescue;
         SolverStatus blockStatus = solveSystemBlock(blockIdx, opts, trace, blockDiag, blockError, rescue);
         
         result.blocksEvaluated++;
@@ -2212,10 +2225,15 @@ SolveResult Solver::solve(const SolverOptions& options, bool enableTracing) {
         auto& blkDiag = result.blockResults.back().diagnostics;
         blkDiag.merge(blockDiag);  // Merge CoolProp diagnostics collected during evaluation
         // V006: the block needed more than the pipeline from its guess values
-        if (!rescue.empty()) {
+        const std::string blockName = "block " + std::to_string(br.id) + " (" + std::to_string(blkVars.size()) + " variables: " +
+                                      (blkVars.empty() ? "" : blkVars.front()) + (blkVars.size() > 1 ? ", ..." : "") + ")";
+        if (!rescue.doubt.empty()) {
+            blkDiag.push(DiagnosticSeverity::Warning, "V006",
+                "the only root of " + blockName + " that Try Harder found has an impossible value: " + rescue.doubt +
+                ". It meets every equation; other guess values may lead to another root.", "solver");
+        } else if (!rescue.attempt.empty()) {
             blkDiag.push(DiagnosticSeverity::Info, "V006",
-                "Try Harder solved block " + std::to_string(br.id) + " (" + std::to_string(blkVars.size()) + " variables: " + blkVars.front() +
-                (blkVars.size() > 1 ? ", ..." : "") + ") by: " + rescue + ". Keep the solution as guess values, so that Solve finds it directly.",
+                "Try Harder solved " + blockName + " by: " + rescue.attempt + ". Keep the solution as guess values, so that Solve finds it directly.",
                 "solver");
         } else if (!br.success && !br.ladder.empty()) {
             blkDiag.push(DiagnosticSeverity::Info, "V006",

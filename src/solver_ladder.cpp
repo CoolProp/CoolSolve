@@ -211,7 +211,7 @@ std::vector<std::string> implausibleValues(const PhysicalBounds& bounds, const s
 }  // namespace
 
 SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions& options, SolverTrace* trace,
-                                         std::string* outErrorMessage, std::string* rescue) {
+                                         std::string* outErrorMessage, Rescue* rescue) {
     BlockEvaluator& block = evaluator_.getBlock(blockIndex);
     const std::vector<std::string>& names = block.getVariables();
     const Eigen::Index n = static_cast<Eigen::Index>(names.size());
@@ -271,7 +271,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
             trace->finalStatus = SolverStatus::Success;
             trace->solverType = "TryHarder(" + label + ")" + (trace->solverType.empty() ? "" : "->" + trace->solverType);
         }
-        if (rescue) *rescue = label;
+        if (rescue) *rescue = {label, won == &fallback ? fallback.implausible : ""};
         if (outErrorMessage) outErrorMessage->clear();
         return SolverStatus::Success;
     };
@@ -295,7 +295,10 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         const std::string label = "torn block, scaled equations";
         steps.push_back({label, out.status, out.milliseconds, out.implausible});
         if (out.status == SolverStatus::Success && out.implausible.empty()) return finish(&out, label);
-        if (out.status == SolverStatus::Success && !fallback.ran) fallback = std::move(out);
+        if (out.status == SolverStatus::Success && !fallback.ran) {
+            fallback = std::move(out);
+            fallback.error = label;
+        }
         if (options.cancelToken && options.cancelToken->load()) { setValues(firstEnd); return SolverStatus::Cancelled; }
     }
 
@@ -450,7 +453,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
     if (const auto stopped = options.interruption()) { setValues(firstEnd); return *stopped; }
     for (size_t k = 0; k < attempts.size() && !fallback.ran; ++k)
         if (outcomes[k].status == SolverStatus::Success) { fallback = std::move(outcomes[k]); fallback.error = attempts[k].label; }
-    if (fallback.ran) return finish(&fallback, first == SolverStatus::Success ? "" : "a root with an impossible value: " + fallback.implausible);
+    if (fallback.ran) return finish(&fallback, first == SolverStatus::Success ? "Solve" : fallback.error);
     return finish(nullptr, "");
 }
 

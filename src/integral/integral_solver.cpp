@@ -252,6 +252,26 @@ IntegralSolver::IntegralSolver(const Program& program, const IR& ir,
                                        dependentVariables(*march_->ir, *march_->analysis, seeds));
         marchBlocks_ = std::move(split.dependent);
         initialBlocks_ = std::move(split.independent);
+
+        // The outputs: from the last block to the first, those that nothing kept so far reads
+        std::set<std::string, CaseInsensitiveLess> needed(problem_.internalNames.begin(), problem_.internalNames.end());
+        needed.insert(seeds.begin(), seeds.end());
+        for (const auto& st : problem_.states) needed.insert(st.integrandVar);
+        std::vector<size_t> forRates;
+        for (auto b = marchBlocks_.rbegin(); b != marchBlocks_.rend(); ++b) {
+            const BlockEvaluator& block = march_->solver->getEvaluator().getBlock(*b);
+            if (block.isExplicitAssignment() && !block.hasStringCallOutputs() && !needed.count(block.getVariables()[0])) {
+                outputBlocks_.push_back(*b);
+                continue;
+            }
+            forRates.push_back(*b);
+            for (const int id : block.getEquationIds()) {
+                const auto& reads = march_->ir->getEquations()[static_cast<size_t>(id)].variables;
+                needed.insert(reads.begin(), reads.end());
+            }
+        }
+        marchBlocks_.assign(forRates.rbegin(), forRates.rend());
+        std::reverse(outputBlocks_.begin(), outputBlocks_.end());
     }
 }
 
@@ -325,9 +345,9 @@ std::string IntegralSolver::atPoint(double t) const {
 }
 
 void IntegralSolver::solveBlocks(ReducedSystem& sys, const std::vector<size_t>& blocks, const char* failure,
-                                 std::optional<double> t) {
+                                 std::optional<double> t, Solver::UndefinedValues* undefined) {
     std::string error;
-    const SolverStatus status = sys.solver->solveBlocks(blocks, solverOpts_, &error);
+    const SolverStatus status = sys.solver->solveBlocks(blocks, solverOpts_, &error, undefined);
     if (status == SolverStatus::Success) return;
     if (status == SolverStatus::Cancelled) throw InterruptedMarch(status, "Integration cancelled by user");
     error = failure + (t ? atPoint(*t) : "") + ": " + inModelTerms(error);
@@ -375,6 +395,13 @@ Eigen::VectorXd IntegralSolver::evaluateRHS(double t, const Eigen::VectorXd& y, 
     }
     solved_ = SolvedPoint{t, y, f};
     return f;
+}
+
+void IntegralSolver::solveOutputs() {
+    if (solved_->outputs) return;
+    undefined_.clear();
+    solveBlocks(*march_, outputBlocks_, "Algebraic solve failed", solved_->t, &undefined_);
+    solved_->outputs = true;
 }
 
 void IntegralSolver::saveWarmStart() {
@@ -669,9 +696,12 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
 
     // Values of every tabulated column at (t, yCur): the algebraic subsystem is evaluated there so
     // states, derivatives and algebraic variables are consistent at this point. Throws when it cannot be
-    // solved there: the variables would be those of another time.
+    // solved there: the variables would be those of another time. An output without a value there (0/0) is left out.
+    struct EmptyCells { double firstT; std::string reason; bool others = false; };
+    std::map<std::string, EmptyCells> emptyCells;
     auto evalRow = [&](double t, const Eigen::VectorXd& yCur) {
         (void)evaluateRHS(t, yCur, result.rowEvaluations);
+        solveOutputs();
         // The integration variable and the states as the integrator holds them, the others from the state
         std::map<std::string, double> vals;
         for (const auto& col : result.table.columns()) {
@@ -687,6 +717,11 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
                 }
             }
             if (isState) continue;
+            if (const auto none = undefined_.find(col); none != undefined_.end()) {
+                const auto [cells, first] = emptyCells.try_emplace(col, EmptyCells{t, inModelTerms(none->second)});
+                if (!first) cells->second.others = true;
+                continue;
+            }
             auto it = state.find(col);
             if (it != state.end()) vals[col] = it->second;
         }
@@ -866,6 +901,12 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
         }
     }
     result.jacobianEvaluations = ig->jacobianEvaluations();
+    for (const auto& [name, cells] : emptyCells) {
+        std::ostringstream text;
+        text << name << " has no value" << atPoint(cells.firstT) << (cells.others ? " and at other rows" : "")
+             << ", its cell is empty in the integral table: " << cells.reason;
+        result.diagnostics.push(DiagnosticSeverity::Warning, "I003", text.str(), "integral");
+    }
     if (!result.errorMessage.empty()) return result;   // the table holds the rows before the failure
     if (t < tf) {
         // Never report a truncated trajectory as a success.
@@ -876,6 +917,15 @@ IntegralSolveResult IntegralSolver::solve(const IntegratorOptions& intOpt) {
             std::to_string(maxAttempts) + " attempted steps (4 x " + std::to_string(plannedSteps) +
             ": integralMaxSteps, or the number of steps that the step of INTEGRAL() gives when it is larger) is "
             "exhausted. Increase integralMaxSteps, or loosen integralRelTol / integralAbsTol";
+        return result;
+    }
+    if (!undefined_.empty()) {   // the last row is the solution of the model
+        const auto cause = std::find_if(undefined_.begin(), undefined_.end(), [&](const auto& u) {   // not one that reads another
+            return u.second.rfind(u.first, 0) == 0;
+        });
+        result.errorMessage = "The model has no solution" + atPoint(t) + ": " +
+                              inModelTerms((cause == undefined_.end() ? undefined_.begin() : cause)->second);
+        result.status = SolverStatus::EvaluationError;
         return result;
     }
     result.success = true;
