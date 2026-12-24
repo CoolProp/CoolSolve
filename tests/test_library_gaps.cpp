@@ -25373,13 +25373,6 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: every solver of the N-D pipeline stops on 
         INFO(run.message);
         CHECK(run.message.find("CALL ERROR: x too small") != std::string::npos);
     }
-
-    SECTION("symbolic reduction") {
-        auto run = runModel(code, {}, initials, [](SolverOptions& o) { o.enableSymbolicReduction = true; });
-        CHECK_FALSE(run.solveOk);
-        INFO(run.message);
-        CHECK(run.message.find("CALL ERROR: x too small") != std::string::npos);
-    }
 }
 
 TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: a multi-start candidate that raises a CALL ERROR is dropped, the next is tried",

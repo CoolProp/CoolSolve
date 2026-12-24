@@ -219,12 +219,6 @@ struct SolverOptions {
     int tearingMinBlockSize = 3;         // Only apply tearing to blocks of this size or larger
     int tearingInnerIterations = 5;      // Max 1D iterations per equation in acyclic solve
 
-    // --- Symbolic Block Reduction ---
-    // When enabled, blocks are pre-processed to reduce their size before the
-    // iterative solver runs.  Techniques: explicit extraction, CoolProp call
-    // inversion, and equation substitution.  Off by default (zero overhead).
-    bool enableSymbolicReduction = false;
-
     // --- Multi-start fallback (roadmap §4.2) ---
     // When a multi-variable block fails the entire solver pipeline, the solver
     // retries it from a small set of alternative starting points derived from
@@ -402,12 +396,6 @@ struct SolverOptions {
     // xelatex or lualatex and refuses any other value (src/server.cpp).
     std::string latexCompiler = "pdflatex";
 
-    // --- Debug output ---
-    // When non-empty, the solver writes a Markdown file (one per solve) showing
-    // original vs reduced equations for every block where symbolic reduction
-    // was applied.  Useful for inspecting what the reduction pass did.
-    std::string debugReductionPath;
-
     // --- Equation-based integration (INTEGRAL / $IntegralTable) ---
     // All inert by default: a model without an INTEGRAL() call never reaches
     // this code path (zero overhead). Stored as plain values so solver.h stays
@@ -541,25 +529,6 @@ struct SolverTrace {
 
     // Per-solver attempt results recorded during sequential pipeline execution
     std::vector<SolverAttempt> solverAttempts;
-
-    // Symbolic reduction info recorded by solveBlock when reduction was applied
-    bool symbolicReductionApplied = false;
-    int originalBlockSize = 0;
-    int reducedBlockSize = 0;
-    int symInversions = 0;
-    int symExtractions = 0;
-    int symSubstitutions = 0;
-    /// Original equation texts (before reduction)
-    std::vector<std::string> originalEquations;
-    /// Descriptions of reduction steps applied
-    std::vector<std::string> reductionStepDescriptions;
-    /// Remaining equation texts (after reduction)
-    std::vector<std::string> reducedEquations;
-
-    // Re-decomposition info (when reduced block splits into sub-SCCs)
-    bool redecompositionApplied = false;
-    int numSubBlocks = 0;
-    std::vector<int> subBlockSizes;   // size of each sub-block after re-decomposition
 
     /// The attempts of *Try Harder* up to the one that solved the block; empty for a block that *Solve* solves.
     std::vector<LadderStep> ladder;
@@ -1031,23 +1000,12 @@ struct SolveResult {
         double maxResidual;
         std::string errorMessage;
 
-        // Symbolic reduction info
-        int originalSize = 0;             ///< Original block size (number of variables)
-        int reducedSize = 0;              ///< Size after symbolic reduction (== originalSize if not applied)
-        bool symbolicReductionApplied = false;
-        int inversionsApplied = 0;
-        int extractionsApplied = 0;
-        int substitutionsApplied = 0;
+        int size = 0;                     ///< Number of unknowns
 
         // Per-solver attempt results (only populated when tracing is enabled)
         std::vector<SolverAttempt> solverAttempts;
 
         std::vector<LadderStep> ladder;   ///< the attempts of *Try Harder* on this block (SolverTrace::ladder)
-
-        // Re-decomposition info
-        bool redecompositionApplied = false;
-        int numSubBlocks = 0;
-        std::vector<int> subBlockSizes;
 
         // Diagnostics for this block (warnings, info)
         DiagnosticCollector diagnostics;
@@ -1324,12 +1282,6 @@ private:
                                    SolverTrace* trace,
                                    std::string* outErrorMessage = nullptr);
 
-    /**
-     * @brief Write a Markdown debug report showing original vs reduced equations
-     *        for every block where symbolic reduction was applied.
-     */
-    static void writeDebugReductionReport(const std::string& path,
-                                          const SolveResult& result);
 };
 
 // ============================================================================

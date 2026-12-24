@@ -4,7 +4,7 @@
  *
  * A block is first solved exactly as *Solve* does. One that fails, or whose root is physically impossible
  * (physical_bounds.h), climbs the ladder:
- *   1. the same problem reformulated: symbolic reduction, tearing, equation scaling;
+ *   1. the same problem reformulated: tearing, equation scaling;
  *   2. other methods from the same start (`deepSearchPipeline`), the first two before the slower ones;
  *   3. other starts: states spread over the known range (solver_starts.h), one thermodynamic state for the whole block. Each
  *      start is first given a few Newton iterations only: a good one needs no more, and a bad one does not hold up the next.
@@ -276,10 +276,10 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         return SolverStatus::Success;
     };
 
-    // 1. Reformulated: on this thread, since the reduction works on the values of the evaluator
+    // 1. Reformulated: on this thread, since it works on the values of the evaluator
     if (n > 1 && timeLeft() > Clock::duration::zero()) {
         SolverOptions reformulated = options;
-        reformulated.enableSymbolicReduction = reformulated.enableTearing = reformulated.enableEquationScaling = true;
+        reformulated.enableTearing = reformulated.enableEquationScaling = true;
         reformulated.solverPipeline = {SolverStrategy::Newton, SolverStrategy::TrustRegion};
         reformulated.pipelineMode = SolverPipelineMode::Sequential;
         reformulated.deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(timeLeft() * kReformulateShare);
@@ -292,7 +292,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         out.x = currentValues();
         if (out.status == SolverStatus::Success)
             if (const auto wrong = implausibleValues(*bounds_, names, out.x); !wrong.empty()) out.implausible = wrong.front();
-        const std::string label = "reduced or torn block, scaled equations";
+        const std::string label = "torn block, scaled equations";
         steps.push_back({label, out.status, out.milliseconds, out.implausible});
         if (out.status == SolverStatus::Success && out.implausible.empty()) return finish(&out, label);
         if (out.status == SolverStatus::Success && !fallback.ran) fallback = std::move(out);
@@ -378,7 +378,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
         SolverOptions opts = options;
         opts.solverPipeline = attempt.strategies;
         opts.pipelineMode = SolverPipelineMode::Sequential;
-        opts.enableTearing = opts.enableSymbolicReduction = false;
+        opts.enableTearing = false;
         opts.stopFlag = &stop[k];
         opts.pipelineRounds = attempt.isShort ? 1 : kAttemptRounds;
         if (attempt.isShort) opts.maxIterations = std::min(opts.maxIterations, kShortIterations);

@@ -817,7 +817,7 @@ TEST_CASE("An output of a CALL fixed by another equation stays out of the block 
     REQUIRE(two.success);
     CHECK_THAT(two["a"], WithinRel(3.0, 1e-9));
     CHECK_THAT(two["z"], WithinRel(11.0, 1e-9));
-    for (const auto& block : two.result().blockResults) CHECK(block.originalSize <= 2);
+    for (const auto& block : two.result().blockResults) CHECK(block.size <= 2);
     const auto both = runText(std::string(procedures) + "CALL g(a, b : s, p)\ns = 5\np = 6\n", [](SolverOptions&) {}, "a = 3.5\nb = 1\n");
     REQUIRE(both.success);
     CHECK_THAT(both["a"], WithinRel(3.0, 1e-9));

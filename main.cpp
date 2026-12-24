@@ -572,15 +572,6 @@ static int run(int argc, char* argv[]) {
         }
     }
 
-    // If debug mode and symbolic reduction enabled, write the reduction debug report
-    // into the debug directory (the directory is created by runner.generateDebugOutput later,
-    // but writeDebugReductionReport will create it on its own if needed)
-    if (debugMode && options.enableSymbolicReduction) {
-        std::error_code ec;
-        fs::create_directories(debugPath, ec);
-        options.debugReductionPath = (debugPath / "symbolic_reduction.md").string();
-    }
-    
     // Run the pipeline (Parse -> IR -> Infer -> Analyze -> Solve)
     // Note: runner.run() automatically loads .initials if present
     // Pass debugMode as enableTracing
@@ -679,26 +670,7 @@ static int run(int argc, char* argv[]) {
     // Print structural analysis results
     std::cout << "Total blocks: " << analysisResult.totalBlocks << "\n";
     std::cout << "Largest block: " << analysisResult.largestBlockSize << "\n";
-    if (options.enableSymbolicReduction && !solveResult.blockResults.empty()) {
-        int maxReducedSize = 0;
-        int totalBlocksReduced = 0;
-        int totalVarsReduced = 0;
-        for (const auto& br : solveResult.blockResults) {
-            if (br.symbolicReductionApplied) {
-                ++totalBlocksReduced;
-                totalVarsReduced += (br.originalSize - br.reducedSize);
-                maxReducedSize = std::max(maxReducedSize, br.reducedSize);
-            } else {
-                maxReducedSize = std::max(maxReducedSize, br.originalSize);
-            }
-        }
-        if (totalBlocksReduced > 0) {
-            std::cout << "Largest block after reduction: " << maxReducedSize
-                      << " (" << totalBlocksReduced << " block(s) reduced, "
-                      << totalVarsReduced << " variable(s) eliminated)\n";
-        }
-    }
-    
+
     // Report Solver Result
     if (!solveResult.success && solveResult.status != coolsolve::SolverStatus::InvalidInput) {
         std::cout << "\n=== Solver Error ===\n";
