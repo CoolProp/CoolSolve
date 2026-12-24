@@ -118,7 +118,7 @@ Optional `<cs-dashboard>` attributes:
 
 Images go in `dashboards/assets/` and are referenced as `assets/<file>` (`svg`, `png`, `jpg`, `webp`; no `..` or backslash), also in CSS `url()`. A dashboard has no network access.
 
-In CoolSolve the page reloads itself when the set of variables, their units or input kind, the table columns or the plots change (for example at the first solve): scripts run again and the player returns to its start.
+In CoolSolve the page reloads itself when the set of variables, their units or input kind, the table columns or the plots change (for example at the first solve): scripts run again and the player returns to its start. While a solve runs, and after one that was stopped or failed, the page stays and its integral table has no rows.
 
 ### Custom elements
 

@@ -303,6 +303,9 @@ TEST_CASE("Dashboard HTML: entities, local assets, plot sizes and embedded JSON"
     CHECK(insp.plotRefs[0].widthPt == Catch::Approx(640.0));  // "100%" is not 100 pt
     CHECK(insp.plotRefs[0].heightPt == Catch::Approx(300.0));
     CHECK(insp.localAssets == std::vector<std::string>{"assets/bg.svg", "assets/img/a.gif"});
+    // An emoji as two UTF-16 references: a surrogate has no UTF-8 form, and would make the JSON of the title throw
+    CHECK(inspectDashboardHtml("<title>&#55357;&#xDD25; &#x1F525;</title>").meta.title ==
+          "\xEF\xBF\xBD\xEF\xBF\xBD \xF0\x9F\x94\xA5");
 
     // The embedded data must parse back, whatever its strings hold (and Latin-1 bytes must not throw)
     nlohmann::json data = {{"text", "<!-- note --> </script> <script>"}, {"latin1", "temp\xE9rature"}};
@@ -314,6 +317,20 @@ TEST_CASE("Dashboard HTML: entities, local assets, plot sizes and embedded JSON"
     const std::string json = out.substr(begin, out.find("\n</script>", begin) - begin);
     CHECK(json.find('<') == std::string::npos);
     CHECK(nlohmann::json::parse(json)["text"] == data["text"]);
+}
+
+TEST_CASE("Dashboard export: assets whose reference is written with entities are inlined", "[dashboard]") {
+    StandaloneExportOptions opts;
+    opts.runtimeJsOverride = "/*RUNTIME*/";
+    opts.assets = {{"q.svg", "<svg>q</svg>"}, {"a&b.svg", "<svg>ab</svg>"}};
+    const std::string out = exportStandaloneDashboard(
+        "<body><div title=\"R&amp;D\" style=\"color:red;background:url(&quot;assets/q.svg&quot;)\"></div>"
+        "<img src=\"assets/a&amp;b.svg\"><img src='./assets/a&#x26;b.svg'><img src=\"assets/q.svg\"></body>",
+        nlohmann::json::object(), opts);
+    const std::string q = "data:image/svg+xml;base64,PHN2Zz5xPC9zdmc+";
+    const std::string ab = "data:image/svg+xml;base64,PHN2Zz5hYjwvc3ZnPg==";
+    CHECK(out.rfind("<body><div title=\"R&amp;D\" style=\"color:red;background:url(&quot;" + q + "&quot;)\"></div>"
+                    "<img src=\"" + ab + "\"><img src='" + ab + "'><img src=\"" + q + "\">", 0) == 0);
 }
 
 TEST_CASE("Dashboard data builder: snapshots show the solved value of an edited input", "[dashboard]") {

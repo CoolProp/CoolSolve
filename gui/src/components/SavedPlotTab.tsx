@@ -10,7 +10,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Copy, CopyPlus, Pencil, Trash2, Check } from 'lucide-react';
 import { api } from '../api/client';
-import type { DiagramViewSI, IntegralTableData } from '../api/types';
+import type { DiagramViewSI } from '../api/types';
 import {
   buildContourFigure,
   buildLineFigure,
@@ -22,6 +22,7 @@ import { useModelStore } from '../stores/modelStore';
 import { useUIStore } from '../stores/uiStore';
 import { sanitizeRefName, suggestUniqueRefName, syncDiagramsNow } from '../utils/diagrams';
 import { copyToClipboard } from '../utils/includes';
+import { parseIntegralCsv } from '../utils/integralCsv';
 import Plot from './PlotlyChart';
 import DiagramView from './diagram/DiagramView';
 import { sceneInput, withView } from './diagram/definition';
@@ -29,31 +30,6 @@ import { sceneInput, withView } from './diagram/definition';
 interface SavedPlotTabProps {
   kind: 'diagram' | 'plot';
   refName: string;
-}
-
-/** Parse CSV string into IntegralTableData (fallback when restored from ZIP). */
-function parseIntegralCsv(csv: string): IntegralTableData | null {
-  if (!csv || !csv.trim()) return null;
-  const lines = csv.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return null;
-  const header = lines[0].split(',').map((s) => s.trim());
-  if (header.length === 0) return null;
-  const data: Record<string, number[]> = {};
-  for (const h of header) data[h] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cells = lines[i].split(',');
-    for (let c = 0; c < header.length; c++) {
-      const v = Number((cells[c] ?? '').trim());
-      data[header[c]].push(Number.isFinite(v) ? v : NaN);
-    }
-  }
-  return {
-    integrationVar: header[0],
-    columns: header,
-    data,
-    numRows: data[header[0]].length,
-    csvName: 'integral.csv',
-  };
 }
 
 export default function SavedPlotTab({ kind, refName }: SavedPlotTabProps) {
@@ -178,7 +154,7 @@ export default function SavedPlotTab({ kind, refName }: SavedPlotTabProps) {
   // --- Saved Plotly figure (integral or parametric) ---
   const plotTheme = theme === 'dark' ? DEFAULT_DARK_PLOT_THEME : DEFAULT_LIGHT_PLOT_THEME;
   const resolvedIntegral = useMemo(
-    () => (integralTable && integralTable.numRows > 0 ? integralTable : parseIntegralCsv(integralCSV)),
+    () => (integralTable && integralTable.numRows > 0 ? integralTable : parseIntegralCsv(integralCSV, 'integral.csv')),
     [integralTable, integralCSV],
   );
   const latestParam = parametricStudies.length > 0 ? parametricStudies[parametricStudies.length - 1].result : null;

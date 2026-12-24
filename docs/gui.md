@@ -158,7 +158,7 @@ the model library open a model without touching the model of another tab
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/api/v1/files/eescode` | Get current source code |
+| `GET` | `/api/v1/files/eescode` | Get current source code; `changedSinceSolve`: it is not the code of the last solve, or of the model as opened with its `.sol` |
 | `PUT` | `/api/v1/files/eescode` | Set source code; body: `{"content":"..."}` |
 | `GET` | `/api/v1/files/initials` | Get initial guesses text |
 | `PUT` | `/api/v1/files/initials` | Set initial guesses text |
@@ -421,7 +421,8 @@ and an optional string `title`. An invalid file is ignored when the model is ope
 
 The policy of `/d/{sid}/{name}.html` is `sandbox allow-scripts` with `default-src 'none'` and
 `connect-src 'none'`: an opaque origin without network access, whose scripts, styles and images come only
-from `/d/{sid}/` on the request's host, and `frame-ancestors 'self'`.
+from `/d/{sid}/` on the request's host (from the whole server, `'self'`, when a policy cannot name that host: an
+IPv6 address, a name with `_`), and `frame-ancestors 'self'`.
 
 ---
 
@@ -443,6 +444,7 @@ Each `Session` holds:
 - `lastIntegralResult` / `lastIntegralCSV` / `lastIntegralCsvName` — last integral-solve trajectory (columnar JSON + raw CSV), guarded by a dedicated mutex; cleared on new/open/reset
 - `dashboards` / `dashboardAssets` / `savedPlots` — the dashboards of the model, their images and `plots.json`
 - `verdict` — state, message and time of the last solve, after the verification of its solution
+- `solvedCode` — the source of the last solve, or of the model as opened, for `changedSinceSolve`
 - `modelTitle` — title of a library model
 
 The source and the last `.sol` are read and replaced only through `eescode()`/`setEescode()` and
@@ -816,6 +818,7 @@ The user side is described in [Dashboards](dashboards.md#using-dashboards-in-the
 - Pop-up: `/?dashboard=<name>` (`DashboardWindow.tsx`) takes the opener's session. The windows of a session
   talk on a `BroadcastChannel` (`sessionChannel.ts`): the pop-up forwards actions to the editor window and,
   if none answers, acts on the server's copy of the model. Its *Open the editor* button opens `/?reconnect`.
+  Of several editor windows, the last focused one answers; when it closes, the others agree on one of them.
 - The GUI page sends `frame-src 'self'` (`index.html`), so that a dashboard cannot send its frame, with the
   model's data, to another site.
 - A reloaded tab whose editor starts empty shows no dashboard tabs.

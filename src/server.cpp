@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <condition_variable>
 #include <random>
+#include <regex>
 #include <set>
 #include <numeric>
 #include <algorithm>
@@ -199,6 +200,7 @@ struct SolveVerdict {
 // ============================================================================
 struct SessionSnapshot {
     std::string eescodeContent;
+    std::string solvedCode;
     std::string initialsContent;
     std::string solContent;
     std::string confContent;
@@ -237,6 +239,7 @@ struct Session {
     // others read them: only through eescode()/sol(), which copy under textMutex.
     mutable std::mutex textMutex;
     std::string eescodeText;                    // Current .eescode source
+    std::string solvedCode;                     // The source of the last solve, or of the model as loaded (with its .sol)
     std::string solText;                        // Last .sol output
     std::string initialsContent;                // Current .initials content
     std::string confContent;                    // coolsolve.conf content
@@ -320,6 +323,19 @@ struct Session {
         std::lock_guard<std::mutex> lock(textMutex);
         eescodeText = std::move(text);
     }
+    void setSolvedCode(std::string text) {
+        std::lock_guard<std::mutex> lock(textMutex);
+        solvedCode = std::move(text);
+    }
+    /// The source of a model that is opened: its .sol, if any, belongs to it.
+    void loadEescode(const std::string& text) {
+        setEescode(text);
+        setSolvedCode(text);
+    }
+    bool changedSinceSolve() const {
+        std::lock_guard<std::mutex> lock(textMutex);
+        return eescodeText != solvedCode;
+    }
     std::string sol() const {
         std::lock_guard<std::mutex> lock(textMutex);
         return solText;
@@ -332,7 +348,7 @@ struct Session {
     // Drop everything that belongs to the current model (New, Open, library open). The caller saves
     // the Back snapshot first and sets the new model's content afterwards.
     void clearModel() {
-        setEescode({});
+        loadEescode({});
         setSol({});
         initialsContent.clear();
         confContent.clear();
@@ -382,6 +398,10 @@ struct Session {
     void saveSnapshot() {
         auto snap = std::make_unique<SessionSnapshot>();
         snap->eescodeContent = eescode();
+        {
+            std::lock_guard<std::mutex> lock(textMutex);
+            snap->solvedCode = solvedCode;
+        }
         snap->initialsContent = initialsContent;
         snap->solContent = sol();
         snap->confContent = confContent;
@@ -433,6 +453,7 @@ struct Session {
     bool restoreSnapshot() {
         if (!previousState) return false;
         setEescode(previousState->eescodeContent);
+        setSolvedCode(previousState->solvedCode);
         initialsContent = previousState->initialsContent;
         setSol(previousState->solContent);
         confContent = previousState->confContent;
@@ -972,7 +993,7 @@ static void loadLibraryModelInto(Session& session, const LibraryModel& model) {
     session.libraryId = model.id;
     session.modelName = fs::path(model.file).stem().string();
     session.modelTitle = model.title;
-    session.setEescode(model.eescode);
+    session.loadEescode(model.eescode);
     session.initialsContent = model.initials;
     session.setSol(model.sol);
     session.confContent = model.conf;
@@ -1333,7 +1354,8 @@ int startServer(const ServerOptions& options) {
             {"content", session.eescode()},
             {"filePath", session.openFilePath},
             {"modelName", session.modelName},
-            {"libraryId", session.libraryId}
+            {"libraryId", session.libraryId},
+            {"changedSinceSolve", session.changedSinceSolve()}
         };
         res.set_content(j.dump(), "application/json");
     });
@@ -1429,7 +1451,7 @@ int startServer(const ServerOptions& options) {
             beginModel(session);
             session.openFilePath = filePath;
             session.modelName = fs::path(filePath).stem().string();
-            session.setEescode(readFileToString(filePath));
+            session.loadEescode(readFileToString(filePath));
 
             // Auto-discover companion files
             discoverCompanionFiles(session);
@@ -1680,6 +1702,7 @@ int startServer(const ServerOptions& options) {
             
             // Clear previous debug output and .sol before new solve
             session.setSol({});
+            session.setSolvedCode(eesSource);
             session.latexReportContent.clear();
             session.latexReportAvailable = false;
             if (!session.debugDir.empty()) {
@@ -3322,7 +3345,7 @@ int startServer(const ServerOptions& options) {
             }
         }
         json j = {{"sessionId", session.sessionId}, {"dashboards", std::move(list)}};
-        res.set_content(j.dump(), "application/json");
+        res.set_content(j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     });
 
     svr.Post("/api/v1/dashboards/check", [&](const httplib::Request& req, httplib::Response& res) {
@@ -3981,17 +4004,13 @@ int startServer(const ServerOptions& options) {
         // GET route of the server, so the path is named with the host (both schemes: the server
         // does not know whether a proxy speaks HTTPS). `frame-ancestors` lets the GUI frame the
         // page even behind a proxy that adds X-Frame-Options: DENY.
-        std::string hostHdr = forwardedHost(req);
-        if (hostHdr.empty()) hostHdr = req.get_header_value("Host");
-        std::string safeHost;
-        for (char c : hostHdr) {
-            if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':' || c == '[' || c == ']') {
-                safeHost.push_back(c);
-            }
-        }
-        const std::string scopeUrls = safeHost.empty()
-            ? "'self'"
-            : "http://" + safeHost + "/d/" + sid + "/ https://" + safeHost + "/d/" + sid + "/";
+        // A policy cannot name an IPv6 address or a host with '_': these get 'self'.
+        std::string host = forwardedHost(req);
+        if (host.empty()) host = req.get_header_value("Host");
+        static const std::regex policyHost(R"([A-Za-z0-9.-]+(:[0-9]+)?)");
+        const std::string scopeUrls = std::regex_match(host, policyHost)
+            ? "http://" + host + "/d/" + sid + "/ https://" + host + "/d/" + sid + "/"
+            : "'self'";
         const std::string csp =
             "default-src 'none'; "
             "script-src " + scopeUrls + " 'unsafe-inline'; "
@@ -4090,7 +4109,7 @@ int startServer(const ServerOptions& options) {
                 loadLibraryModelInto(*opened, model);
             } else {
                 opened->modelName = fs::path(source.fileName).stem().string();
-                opened->setEescode(source.content);
+                opened->loadEescode(source.content);
                 if (!session.openFilePath.empty()) {
                     opened->openFilePath = (fs::path(session.openFilePath).parent_path() / source.fileName).string();
                     discoverCompanionFiles(*opened);
@@ -4517,7 +4536,7 @@ int startServer(const ServerOptions& options) {
                 session.debugDir = debugDir.string();
                 hasDebug = true;
             } else if (endsWith(zname, ".eescode")) {
-                if (zname == mainEescode) session.setEescode(zcontent);
+                if (zname == mainEescode) session.loadEescode(zcontent);
                 else session.projectFiles[fs::path(zname).filename().string()] = zcontent;
                 fileList.push_back(zname);
             } else if (endsWith(zname, ".initials")) {

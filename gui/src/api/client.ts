@@ -100,7 +100,13 @@ export const api = {
 
   // Files
   getEescode: () =>
-    request<{ content: string; filePath: string; modelName: string; libraryId: string }>('/files/eescode'),
+    request<{
+      content: string;
+      filePath: string;
+      modelName: string;
+      libraryId: string;
+      changedSinceSolve: boolean;
+    }>('/files/eescode'),
   putEescode: (content: string) =>
     request<{ success: boolean }>('/files/eescode', {
       method: 'PUT',

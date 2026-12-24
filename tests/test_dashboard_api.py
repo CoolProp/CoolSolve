@@ -155,6 +155,13 @@ def test_serving_headers(base: str, sid: str):
         csp,
     )
 
+    for host in ("[::1]:8550", "my_host:81"):
+        r = urllib.request.Request(f"{base}/d/{sid}/main.html", headers={"X-Forwarded-Host": host})
+        with urllib.request.urlopen(r, timeout=20) as resp:
+            csp = resp.headers.get("Content-Security-Policy", "")
+        check(f"/d page uses 'self' on {host}, which a policy cannot name",
+              "script-src 'self' 'unsafe-inline';" in csp and "://" not in csp, csp)
+
     req(base, "PUT", "/api/v1/dashboards/assets/Logo.SVG", b"<svg/>", "application/octet-stream", sid=sid)
     st, hdrs, _ = req(base, "GET", f"/d/{sid}/assets/Logo.SVG")
     check("Asset type does not depend on the case of the extension",
@@ -171,6 +178,10 @@ def test_bad_input(base: str):
     st, _, raw = req(base, "POST", "/api/v1/dashboards/check", b'<cs-value name="caf\xe9"></cs-value>',
                      "text/html", sid=sid)
     check("Checker answers for a page that is not UTF-8", st == 200, f"status={st} {raw[:200]}")
+
+    req(base, "PUT", "/api/v1/dashboards/main", "<title>&#55357;&#56520; Heat pump</title>", "text/html", sid=sid)
+    st, _, raw = req(base, "GET", "/api/v1/dashboards", sid=sid)
+    check("A title with UTF-16 surrogate references does not break the list", st == 200, f"status={st} {raw[:200]}")
 
     st, _, raw = upload(base, {"m.eescode": "x = 1\n", "dashboards/Main.HTML": b"<title>caf\xe9</title>"}, sid)
     check("Upload refuses a .HTML file that is not UTF-8", st == 400, f"status={st} {raw[:200]}")
@@ -234,6 +245,35 @@ def test_status_and_snapshots(base: str):
     check("Status is 'solving' while the solve runs", status["state"] == "solving", str(status))
     req(base, "POST", "/api/v1/solve/cancel", "{}", sid=sid)
     wait_status(base, sid)
+
+
+def test_changed_since_solve(base: str):
+    """GET /files/eescode says whether the results of the session are those of its code."""
+    sid = secrets.token_hex(16)
+
+    def changed():
+        return get_json(base, "/api/v1/files/eescode", sid).get("changedSinceSolve")
+
+    def set_input(value):
+        req(base, "POST", "/api/v1/inputs", json.dumps({"values": {"a": value}}), sid=sid)
+
+    set_code(base, "a = 2\nb = 3*a\n", sid)
+    solve(base, sid)
+    seen = [changed()]
+    set_input(5)
+    seen.append(changed())
+    solve(base, sid)
+    seen.append(changed())
+    check("changedSinceSolve follows the input changes and the solves", seen == [False, True, False], str(seen))
+
+    set_input(7)
+    upload(base, {"m.eescode": "a = 1\n", "m.sol": "a = 1\n"}, sid)
+    seen = [changed()]
+    set_input(3)
+    seen.append(changed())
+    req(base, "POST", "/api/v1/back", "{}", sid=sid)
+    seen.append(changed())
+    check("changedSinceSolve of a model opened with its .sol, and after Back", seen == [False, True, True], str(seen))
 
 
 def test_model_change(base: str):
@@ -584,6 +624,7 @@ def run_tests(base: str, repo_root: Path):
 
     test_bad_input(base)
     test_status_and_snapshots(base)
+    test_changed_since_solve(base)
     test_model_change(base)
     test_concurrent_writes(base)
 

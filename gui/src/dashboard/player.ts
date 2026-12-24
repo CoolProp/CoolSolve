@@ -112,10 +112,9 @@ export function setupPlayer(
   const syncBounds = (preservePosition: boolean) => {
     const axis = getAxis();
     if (!axis) {
+      // The position and the playback go on with the table of the next solve
       state.t0 = NaN;
       state.t1 = NaN;
-      state.t = NaN;
-      state.playing = false;
       return null;
     }
     state.t0 = axis.values[0];
@@ -217,10 +216,10 @@ function setupPlayerControls(
   env.addUpdater(() => {
     const axis = getAxis();
     playBtn.textContent = state.playing ? '❚❚' : '▶';
-    const span = state.t1 - state.t0;
-    const frac = span !== 0 && Number.isFinite(state.t) ? (state.t - state.t0) / span : 0;
-    range.value = String(Math.round(1000 * Math.max(0, Math.min(1, frac))));
     if (axis) {
+      const span = state.t1 - state.t0;
+      const frac = span !== 0 && Number.isFinite(state.t) ? (state.t - state.t0) / span : 0;
+      range.value = String(Math.round(1000 * Math.max(0, Math.min(1, frac))));
       const unit = prettyUnit(env.unitsOf(axis.varName));
       timeEl.textContent = `${axis.varName} = ${env.format(state.t, 1)}${unit ? ` ${unit}` : ''}`;
     } else {
