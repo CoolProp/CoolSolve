@@ -18,8 +18,8 @@ Verifies:
   4. Dynamic `INTEGRAL` model exported with `--dashboard-export`: Plotly IS
      inlined, renders a real Plotly chart in Chromium, and `<cs-player>` /
      `CoolSolve.player.seek()` advances values, bindings, and the plot cursor.
-  5. Prototype dashboards (`docs/plans/dashboards/heat_pump.html` and
-     `engine.html`) run cleanly with the compiled `coolsolve-dashboard.js`
+  5. The hand-written dashboards `tests/fixtures/dashboards/heat_pump.html` and
+     `engine.html` run cleanly with the compiled `coolsolve-dashboard.js`
      runtime and zero binding problems.
   6. Runtime behaviour on hand-written data, standalone and hosted by a test
      page (units, lists, player, keyboard, inputs, rebuild on new data).
@@ -818,9 +818,9 @@ async def run_browser_checks(
                             str(res_param),
                         )
 
-                # 4. Verify built runtime works directly on Phase 0 prototypes heat_pump.html & engine.html
-                proto_dir = repo_root / "docs" / "plans" / "dashboards"
-                if built_rt.is_file() and (proto_dir / "heat_pump.html").is_file():
+                # 4. Verify built runtime works directly on the hand-written heat_pump.html & engine.html
+                proto_dir = repo_root / "tests" / "fixtures" / "dashboards"
+                if built_rt.is_file():
                     with tempfile.TemporaryDirectory(prefix="coolsolve_proto_rt_") as td:
                         td_p = Path(td)
                         shutil.copy(built_rt, td_p / "coolsolve-dashboard.js")
@@ -831,28 +831,27 @@ async def run_browser_checks(
                         hp_probs = await page.eval("document.querySelectorAll('.cs-problems li').length")
                         hp_cop = await page.eval("document.querySelector('cs-value[name=\"COP\"] .cs-num')?.textContent")
                         check(
-                            "built TS runtime on prototype heat_pump.html: 0 problems & COP rendered",
+                            "built TS runtime on heat_pump.html: 0 problems & COP rendered",
                             hp_probs == 0 and hp_cop == "4.47",
                             f"probs={hp_probs}, cop={hp_cop}",
                         )
-                    if (proto_dir / "engine.html").is_file():
-                        with tempfile.TemporaryDirectory(prefix="coolsolve_proto_eng_") as td2:
-                            td2_p = Path(td2)
-                            shutil.copy(built_rt, td2_p / "coolsolve-dashboard.js")
-                            shutil.copy(proto_dir / "engine.html", td2_p / "engine.html")
-                            shutil.copy(proto_dir / "engine.results.js", td2_p / "engine.results.js")
-                            await page.goto((td2_p / "engine.html").as_uri())
-                            await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
-                            await page.eval("window.CoolSolve.player.pause(); window.CoolSolve.player.seek(10);")
-                            await asyncio.sleep(0.08)
-                            eng_probs = await page.eval("document.querySelectorAll('.cs-problems li').length")
-                            eng_phase = await page.eval("document.getElementById('phase')?.textContent")
-                            eng_p = await page.eval("window.CoolSolve.value('p')")
-                            check(
-                                "built TS runtime on prototype engine.html: 0 problems, onFrame & peak pressure",
-                                eng_probs == 0 and eng_phase == "Combustion" and eng_p > 5e6,
-                                f"probs={eng_probs}, phase={eng_phase}, p={eng_p}",
-                            )
+                    with tempfile.TemporaryDirectory(prefix="coolsolve_proto_eng_") as td2:
+                        td2_p = Path(td2)
+                        shutil.copy(built_rt, td2_p / "coolsolve-dashboard.js")
+                        shutil.copy(proto_dir / "engine.html", td2_p / "engine.html")
+                        shutil.copy(proto_dir / "engine.results.js", td2_p / "engine.results.js")
+                        await page.goto((td2_p / "engine.html").as_uri())
+                        await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
+                        await page.eval("window.CoolSolve.player.pause(); window.CoolSolve.player.seek(10);")
+                        await asyncio.sleep(0.08)
+                        eng_probs = await page.eval("document.querySelectorAll('.cs-problems li').length")
+                        eng_phase = await page.eval("document.getElementById('phase')?.textContent")
+                        eng_p = await page.eval("window.CoolSolve.value('p')")
+                        check(
+                            "built TS runtime on engine.html: 0 problems, onFrame & peak pressure",
+                            eng_probs == 0 and eng_phase == "Combustion" and eng_p > 5e6,
+                            f"probs={eng_probs}, phase={eng_phase}, p={eng_p}",
+                        )
 
                 if built_rt.is_file():
                     with tempfile.TemporaryDirectory(prefix="coolsolve_rt_") as td3:
