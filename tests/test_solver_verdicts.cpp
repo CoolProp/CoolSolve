@@ -56,6 +56,23 @@ TEST_CASE("False success: a value that is not finite is an error at its source",
     CHECK(run.result().status == SolverStatus::EvaluationError);
 }
 
+TEST_CASE("False success: a variable that no equation determines is an error, also beside a redundant equation", "[false-success][solver]") {
+    // TO is a misspelt T_0, and C is given twice: three equations, three unknowns, and TO was 1, its default guess
+    const auto run = runText("C = 1000\nC = 1000\nT = TO + 5\n");
+    CHECK_FALSE(run.success);
+    const std::string message = run.runner->getAnalysisResult().errorMessage;
+    INFO(message);
+    CHECK(message.find("do not determine T, TO ") != std::string::npos);
+    CHECK(message.find("C = 1000.000000 (line 1)") != std::string::npos);
+    CHECK(message.find("C = 1000.000000 (line 2)") != std::string::npos);
+    CHECK(message.find("TO + 5") == std::string::npos);   // not one of those that are too many
+
+    const auto dynamic = runText("y = 1 + INTEGRAL(rate, t, 0, 1, 0.25)\nrate = -y\nz = 2*y\nz = 2*y\nw = u\n");
+    CHECK_FALSE(dynamic.success);
+    INFO(dynamic.result().errorMessage);
+    CHECK(dynamic.result().errorMessage.find("do not determine u, w ") != std::string::npos);
+}
+
 TEST_CASE("False success: no value of a trajectory is infinite, undefined or invented", "[false-success][integral]") {
     const std::string method = GENERATE("EulerExplicit", "EulerImplicit", "RK4", "RK45", "BDF");
     const auto march = [&](const std::string& model) {

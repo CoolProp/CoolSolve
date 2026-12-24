@@ -389,6 +389,66 @@ std::string stringsWithoutValue(const IR& ir) {
            "another string variable or a string function, or from a CALL output)";
 }
 
+/**
+ * Why a system with as many equations as unknowns has no unique solution, from its matching (the coarse decomposition of
+ * Dulmage and Mendelsohn): the variables left without enough equations, those of the alternating paths from a variable without
+ * equation, and the equations that share too few unknowns, those of the paths from an equation without unknown.
+ */
+std::string singularityMessage(const IR& ir, const std::vector<std::string>& allVars,
+                               const std::map<std::string, int, CaseInsensitiveLess>& varNameToIndex,
+                               const std::vector<int>& matching, const std::vector<int>& unmatchedEquations) {
+    const auto& equations = ir.getEquations();
+    std::vector<int> equationOf(allVars.size(), -1);
+    std::vector<std::vector<int>> variablesOf(equations.size()), equationsWith(allVars.size());
+    for (size_t e = 0; e < equations.size(); ++e) {
+        if (matching[e] >= 0) equationOf[static_cast<size_t>(matching[e])] = static_cast<int>(e);
+        for (const auto& name : equations[e].variables)
+            if (const auto v = varNameToIndex.find(name); v != varNameToIndex.end()) {
+                variablesOf[e].push_back(v->second);
+                equationsWith[static_cast<size_t>(v->second)].push_back(static_cast<int>(e));
+            }
+    }
+
+    std::set<int> looseVariables, tightEquations;
+    std::vector<int> open;
+    for (size_t v = 0; v < allVars.size(); ++v)
+        if (equationOf[v] < 0) open.push_back(static_cast<int>(v));
+    while (!open.empty()) {
+        const int v = open.back();
+        open.pop_back();
+        if (!looseVariables.insert(v).second) continue;
+        for (const int e : equationsWith[static_cast<size_t>(v)])
+            if (matching[static_cast<size_t>(e)] >= 0) open.push_back(matching[static_cast<size_t>(e)]);
+    }
+    open = unmatchedEquations;
+    while (!open.empty()) {
+        const int e = open.back();
+        open.pop_back();
+        if (!tightEquations.insert(e).second) continue;
+        for (const int v : variablesOf[static_cast<size_t>(e)])
+            if (equationOf[static_cast<size_t>(v)] >= 0) open.push_back(equationOf[static_cast<size_t>(v)]);
+    }
+
+    constexpr size_t kListed = 10;
+    std::ostringstream message;
+    message << "There are as many equations as unknowns, but the equations do not determine ";
+    size_t listed = 0;
+    for (const int v : looseVariables) {
+        if (listed++ == kListed) { message << ", ..."; break; }
+        message << (listed > 1 ? ", " : "") << allVars[static_cast<size_t>(v)];
+    }
+    message << " (" << unmatchedEquations.size() << " missing: a name misspelt, or never given a value?), while "
+            << unmatchedEquations.size() << " of these equations " << (unmatchedEquations.size() == 1 ? "is" : "are") << " too many:";
+    listed = 0;
+    for (const int e : tightEquations) {
+        if (listed++ == kListed) { message << "\n  ..."; break; }
+        const EquationInfo& equation = equations[static_cast<size_t>(e)];
+        message << "\n  " << equation.originalText;
+        if (equation.sourceLine > 0) message << " (line " << equation.sourceLine << ")";
+    }
+    return message.str();
+}
+
 }  // namespace
 
 // ============================================================================
@@ -447,28 +507,16 @@ StructuralAnalysisResult StructuralAnalyzer::analyze(IR& ir) {
         }
     }
     
-    // Check for structural issues: unmatched equations indicate overdetermination
+    // As many equations as unknowns, but an equation without an unknown of its own leaves a variable that no equation
+    // determines: it would keep its guess value in a "solution" that meets every equation.
     if (!unmatchedEquations.empty()) {
-        std::ostringstream errMsg;
-        errMsg << "Structural singularity detected: " << unmatchedEquations.size() 
-               << " equation(s) could not be matched to any variable. ";
-        errMsg << "This typically means the system is overdetermined - ";
-        errMsg << "some variables are defined by multiple conflicting equations.\n";
-        errMsg << "Unmatched equations:\n";
-        
-        for (int eqId : unmatchedEquations) {
-            if (eqId < static_cast<int>(equations.size())) {
-                errMsg << "  - Equation " << eqId << ": " << equations[eqId].originalText << "\n";
-            }
-        }
-        
-        // Add warning but don't fail - let the solver catch the inconsistency
-        // This allows us to still attempt solving and report which equations fail
-        result.errorMessage = errMsg.str();
-        // Note: we don't set result.success = false here because the system might still
-        // be solvable if the redundant equations happen to be consistent
+        result.success = false;
+        const std::string strings = stringsWithoutValue(ir);
+        result.errorMessage = singularityMessage(ir, allVars, varNameToIndex, matchingIndices, unmatchedEquations) +
+                              (strings.empty() ? "" : "\n" + strings.substr(2));
+        return result;
     }
-    
+
     // Update IR with matching information
     auto& eqsMutable = const_cast<std::vector<EquationInfo>&>(ir.getEquations());
     for (int eq = 0; eq < numEq; ++eq) {

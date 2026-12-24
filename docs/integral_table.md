@@ -322,10 +322,11 @@ At time `t` with state `y`, the RHS `f(t, y)` is evaluated by:
    (the closure of `t` and the states through the blocks, `dependentVariables`).
    The other blocks (parameters, constants of the model and everything computed
    from them only) were solved once, before the initial point, and keep their
-   values: they are not solved again at every stage. A block with no unknown — a
-   check equation, the equation left when a variable is defined twice — is marched
-   when one of its equations reads a dependent variable, and a check that fails
-   stops the march.
+   values: they are not solved again at every stage. Explicit variables that no
+   rate reads (an efficiency, a power for the table) are solved at the rows only.
+   One of them without a value at a row (0/0 at the start) leaves its cell empty,
+   with the warning I003; the last row, the solution of the model, needs every
+   value.
 3. Read the integrand variables (`dydt`, ...) from the state of the solver — those
    are `f`. No `SolveResult` is built for a stage: a table row reads its columns
    from the state too, and the result at `tf` is the state after the last row.
