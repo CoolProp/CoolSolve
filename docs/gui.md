@@ -817,6 +817,7 @@ The user side is described in [Dashboards](dashboards.md#using-dashboards-in-the
 - Pop-up: `/?dashboard=<name>` (`DashboardWindow.tsx`) takes the opener's session. The windows of a session
   talk on a `BroadcastChannel` (`sessionChannel.ts`): the pop-up forwards actions to the editor window and,
   if none answers, acts on the server's copy of the model. Its *Open the editor* button opens `/?reconnect`.
+  Of several editor windows, the last focused one answers; when it closes, the others agree on one of them.
 - The GUI page sends `frame-src 'self'` (`index.html`), so that a dashboard cannot send its frame, with the
   model's data, to another site.
 - A reloaded tab whose editor starts empty shows no dashboard tabs.

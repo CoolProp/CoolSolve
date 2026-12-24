@@ -153,10 +153,11 @@ function MainApp() {
     const ch = getSessionChannel(sessionId);
     if (!ch) return;
 
-    let claimTimer: number | undefined;
-    const claimOwnership = () => {
+    let takenOver = false;
+    const claimOwnership = (takeover: boolean) => {
       isOwnerRef.current = true;
-      broadcastSessionMessage(sessionId, { type: 'owner', from: WINDOW_ID });
+      takenOver = takeover;
+      broadcastSessionMessage(sessionId, { type: 'owner', from: WINDOW_ID, takeover });
       broadcastSessionMessage(sessionId, { type: 'status', from: WINDOW_ID, status: buildHostStatus('open') });
     };
 
@@ -165,14 +166,14 @@ function MainApp() {
       if (!m || m.from === WINDOW_ID) return;
       switch (m.type) {
         case 'owner':
-          // Another editor window focused later claimed ownership
-          window.clearTimeout(claimTimer);
-          isOwnerRef.current = false;
+          // Another editor window focused later claimed ownership. Windows that take over together do not
+          // all yield: the lowest ID keeps it, or the window focused meanwhile
+          if (m.takeover && isOwnerRef.current && (!takenOver || WINDOW_ID < m.from)) claimOwnership(takenOver);
+          else isOwnerRef.current = false;
           break;
         case 'owner-gone':
-          // Previous owner closed/reloaded: another editor window takes over. After a random delay,
-          // so that two of them do not claim at once and then both yield
-          claimTimer = window.setTimeout(claimOwnership, Math.random() * 150);
+          // Previous owner closed/reloaded: another editor window takes over
+          claimOwnership(true);
           break;
         case 'who-owns':
           if (isOwnerRef.current) {
@@ -219,19 +220,23 @@ function MainApp() {
 
     const onPageHide = () => {
       if (isOwnerRef.current) {
+        // Not the owner any more: this page still receives the claims of the others
+        isOwnerRef.current = false;
         broadcastSessionMessage(sessionId, { type: 'owner-gone', from: WINDOW_ID });
       }
     };
 
+    const claimAsLatest = () => claimOwnership(false);
     ch.addEventListener('message', onMessage);
-    window.addEventListener('focus', claimOwnership);
+    window.addEventListener('focus', claimAsLatest);
+    window.addEventListener('pageshow', claimAsLatest);  // shown again by the Back button of the browser
     window.addEventListener('pagehide', onPageHide);
-    claimOwnership();
+    claimAsLatest();
 
     return () => {
-      window.clearTimeout(claimTimer);
       ch.removeEventListener('message', onMessage);
-      window.removeEventListener('focus', claimOwnership);
+      window.removeEventListener('focus', claimAsLatest);
+      window.removeEventListener('pageshow', claimAsLatest);
       window.removeEventListener('pagehide', onPageHide);
     };
   }, [sessionId, setDashboardPoppedOut, setBottomTab]);

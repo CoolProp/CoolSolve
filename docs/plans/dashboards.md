@@ -649,7 +649,7 @@ its opaque origin, cannot join it (§9.2).
 | Message | From | Meaning |
 |---|---|---|
 | `who-owns` | pop-up | At load: which window owns the editor? |
-| `owner` | editor window | I own the editor (at load, on focus, in answer to `who-owns`) |
+| `owner {takeover?}` | editor window | I own the editor (at load, on focus, in answer to `who-owns`; `takeover`: after an `owner-gone`) |
 | `owner-gone` | editor window | Sent on `pagehide` (closed or reloaded) |
 | `action {id, dashboard, action}` | pop-up | Carry out this action |
 | `set-input {id, dashboard, values}` | pop-up | Apply these input changes (§7.3) |
@@ -659,7 +659,8 @@ its opaque origin, cannot join it (§9.2).
 | `code-changed` | editor window | The code changed (the list of inputs may have changed) |
 
 If two windows with an editor share a session (a cookie session open in two tabs), the one focused
-last claims ownership with `owner` and the other yields. Same browser only; a second device would
+last claims ownership with `owner` and the other yields; of those that take over together after an
+`owner-gone`, the one with the lowest window ID keeps it. Same browser only; a second device would
 need server events (`GET /api/v1/session/events`, SSE), listed in §14.
 
 **Without an editor window.** When a pop-up has no owner (no answer to `who-owns`, an

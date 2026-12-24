@@ -25,7 +25,8 @@ export interface HostStatusPayload {
 
 export type SessionChannelMessage =
   | { type: 'who-owns'; from: string }
-  | { type: 'owner'; from: string }
+  /** `takeover`: claimed because the owner has gone, not by a new or focused window. */
+  | { type: 'owner'; from: string; takeover?: boolean }
   | { type: 'owner-gone'; from: string }
   | { type: 'action'; id: string; from: string; dashboard: string; action: string }
   | { type: 'set-input'; id: string; from: string; dashboard: string; values: Record<string, number | string> }
