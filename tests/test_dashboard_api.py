@@ -10,10 +10,14 @@ Usage:
 import io
 import json
 import os
+import re
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -84,6 +88,219 @@ def wait_server(base: str):
         except Exception:
             time.sleep(0.1)
     raise RuntimeError(f"Server at {base} did not become ready")
+
+
+def upload(base: str, files: dict, sid: str, name: str = "m.zip"):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for fname, content in files.items():
+            zf.writestr(fname, content)
+    body, ctype = multipart_zip(buf.getvalue(), name)
+    return req(base, "POST", "/api/v1/files/upload", body, ctype, sid=sid)
+
+
+def bundle_names(base: str, sid: str):
+    st, _, raw = req(base, "GET", "/api/v1/files/bundle", sid=sid)
+    return sorted(zipfile.ZipFile(io.BytesIO(raw)).namelist()) if st == 200 else [f"HTTP {st}"]
+
+
+def get_json(base: str, path: str, sid: str):
+    st, _, raw = req(base, "GET", path, sid=sid)
+    return json.loads(raw) if st == 200 else {"httpStatus": st, "body": raw[:200]}
+
+
+def set_code(base: str, code: str, sid: str):
+    req(base, "PUT", "/api/v1/files/eescode", json.dumps({"content": code}), sid=sid)
+
+
+def solve(base: str, sid: str):
+    req(base, "POST", "/api/v1/solve", json.dumps({}), sid=sid)
+    for _ in range(200):
+        if req(base, "GET", "/api/v1/solve/result", sid=sid)[0] == 200:
+            return
+        time.sleep(0.05)
+
+
+def wait_status(base: str, sid: str, states=("solved", "failed")):
+    """The dashboard status once the solve thread has stored its verdict."""
+    for _ in range(200):
+        status = get_json(base, "/api/v1/dashboard-data", sid)["status"]
+        if status["state"] in states:
+            break
+        time.sleep(0.05)
+    return status
+
+
+def test_serving_headers(base: str, sid: str):
+    st, hdrs, _ = req(base, "GET", "/api/v1/dashboards/main", sid=sid)
+    check(
+        "Dashboard source is served as inert text",
+        hdrs.get("Content-Type", "").startswith("text/plain") and hdrs.get("X-Content-Type-Options") == "nosniff",
+        str(hdrs),
+    )
+    st, hdrs, _ = req(base, "GET", f"/d/{sid}/assets/icon.svg")
+    csp = hdrs.get("Content-Security-Policy", "")
+    check("Dashboard assets are sandboxed", "sandbox" in csp and "default-src 'none'" in csp, csp)
+
+    r = urllib.request.Request(f"{base}/d/{sid}/main.html",
+                               headers={"X-Forwarded-Host": "proxy.example, inner.example"})
+    with urllib.request.urlopen(r, timeout=20) as resp:
+        csp = resp.headers.get("Content-Security-Policy", "")
+    directives = {d.split()[0]: d.split()[1:] for d in csp.split(";") if d.strip()}
+    check("/d page allows framing by the GUI only", directives.get("frame-ancestors") == ["'self'"], csp)
+    check(
+        "/d page names the session path on the browser's host instead of 'self'",
+        f"http://proxy.example/d/{sid}/" in directives.get("img-src", [])
+        and all("'self'" not in directives.get(k, []) for k in ("script-src", "style-src", "img-src", "font-src")),
+        csp,
+    )
+
+    req(base, "PUT", "/api/v1/dashboards/assets/Logo.SVG", b"<svg/>", "application/octet-stream", sid=sid)
+    st, hdrs, _ = req(base, "GET", f"/d/{sid}/assets/Logo.SVG")
+    check("Asset type does not depend on the case of the extension",
+          hdrs.get("Content-Type") == "image/svg+xml", str(hdrs.get("Content-Type")))
+
+
+def test_bad_input(base: str):
+    sid = secrets.token_hex(16)
+    st, _, _ = req(base, "PUT", "/api/v1/dashboards/assets/%FF.png", b"x", "application/octet-stream", sid=sid)
+    check("Asset name that is not UTF-8 is refused", st == 400, f"status={st}")
+    st, _, _ = req(base, "PUT", "/api/v1/dashboards/assets/big.png", b"x" * ((10 << 20) + 1),
+                   "application/octet-stream", sid=sid)
+    check("Asset above the size limit is refused with 413", st == 413, f"status={st}")
+    st, _, raw = req(base, "POST", "/api/v1/dashboards/check", b'<cs-value name="caf\xe9"></cs-value>',
+                     "text/html", sid=sid)
+    check("Checker answers for a page that is not UTF-8", st == 200, f"status={st} {raw[:200]}")
+
+    st, _, raw = upload(base, {"m.eescode": "x = 1\n", "dashboards/Main.HTML": b"<title>caf\xe9</title>"}, sid)
+    check("Upload refuses a .HTML file that is not UTF-8", st == 400, f"status={st} {raw[:200]}")
+
+    for bad in ('[{"id": 1, "title": "t"}]', '[{"id": "a", "title": null}]', '["a"]'):
+        st, _, _ = req(base, "PUT", "/api/v1/plots", '{"plots": %s}' % bad, sid=sid)
+        check(f"PUT /api/v1/plots refuses {bad}", st == 400, f"status={st}")
+    st, _, _ = req(base, "PUT", "/api/v1/plots/a", json.dumps({"title": 3}), sid=sid)
+    check("PUT /api/v1/plots/a refuses a numeric title", st == 400, f"status={st}")
+    st, _, _ = upload(base, {"m.eescode": "x = 1\n", "plots.json": '{"plots": [{"id": 1}]}',
+                             "dashboards/main.html": '<cs-plot ref="t"></cs-plot>'}, sid)
+    names = bundle_names(base, sid)
+    check("An invalid plots.json is left out and the model can still be saved",
+          st == 200 and "m.eescode" in names and "plots.json" not in names, f"{st} {names}")
+
+    sid = secrets.token_hex(16)
+    set_code(base, "x = 1\n", sid)
+    req(base, "PUT", "/api/v1/dashboards/assets/a.png", b"png", "application/octet-stream", sid=sid)
+    names = bundle_names(base, sid)
+    check("Bundle keeps the assets of a model without a dashboard", "dashboards/assets/a.png" in names, str(names))
+
+
+def test_status_and_snapshots(base: str):
+    sid = secrets.token_hex(16)
+    set_code(base, "a = 2\nb = 3*a\n", sid)
+    solve(base, sid)
+    status = wait_status(base, sid)
+    check("Solved status carries an ISO 8601 solvedAt",
+          status["state"] == "solved" and status.get("solvedAt", "").endswith("Z") and "T" in status["solvedAt"],
+          str(status))
+
+    # The code changes after the solve: the snapshots keep the inputs of their solution
+    set_code(base, "a = 5\nb = 3*a\n", sid)
+    data = get_json(base, "/api/v1/dashboard-data", sid)
+    check("Hosted data shows the input of the code", data["variables"]["a"]["value"] == 5, str(data["variables"]["a"]))
+    req(base, "PUT", "/api/v1/dashboards/main", '<cs-value name="a"></cs-value>', "text/html", sid=sid)
+    st, _, raw = req(base, "GET", "/api/v1/files/bundle", sid=sid)
+    results = zipfile.ZipFile(io.BytesIO(raw)).read("dashboards/results.js").decode()
+    snap = json.loads(results[results.index("=") + 1:].strip().rstrip(";"))
+    check("results.js shows the solved input", snap["variables"]["a"]["value"] == 2, str(snap["variables"]["a"]))
+    st, _, raw = req(base, "GET", "/api/v1/dashboards/main/standalone", sid=sid)
+    m = re.search(rb'<script[^>]*id="coolsolve-data"[^>]*>(.*?)</script>', raw, re.S)
+    snap = json.loads(m.group(1)) if m else {}
+    check("Standalone export shows the solved input",
+          snap.get("variables", {}).get("a", {}).get("value") == 2, str(snap.get("variables")))
+
+    for code, what in (("x = 0\ny = 1/x\n", "a failed verification"), ("x = = 1\n", "a parse error")):
+        set_code(base, code, sid)
+        solve(base, sid)
+        status = wait_status(base, sid)
+        check(f"Status is 'failed' after {what}",
+              status["state"] == "failed" and status["message"] and status.get("solvedAt"), str(status))
+
+    set_code(base, "y = 1 + integral(dydt, t, 0, 1000, 0.001)\ndydt = -y/100\n", sid)
+    req(base, "POST", "/api/v1/solve", json.dumps({}), sid=sid)
+    status = get_json(base, "/api/v1/dashboard-data", sid)["status"]
+    check("Status is 'solving' while the solve runs", status["state"] == "solving", str(status))
+    req(base, "POST", "/api/v1/solve/cancel", "{}", sid=sid)
+    wait_status(base, sid)
+
+
+def test_model_change(base: str):
+    """What belongs to a model (parametric study, integral table) goes with it and comes back with Back."""
+    sid = secrets.token_hex(16)
+    set_code(base, "a = 2\ny = 1 + integral(dydt, t, 0, 1)\ndydt = -a*y\n$IntegralTable t:0.5 y\n", sid)
+    solve(base, sid)
+    wait_status(base, sid)
+    req(base, "POST", "/api/v1/parametric",
+        json.dumps({"sweepVariables": [{"name": "a", "values": [1, 2]}]}), sid=sid)
+    for _ in range(200):
+        if req(base, "GET", "/api/v1/parametric/result", sid=sid)[0] == 200:
+            break
+        time.sleep(0.05)
+    before = get_json(base, "/api/v1/dashboard-data", sid)
+    check("Data hold the study and the trajectory", "parametric" in before and "integral" in before, str(sorted(before)))
+
+    req(base, "POST", "/api/v1/new", "{}", sid=sid)
+    set_code(base, "z = 1\n", sid)
+    data = get_json(base, "/api/v1/dashboard-data", sid)
+    check("A new model has no study of the previous one",
+          "parametric" not in data and data["status"]["state"] == "unsolved", str(data))
+    req(base, "POST", "/api/v1/back", "{}", sid=sid)
+    data = get_json(base, "/api/v1/dashboard-data", sid)
+    check("Back restores the study, the trajectory and the status",
+          all(data.get(k) == before.get(k) for k in ("parametric", "integral", "status")), str(data.get("status")))
+
+    upload(base, {"m.eescode": "z = 1\n"}, sid)
+    data = get_json(base, "/api/v1/dashboard-data", sid)
+    check("An uploaded model has no study of the previous one", "parametric" not in data, str(data.get("parametric")))
+
+    st, _, raw = req(base, "POST", "/api/v1/library/open", json.dumps({"id": "CSL-0225"}), sid=sid)
+    if st == 200:  # the library is not embedded in every build
+        title = json.loads(raw)["title"]
+        data = get_json(base, "/api/v1/dashboard-data", sid)
+        check("Data of a library model carry its title", data["model"]["title"] == title, str(data["model"]))
+
+
+def test_concurrent_writes(base: str):
+    """Readers of the model text run while two requests replace it."""
+    sid = secrets.token_hex(16)
+    code = "a = 1\n" + "".join(f"b{i} = a + {i}\n" for i in range(300))
+    # Two sizes, so that each write reallocates the text the other requests are reading
+    longer = code + '"' + "x" * (1 << 20) + '"\n'
+    set_code(base, code, sid)
+    stop = time.time() + 4
+    bad = []
+
+    def loop(action):
+        while time.time() < stop and not bad:
+            try:
+                action()
+            except Exception as e:  # the server is gone
+                bad.append(repr(e))
+
+    def read():
+        data = get_json(base, "/api/v1/dashboard-data", sid)
+        if "a" not in data.get("variables", {}):
+            bad.append(str(data)[:200])
+
+    actions = [read] * 4 + [
+        lambda: set_code(base, code, sid),
+        lambda: set_code(base, longer, sid),
+        lambda: req(base, "POST", "/api/v1/inputs", json.dumps({"values": {"a": 2}}), sid=sid),
+    ]
+    threads = [threading.Thread(target=loop, args=(a,)) for a in actions]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    check("The model text is read whole while it is being replaced", not bad, str(bad[:1]))
 
 
 def run_tests(base: str, repo_root: Path):
@@ -212,6 +429,9 @@ def run_tests(base: str, repo_root: Path):
     # Unknown session rejected on /d/...
     st, _, _ = req(base, "GET", f"/d/{'0'*32}/main.html")
     check("GET /d/<unknown-sid>/main.html returns 404", st == 404, f"status={st}")
+
+    test_serving_headers(base, sid)
+    req(base, "DELETE", "/api/v1/dashboards/assets/Logo.SVG", sid=sid)
 
     # ZIP bundle round-trip (§9.7)
     st, _, zip_bytes = req(base, "GET", "/api/v1/files/bundle", sid=sid)
@@ -355,30 +575,82 @@ def run_tests(base: str, repo_root: Path):
     )
     st, _, _ = req(base, "DELETE", "/api/v1/plots/y_vs_t", sid=sid4)
     check("DELETE /api/v1/plots/y_vs_t succeeds", st == 200)
+    st, _, raw = req(base, "POST", "/api/v1/dashboards/main/reload", "{}", sid=sid4)
+    check("Reload of a model not opened from disk answers 409", st == 409, f"status={st} {raw[:200]}")
+
+    test_bad_input(base)
+    test_status_and_snapshots(base)
+    test_model_change(base)
+    test_concurrent_writes(base)
 
 
 def test_disk_open(binary: Path, repo_root: Path):
-    model = repo_root / "examples" / "dashboards" / "simple_cycle.eescode"
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp) / "model"
+        shutil.copytree(repo_root / "examples" / "dashboards", folder,
+                        ignore=shutil.ignore_patterns("ice_engine", "orc_r245fa", "tank_charging"))
+        check_disk_open(binary, folder)
+
+
+def check_disk_open(binary: Path, folder: Path):
     port2 = PORT + 1
     base = f"http://127.0.0.1:{port2}"
     proc = subprocess.Popen(
-        [str(binary), "--gui", str(port2), "--no-browser", str(model)],
+        [str(binary), "--gui", str(port2), "--no-browser", str(folder / "simple_cycle.eescode")],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
     try:
         wait_server(base)
         sid = secrets.token_hex(16)
-        st, _, raw = req(base, "GET", "/api/v1/initial-file", sid=sid)
-        init_path = json.loads(raw).get("path", "")
+        init_path = get_json(base, "/api/v1/initial-file", sid).get("path", "")
         st, _, _ = req(base, "POST", "/api/v1/files/open", json.dumps({"path": init_path}), sid=sid)
         check("POST /api/v1/files/open succeeds on disk model", st == 200, f"status={st}")
-        st, _, raw = req(base, "GET", "/api/v1/dashboards", sid=sid)
-        ds = json.loads(raw).get("dashboards", [])
+        ds = get_json(base, "/api/v1/dashboards", sid).get("dashboards", [])
         check("Disk-opened model auto-discovers dashboards/main.html", [d["name"] for d in ds] == ["main"], str(ds))
-        st, _, raw = req(base, "GET", "/api/v1/diagram/definitions", sid=sid)
-        dd = json.loads(raw).get("diagrams", [])
+        dd = get_json(base, "/api/v1/diagram/definitions", sid).get("diagrams", [])
         check("Disk-opened model auto-discovers diagrams.json", [d["name"] for d in dd] == ["ph"], str(dd))
+
+        # Reload re-reads one dashboard and the assets; what was only saved in the session stays
+        defs = get_json(base, "/api/v1/diagram/definitions", sid)
+        defs["diagrams"].append(dict(defs["diagrams"][0], name="mine"))
+        req(base, "PUT", "/api/v1/diagram/definitions", json.dumps(defs), sid=sid)
+        req(base, "PUT", "/api/v1/plots/p1", json.dumps({"kind": "integral", "x": "t", "y": ["y"]}), sid=sid)
+        req(base, "PUT", "/api/v1/dashboards/other", "<p>unsaved</p>", "text/html", sid=sid)
+        main_html = folder / "dashboards" / "main.html"
+        main_html.write_text("<p>edited on disk</p>", encoding="utf-8")
+        (folder / "dashboards" / "assets").mkdir(exist_ok=True)
+        (folder / "dashboards" / "assets" / "new.png").write_bytes(b"png")
+
+        req(base, "GET", "/api/v1/dashboards/main?reload=1", sid=sid)
+        _, _, raw = req(base, "GET", "/api/v1/dashboards/main", sid=sid)
+        check("A GET does not reload from disk", raw != b"<p>edited on disk</p>")
+        st, _, raw = req(base, "POST", "/api/v1/dashboards/main/reload", "{}", sid=sid)
+        check("POST reload succeeds", st == 200 and json.loads(raw) == {"success": True}, f"{st} {raw[:200]}")
+        _, _, raw = req(base, "GET", "/api/v1/dashboards/main", sid=sid)
+        check("Reload reads the dashboard from disk", raw == b"<p>edited on disk</p>", str(raw[:100]))
+        _, _, raw = req(base, "GET", f"/d/{sid}/assets/new.png")
+        check("Reload reads the assets from disk", raw == b"png", str(raw[:100]))
+        names = [d["name"] for d in get_json(base, "/api/v1/diagram/definitions", sid)["diagrams"]]
+        plots = [p["id"] for p in get_json(base, "/api/v1/plots", sid)["plots"]]
+        _, _, other = req(base, "GET", "/api/v1/dashboards/other", sid=sid)
+        check("Reload keeps the session's diagrams, plots and other dashboards",
+              names == ["ph", "mine"] and plots == ["p1"] and other == b"<p>unsaved</p>",
+              f"{names} {plots} {other}")
+
+        main_html.unlink()
+        st, _, raw = req(base, "POST", "/api/v1/dashboards/main/reload", "{}", sid=sid)
+        check("Reload of a removed file answers 404", st == 404 and b"main.html" in raw, f"{st} {raw[:200]}")
+
+        # An unreadable dashboards/ folder does not stop the model from opening
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            (folder / "dashboards").chmod(0)
+            try:
+                sid = secrets.token_hex(16)
+                st, _, raw = req(base, "POST", "/api/v1/files/open", json.dumps({"path": init_path}), sid=sid)
+                check("Model opens beside an unreadable dashboards/ folder", st == 200, f"{st} {raw[:200]}")
+            finally:
+                (folder / "dashboards").chmod(0o755)
     finally:
         proc.send_signal(signal.SIGTERM)
         try:
