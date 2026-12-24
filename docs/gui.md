@@ -519,7 +519,7 @@ Implemented in `Toolbar.tsx`.  All actions include keyboard shortcuts:
 | Save | `Ctrl+S` | Save the ZIP bundle. On first save, opens the native OS Save picker (`showSaveFilePicker`) and remembers the `FileSystemFileHandle`; subsequent saves silently overwrite the same file and clear the unsaved `*` indicator (an edit made during the save keeps it). The model takes the name of the chosen file: its `.eescode` in the bundle is `<file>.eescode`. The toolbar shows the model name (click to rename it), the tab title and the button tooltip the file. Falls back to a browser download when the File System Access API is unavailable (Firefox, Safari, plain HTTP other than `localhost`): each Save is then a new download |
 | Save As | `Ctrl+Shift+S` | Always open the native OS Save picker (or prompt for a new bundle name in fallback browsers), switch the active target file to the newly chosen `.zip` and rename the model after it |
 | Solve | `F2` or `Ctrl+Enter` | Run async solve, stream progress via SSE. `F2` is the EES key; it also works while the editor has the focus (Monaco's own `F2`, *Rename Symbol*, is overridden) |
-| Try Harder | `F2` or `Ctrl+Enter` (after a failure) | Re-run with `deepSearch: true` — substitutes `deepSearchPipeline`, forces tearing, symbolic reduction and equation scaling (`enableEquationScaling`) on, and consults `multiStartMode`.  The Solve button morphs into Try Harder automatically when the previous run failed; editing the model, initials, or config reverts it to Solve. |
+| Try Harder | `F2` or `Ctrl+Enter` (after a failure) | Solve again with `deepSearch: true`: a block that *Solve* does not solve is tried reformulated (symbolic reduction, tearing, equation scaling), then with the methods of `deepSearchPipeline`, then from other starting values (unless `multiStartMode = never`). The attempts run on `threads` threads. The Solve button becomes Try Harder when the previous run failed; editing the model, the initials or the configuration brings Solve back. |
 | Debug Solve | `Ctrl+Shift+Enter` | Solve with tracing enabled, generate debug output |
 | Stop | `Escape` | Cancel running solve |
 | Update Guesses | `Ctrl+G` | Copy solved values into initial guesses |
@@ -585,27 +585,23 @@ If no array variables exist, a placeholder message is shown.
 
 ### 6.6 Config Tab — `ConfigEditor.tsx`
 
-A form-based editor for `coolsolve.conf` values, organised into collapsible
-groups covering all `SolverOptions` keys (~40+ fields):
+A form for `coolsolve.conf`. The keys are in three tiers:
 
-| Group | Key fields |
-|-------|-----------|
-| Main Iteration | `maxIterations`, `tolerance`, `relativeTolerance`, `verbose` |
-| Line Search | `lsAlpha`, `lsRho`, `lsMaxIterations` |
-| Scaling | `enableScaling` (variables), `enableEquationScaling` (equations; off by default, on in *Try Harder*), `broydenRecomputeInterval` |
-| Trust Region | `trInitialRadius`, `trMaxRadius`, `trEta` |
-| Levenberg-Marquardt | `lmInitialLambda`, `lmLambdaFactor` |
-| Partitioned Solver | `partitionedMaxIterations`, `partitionedTolerance` |
-| Tearing | `enableTearing`, `tearingMinBlockSize`, `tearingMethod` |
-| Pipeline | `solverPipeline` (ordered list), `pipelineMode` (radio) |
-| Deep Search Pipeline | `deepSearchPipeline`, `deepSearchPipelineMode` — used by the *Try Harder* button |
-| Multi-Start | `multiStartMode` (`always` / `deepsearch` / `never`), `multiStartMaxRestarts`, `multiStartNumCores` |
-| Safety | `timeoutSeconds` |
-| Output | `writeSolFile`, `writeResiduals` |
-| Integration | `integralMethod`, `integralFixedStep`, `integralMaxSteps`, `integralRelTol`, `integralAbsTol`, `integralMinStep`, `integralMaxStep`, `integralRichardson`, `integralOutputInterval` |
+- **User** (groups *Solver*, *CoolProp*, *Dynamic models*, *LaTeX report*);
+- **Expert**: how a block is solved. One group, collapsed at first;
+- **Developer** (the tuning of each method, checks): not in the form.
 
-Changed values are highlighted.  A "Reset All" button restores defaults.
-Changes sync to the session via `PUT /api/v1/files/conf` on "Apply" or "Solve".
+`examples/coolsolve.conf` describes them all, in the same order.
+
+The other lines of the file (Developer keys, retired or unknown ones) are listed below the form, each with a button that
+removes it. The console of a solve names the retired keys and the values that are refused.
+
+A field is empty, with the default beside it, until the file sets its key; emptying it takes the key out of the file. An
+edit changes the line of its key only, also when the field is emptied and typed again: comments and other lines stay as
+they are. *Reset* empties the file. Each change is sent at once (`PUT /api/v1/files/conf`), for the next solve.
+
+The keys, their tiers and their defaults come from one table, `src/option_keys.cpp`; a test (`tests/test_config.cpp`)
+compares the form and `examples/coolsolve.conf` with it.
 
 ### 6.7 Debug Tab — `DebugViewer.tsx`
 
@@ -1136,7 +1132,7 @@ gui/
         ├── CodeEditor.tsx         # Monaco editor wrapper with syntax highlighting + debounced parse
         ├── VariableTable.tsx      # Variable table with units column (color-coded), imposed badges, filter modes
         ├── ArrayTable.tsx         # Spreadsheet view for array variables (var[i])
-        ├── ConfigEditor.tsx       # Form-based coolsolve.conf editor (9 groups, 30+ fields)
+        ├── ConfigEditor.tsx       # Form for coolsolve.conf (§6.6)
         ├── DebugViewer.tsx        # Debug output file list + content viewer
         ├── Console.tsx            # Auto-scrolling console with color-coded log lines
         ├── diagram/               # Diagrams tab (§6.8): coolplot-core's SVG drawn by the server
@@ -1178,7 +1174,8 @@ All the following tests pass against the current codebase:
 | `POST /api/v1/parse` with source code | ✅ Returns equation/variable counts |
 | `POST /api/v1/files/open` with a `.eescode` file | ✅ Loads file + discovers companion files |
 | Library menu / open / per-tab sessions / bundle round-trip / `/library/` pages / `/files/open` restricted to the command-line file | ✅ `tests/test_library_api.py --auto` (67 checks) |
-| `F2` in headless Chromium: Solve and Try Harder reach `POST /api/v1/solve`, in and outside the editor; no solve on `Shift`/`Ctrl`/`Alt+F2`, an empty model or a running solve | ✅ `tests/test_gui_shortcuts.py --auto` (16 checks) |
+| `F2` in headless Chromium: Solve and Try Harder reach `POST /api/v1/solve`, in and outside the editor; no solve on `Shift`/`Ctrl`/`Alt+F2`, an empty model or a running solve | ✅ `tests/test_gui_shortcuts.py --auto` |
+| Config tab in headless Chromium: an edit changes the line of its key only, the tiers, a former key name | ✅ `tests/test_gui_shortcuts.py --auto` |
 | LaTeX compiler allow-list and plot names / no CORS / cross-site and Host guards / client networks in `/stats/log` / listening on `127.0.0.1` | ✅ `tests/test_security_api.py --auto` (64 checks) |
 | `POST /api/v1/solve` with rankine1 example | ✅ Full solve result with block details |
 | `GET /api/v1/variables` | ✅ Returns solved variable values |

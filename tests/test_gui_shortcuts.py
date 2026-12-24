@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-test_gui_shortcuts.py — End-to-end test of the GUI keyboard shortcuts in a real browser.
+test_gui_shortcuts.py — End-to-end test of the GUI keyboard shortcuts, and of the Config tab, in a real browser.
 
 Opens the GUI in headless Chromium, driven over the Chrome DevTools Protocol, presses keys
 as a user would (trusted key events, so the browser and Monaco see them exactly like real
@@ -8,7 +8,7 @@ key presses) and checks the requests that reach the CoolSolve server. Covers F2 
 or Try Harder after a failed solve, as in EES; see the comment on the F2 handler in
 gui/src/components/Toolbar.tsx), and Ctrl+S, Ctrl+Shift+S and Ctrl+O (Save, Save As and Open
 of gui/src/hooks/useFilePersistence.ts, with the native file dialogs replaced by stubs, and the
-download of the browsers that have none).
+download of the browsers that have none). Then the Config tab: what an edit does to coolsolve.conf.
 
 Usage:
     # Start CoolSolve with --gui, then:
@@ -332,6 +332,68 @@ async def run_tests(page: Page):
           await page.wait_for("window.__downloads.length === 1 && window.__downloads[0] === 'opened.zip'", 15)
           and await page.eval(count) == 5 and await page.wait_for(f"!{unsaved}", 5),
           str(await page.eval("window.__downloads")))
+
+    await check_config_tab(page)
+
+
+async def check_config_tab(page: Page):
+    """The Config tab (ConfigEditor.tsx): an edit changes the line of its key, and nothing else of coolsolve.conf."""
+    print("\n=== Config tab ===")
+    lines = ["# my settings", "tolerance = 1e-7", "trInitialRadius = 3   # a Developer key", "multiStartNumCores = 2", "someday = 1",
+             "multiStartEnabled = true"]
+    bundle = io.BytesIO()
+    with zipfile.ZipFile(bundle, "w") as z:
+        z.writestr("conf.eescode", "x = 7")
+        z.writestr("coolsolve.conf", "\n".join(lines) + "\n")
+    data = base64.b64encode(bundle.getvalue()).decode()
+    await page.eval(f"window.__openFile = new File([Uint8Array.from(atob('{data}'), c => c.charCodeAt(0))], 'conf.zip',"
+                    " {type: 'application/zip'}); window.__names.push('conf.zip'); true")
+    await page.press("o", "KeyO", 79, 2)
+    await page.wait_for("window.monaco.editor.getModels()[0].getValue() === 'x = 7'")
+    await page.eval("[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Config').click()")
+    text = "document.querySelector('.config-editor').innerText"
+    field = "[...document.querySelectorAll('.config-field')].find(f => f.innerText.includes('%s'))"
+    click = "[...document.querySelectorAll('%s')].find(b => b.textContent.includes('%s')).click()"
+    check("the Expert keys are collapsed, and the keys that are not shown are named",
+          await page.wait_for(f"!!document.querySelector('.config-editor') && {text}.includes('trInitialRadius = 3')")
+          and not await page.eval("!!" + field % "Tearing"), await page.eval(text))
+    check("threads shows the value of its former name", await page.eval((field % "Threads") + ".querySelector('input').value") == "2")
+
+    async def saved_after(action: str) -> list[str]:
+        await page.eval(action)
+        await asyncio.sleep(0.5)
+        return (await page.eval("fetch('/api/v1/files/conf').then(r => r.json()).then(j => j.content)") or "").splitlines()
+
+    async def type_in(label: str, value: str) -> list[str]:
+        await page.eval("{ const i = %s.querySelector('input'); i.focus(); i.select(); }" % (field % label))
+        await page.press("Backspace", "Backspace", 8)
+        for char in value:   # one key at a time, as a user: the file is written at each of them
+            await page.send("Input.insertText", text=char)
+        return await saved_after("0")
+
+    lines[1] = "tolerance = 1e-8"
+    saved = await type_in("Tolerance", "1e-8")
+    check("an edit changes the line of its key only", saved == lines, str(saved))
+    lines[3] = "threads = 3"
+    saved = await type_in("Threads", "3")
+    check("threads replaces its former name, at its place", saved == lines, str(saved))
+    await page.eval(click % (".config-group-header", "Expert"))
+    await page.wait_for("!!" + field % "Tearing")
+    check("the default of enableTearing is the real one",
+          "default: false" in await page.eval((field % "Tearing") + ".innerText"))
+    await page.eval((field % "Tearing") + ".querySelector('.config-select-trigger').click()")
+    await asyncio.sleep(0.2)
+    saved = await saved_after(click % (".config-select-option", "true"))
+    check("a choice in a list adds its key at the end", saved == lines + ["enableTearing = true"], str(saved))
+    del lines[1]
+    saved = await type_in("Tolerance", "")
+    check("an empty field takes its key out of the file", saved == lines + ["enableTearing = true"], str(saved))
+    await page.press_f2()
+    check("the console of a solve names the retired key of the file",
+          await page.wait_for("document.querySelector('.console').innerText.includes('multiStartEnabled is deprecated and ignored')"))
+    del lines[-1]
+    saved = await saved_after("document.querySelector('[title^=\"Remove multiStartEnabled\"]').click()")
+    check("a line that is not edited here can be removed", saved == lines + ["enableTearing = true"], str(saved))
 
 
 async def run_browser(browser: str):

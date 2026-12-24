@@ -26,9 +26,10 @@ struct RunOfModel {
     }
 };
 
-/// Run \p code (with \p initials as its `.initials`, when not empty) after \p configure has changed the default options.
+/// Run \p code (with \p initials as its `.initials`, when not empty) after \p configure has changed the default options;
+/// \p trace keeps the iterations of each block.
 inline RunOfModel runText(const std::string& code, const std::function<void(coolsolve::SolverOptions&)>& configure = {},
-                          const std::string& initials = "") {
+                          const std::string& initials = "", bool trace = false) {
     namespace fs = std::filesystem;
     const fs::path folder = fs::temp_directory_path() / ("coolsolve_run_model_" + std::to_string(std::random_device{}()));
     REQUIRE(fs::create_directories(folder));
@@ -38,7 +39,7 @@ inline RunOfModel runText(const std::string& code, const std::function<void(cool
     if (configure) configure(options);
     RunOfModel run;
     run.runner = std::make_unique<coolsolve::CoolSolveRunner>((folder / "model.eescode").string());
-    run.success = run.runner->run(options);
+    run.success = run.runner->run(options, trace);
     fs::remove_all(folder);
     return run;
 }

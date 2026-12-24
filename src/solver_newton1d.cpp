@@ -551,35 +551,4 @@ SolverStatus Newton1DSolver::solveWithProbes(
     return SolverStatus::MaxIterations;
 }
 
-// ============================================================================
-// Simplified Newton1D for use inside symbolic reduction
-// ============================================================================
-
-SolverStatus Newton1DSolver::solveSimple(
-    Eval1D& eval,
-    double& x,
-    const SolverOptions& options)
-{
-    double xCur = x;
-    for (int iter = 0; iter < options.maxIterations; ++iter) {
-        if (const auto stop = options.interruption()) return *stop;
-        try {
-            auto [f, j, s] = eval(xCur);
-            if (rho1D(f, s) < options.tolerance) {
-                x = xCur;
-                return SolverStatus::Success;
-            }
-            if (std::abs(j) < 1e-30) break;
-            double dx = -f / j;
-            double maxStep = std::max(std::abs(xCur) * 2.0, 1e6);
-            if (std::abs(dx) > maxStep) dx = (dx > 0 ? 1.0 : -1.0) * maxStep;
-            xCur += dx;
-        } catch (...) {
-            rethrowIfFatalEvaluationError();
-            break;
-        }
-    }
-    return SolverStatus::MaxIterations;
-}
-
 }  // namespace coolsolve

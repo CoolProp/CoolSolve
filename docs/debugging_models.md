@@ -31,28 +31,22 @@ This creates a folder `<input>_coolsolve/` (or `<input>_coolsolve/` next to the 
 | `solver_final_residuals.md` | After a failure: every equation of the block that did not converge at its solver's last iterate, with its residual F, its scale S and its weighted residual rho as the convergence test computes it (abs(F)/w, 0 within the rounding level 64 eps S), worst first; the variables of the block with their last change and their guess |
 | `equations.md` | Which equations are in each block |
 
-## Quick Win — "Try Harder" (GUI)
+## Quick Win — "Try Harder"
 
-Before diving into the diagnosis below, click the **Try Harder** button in the
-GUI (shortcut: `Ctrl+Enter` after a failed solve). It re-runs the model with
-the full **Deep Search** pipeline (`deepSearchPipeline`), forces structural
-**tearing**, **symbolic reduction** and **equation scaling**
-(`enableEquationScaling`) on, and engages multi-start according to
-`multiStartMode`. If the failure was due to a poor initial guess or an
-algebraic loop that tearing can crack, Try Harder recovers it in one click —
-no manual diagnosis required.
+Before the diagnosis below, click **Try Harder** in the GUI (`F2` or `Ctrl+Enter` after a failed solve), or run
+`coolsolve --try-harder model.eescode`. The blocks that *Solve* solves are solved the same way; one that fails is tried
 
-- **If Try Harder succeeds**, the model is fine; the default pipeline simply
-  needed more fire-power. To make Deep Search the default, set `solverPipeline`
-  to the full chain in `coolsolve.conf`.
-- **If Try Harder also fails**, proceed to Step 2 to interpret the error and
-  apply the structured workflow below.
-- Editing the model, the initials, or the configuration restores the normal
-  **Solve** button.
+1. reformulated: **symbolic reduction**, **tearing**, **equation scaling**;
+2. with the methods of `deepSearchPipeline`, from the same guess values;
+3. from other starting values, spread over the possible range of each variable (unless `multiStartMode = never`).
 
-Outside the GUI, the equivalent is to send `{"deepSearch": true}` to the
-`POST /api/v1/solve` endpoint — see
-[GUI §6.2](gui.md#62-toolbar--toolbartsx).
+The result does not depend on the number of `threads`.
+
+- **If it succeeds**, the guess values were the problem: copy the solution to the initials (*Update Guesses*), and
+  *Solve* works from then on.
+- **If it fails**, look for an error in the model: go on with Step 2.
+
+A client of the server sends `{"deepSearch": true}` to `POST /api/v1/solve` ([GUI §6.2](gui.md#62-toolbar)).
 
 ## Step 2: Interpret the Error
 
@@ -264,14 +258,16 @@ option, sum the enthalpies of the products in a `FUNCTION` (the example of the L
 
 ## Step 7: Solver Options (Advanced)
 
-For difficult models, you can adjust `SolverOptions` in code (e.g. in `runner.cpp` or via a future CLI):
+The options go in a file `coolsolve.conf` next to the model, or in the Config tab of the GUI
+([Language Reference §10](language_reference.md#10-configuration); all the keys are in `examples/coolsolve.conf`):
 
-- `maxIterations` – increase for large blocks (e.g. 500).
-- `tolerance` – loosen if near-convergence is acceptable. It applies to the residual of each equation relative to the
-  size of its terms ([Language Reference §10](language_reference.md#convergence-tolerance)): the same absolute `1e-9`
-  for terms of order 1, relative to the terms in a block whose equations all have terms below 1, and not below the rounding level of the terms above `7·10⁴`.
-- `lsRelaxedTolerance` – accept convergence when line search fails (or a step stalls) but the residual is small:
-  below it in absolute value for terms of order 1, relative to its own terms for an equation of terms below 1.
+- `maxIterations`: more for a block that converges slowly (e.g. 500).
+- `solverPipeline`: when a block fails with Newton and a method of *Try Harder* solves it, name that method here after
+  `Newton`.
+- `enableEquationScaling`: for a block with terms of very different sizes.
+- `tolerance`: rarely the remedy. A solve that stalls at the rounding noise of the equations is accepted already
+  ([Convergence tolerance](language_reference.md#convergence-tolerance)); any other stall means that the values found are
+  not a solution, and a looser tolerance only hides it.
 
 **`warning: x = … is below the solver tolerance (…)` (`W002`).** A variable solved by an implicit block has a
 value between 0 and `tolerance` (1e-9) in magnitude. Its digits are right only if its block holds nothing but tiny

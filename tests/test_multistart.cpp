@@ -64,8 +64,6 @@ SolveOutcome solveFromSource(const std::string& code, SolverOptions opts) {
 }
 
 // Default options: Newton only, whose failure at the singular Jacobian calls the other starts.
-// Multi-start is set to Always so legacy `multiStartEnabled = true/false`
-// overrides below continue to work as a pure on/off switch for these tests.
 SolverOptions newtonOnlyOpts() {
     SolverOptions opts;
     opts.tolerance = 1e-8;
@@ -93,14 +91,13 @@ TEST_CASE("Multi-start rescues a block with singular Jacobian at default guess",
           "[solver][multistart]") {
     // Without multi-start: Newton-only fails (singular Jacobian / stall).
     SolverOptions optsOff = newtonOnlyOpts();
-    optsOff.multiStartEnabled = false;
+    optsOff.multiStartMode = MultiStartMode::Never;
     auto off = solveFromSource(kSingularScaleBlock, optsOff);
     REQUIRE(off.ir != nullptr);
     REQUIRE_FALSE(off.success);
 
     // With other starts: solved.
     SolverOptions optsOn = newtonOnlyOpts();
-    optsOn.multiStartEnabled = true;
     auto on = solveFromSource(kSingularScaleBlock, optsOn);
     REQUIRE(on.success);
 
@@ -123,7 +120,7 @@ TEST_CASE("Multi-start rescues a block with singular Jacobian at default guess",
 TEST_CASE("Multi-start disabled leaves the singular block unsolved",
           "[solver][multistart]") {
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = false;
+    opts.multiStartMode = MultiStartMode::Never;
     auto out = solveFromSource(kSingularScaleBlock, opts);
     REQUIRE_FALSE(out.success);
 }
@@ -136,7 +133,6 @@ TEST_CASE("Multi-start is zero-overhead when the block converges first time",
         "b = 3\n"
         "c = a + b\n";
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
     auto out = solveFromSource(code, opts);
     REQUIRE(out.success);
     // No V006 (multi-start) diagnostic should be emitted.
@@ -153,7 +149,7 @@ TEST_CASE("Multi-start gives the same solution on any number of threads", "[solv
     std::map<std::string, double> first;
     for (const int threads : {1, 2, 0}) {   // 0: those of the machine
         INFO("threads " << threads);
-        opts.multiStartNumCores = threads;
+        opts.threads = threads;
         const auto out = solveFromSource(kSingularScaleBlock, opts);
         REQUIRE(out.success);
         const std::map<std::string, double> values{{"x", out.result.variables.at("x")}, {"y", out.result.variables.at("y")}};
@@ -286,11 +282,5 @@ TEST_CASE("isMultiStartActive follows the mode + deepSearch combination",
     // Never → never active.
     opts.multiStartMode = MultiStartMode::Never;
     opts.deepSearch = true;
-    REQUIRE_FALSE(opts.isMultiStartActive());
-
-    // Legacy bool override: false wins regardless of mode.
-    opts.multiStartMode = MultiStartMode::Always;
-    opts.deepSearch = true;
-    opts.multiStartEnabled = false;
     REQUIRE_FALSE(opts.isMultiStartActive());
 }

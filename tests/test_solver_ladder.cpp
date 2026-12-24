@@ -73,7 +73,7 @@ TEST_CASE("Pseudo-transient continuation finds a root and no other point", "[lad
 TEST_CASE("Try Harder solves what Solve does not, says how, and always gives the same root", "[ladder][solver]") {
     REQUIRE_FALSE(runText(kPump).success);
     const int threads = GENERATE(1, 2, 8);
-    const auto run = runText(kPump, [&](SolverOptions& o) { o.deepSearch = true; o.multiStartNumCores = threads; });
+    const auto run = runText(kPump, [&](SolverOptions& o) { o.deepSearch = true; o.threads = threads; });
     REQUIRE(run.success);
     CHECK(run["DT_sc"] > 0.0);
     CHECK_THAT(run["T_4"] - run["T_3"], WithinRel(0.15 * std::pow(run["DT_sc"], 1.5), 1e-6));

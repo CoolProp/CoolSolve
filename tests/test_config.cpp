@@ -1,421 +1,407 @@
 /**
- * Tests for coolsolve.conf loading (loadSolverOptionsFromFile).
- * Run from build directory; examples are expected at ../examples/.
+ * The keys of coolsolve.conf (src/option_keys.cpp): how a file is read, the texts that describe the keys (examples/coolsolve.conf
+ * and the editor of the GUI), and the effect of each key on a solve.
+ * Run from the build directory; the sources are expected in the folder above.
+ *
+ * Run with: ./coolsolve_tests "[config]"
  */
-
-#include <catch2/catch_test_macros.hpp>
-#include "coolsolve/solver.h"
-#include "coolsolve/integral/integrator.h"
+#include "run_model.h"
+#include "coolsolve/option_keys.h"
+#include <catch2/generators/catch_generators.hpp>
+#include <algorithm>
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
+#include <iostream>
+#include <regex>
+#include <set>
+#include <sstream>
 
+using namespace coolsolve;
 namespace fs = std::filesystem;
 
-static fs::path getExamplesDir() {
-    const char* env = std::getenv("COOLSOLVE_EXAMPLES_DIR");
-    if (env && env[0] != '\0') return fs::path(env);
-    return fs::path("../examples");
+namespace {
+
+fs::path sourceDir() {
+    const char* examples = std::getenv("COOLSOLVE_EXAMPLES_DIR");
+    return examples && *examples ? fs::path(examples).parent_path() : fs::path("..");
 }
 
-TEST_CASE("Load examples/coolsolve.conf", "[config][solver]") {
-    fs::path examplesDir = getExamplesDir();
-    fs::path configPath = examplesDir / "coolsolve.conf";
-    if (!fs::exists(configPath)) {
-        SKIP("Examples coolsolve.conf not found: " << configPath.string());
+std::string readText(const fs::path& path) {
+    std::ifstream file(path);
+    REQUIRE(file.is_open());
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+/// What is written to `std::cout` while it lives.
+struct Printed {
+    Printed() : before_(std::cout.rdbuf(text_.rdbuf())) {}
+    ~Printed() { std::cout.rdbuf(before_); }
+    std::string text() const { return text_.str(); }
+private:
+    std::ostringstream text_;
+    std::streambuf* before_;
+};
+
+/// Read \p conf, the text of a coolsolve.conf, into \p options; the warnings.
+std::string load(const std::string& conf, SolverOptions& options) {
+    const fs::path path = fs::temp_directory_path() / ("coolsolve_test_config_" + std::to_string(std::random_device{}()) + ".conf");
+    std::ofstream(path) << conf;
+    options.confWarnings.clear();
+    const bool read = loadSolverOptionsFromFile(path.string(), options);
+    fs::remove(path);
+    REQUIRE(read);
+    std::string warnings;
+    for (const std::string& warning : options.confWarnings) warnings += warning + "\n";
+    return warnings;
+}
+
+SolverOptions loaded(const std::string& conf) {
+    SolverOptions options;
+    load(conf, options);
+    return options;
+}
+
+const OptionKey* findKey(const std::string& name) {
+    for (const OptionKey& key : optionKeys())
+        if (name == key.name) return &key;
+    return nullptr;
+}
+
+/// A value of the type that is not \p v.
+bool otherThan(bool v) { return !v; }
+int otherThan(int v) { return v + 1; }
+double otherThan(double v) { return v + 1.0; }
+std::string otherThan(const std::string& v) { return v + "?"; }
+std::vector<SolverStrategy> otherThan(const std::vector<SolverStrategy>&) { return {}; }
+template <class Enum>
+Enum otherThan(Enum v) { return static_cast<Enum>(static_cast<int>(v) == 0 ? 1 : 0); }
+
+/// True when the line `name = text` sets the option of \p key, and to its default.
+bool setsTheDefault(const OptionKey& key, const std::string& text) {
+    return std::visit([&](auto member) {
+        SolverOptions options, defaults;
+        optionValue(options, member) = otherThan(optionValue(defaults, member));
+        load(std::string(key.name) + " = " + text + "\n", options);
+        return optionValue(options, member) == optionValue(defaults, member);
+    }, key.member);
+}
+
+/// A key as a text describes it: the default it gives, in the part for a tier.
+struct Described {
+    std::string key, value;
+    OptionTier tier;
+};
+
+/// The matches of \p pattern (key, default) in \p text, whose parts for the next tiers start at the marks \p parts.
+std::vector<Described> describedKeys(const std::string& text, const std::regex& pattern, const std::vector<std::string>& parts) {
+    std::vector<Described> found;
+    for (std::sregex_iterator it(text.begin(), text.end(), pattern), end; it != end; ++it) {
+        int tier = 0;
+        for (const std::string& mark : parts) {
+            REQUIRE(text.find(mark) != std::string::npos);
+            tier += static_cast<size_t>(it->position()) > text.find(mark);
+        }
+        found.push_back({(*it)[1], (*it)[2], static_cast<OptionTier>(tier)});
     }
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    REQUIRE(loaded);
-    // File is all comments, so defaults are unchanged (e.g. maxIterations)
-    REQUIRE(options.maxIterations == 100);
+    return found;
 }
 
-TEST_CASE("Load non-existent config returns false", "[config][solver]") {
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile("/nonexistent/coolsolve.conf", options);
-    REQUIRE_FALSE(loaded);
-}
-
-TEST_CASE("Config file options are applied", "[config][solver]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_config.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "# test\nmaxIterations = 99\ntolerance = 1e-6\nverbose = true\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.maxIterations == 99);
-    REQUIRE(options.tolerance == 1e-6);
-    REQUIRE(options.verbose == true);
-}
-
-TEST_CASE("Tearing options are loaded from config", "[config][solver][tearing]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_tearing.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "enableTearing = true\n";
-    f << "tearingMaxIterations = 200\n";
-    f << "tearingMinBlockSize = 2\n";
-    f << "tearingInnerIterations = 8\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.enableTearing == true);
-    REQUIRE(options.tearingMaxIterations == 200);
-    REQUIRE(options.tearingMinBlockSize == 2);
-    REQUIRE(options.tearingInnerIterations == 8);
-}
-
-TEST_CASE("Integral options are loaded from config", "[config][solver][integral]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_integral.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "integralMethod = RK45\n";
-    f << "integralFixedStep = 0.0\n";
-    f << "integralMaxSteps = 5000\n";
-    f << "integralRelTol = 1e-8\n";
-    f << "integralAbsTol = 1e-10\n";
-    f << "integralMinStep = 1e-6\n";
-    f << "integralMaxStep = 0.5\n";
-    f << "integralRichardson = true\n";
-    f << "integralOutputInterval = 0.25\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.integralMethod == "rk45");
-    REQUIRE(options.integralFixedStep == 0.0);
-    REQUIRE(options.integralMaxSteps == 5000);
-    REQUIRE(options.integralRelTol == 1e-8);
-    REQUIRE(options.integralAbsTol == 1e-10);
-    REQUIRE(options.integralMinStep == 1e-6);
-    REQUIRE(options.integralMaxStep == 0.5);
-    REQUIRE(options.integralRichardson == true);
-    REQUIRE(options.integralOutputInterval == 0.25);
-
-    // The method string round-trips through parseIntegralMethod.
-    coolsolve::IntegratorOptions::Method m;
-    REQUIRE(coolsolve::parseIntegralMethod(options.integralMethod, m));
-    REQUIRE(m == coolsolve::IntegratorOptions::RK45);
-}
-
-TEST_CASE("Integral options: the BDF method is read from config", "[config][solver][integral]") {
-    fs::path configPath = fs::temp_directory_path() / "coolsolve_test_integral_bdf.conf";
-    {
-        std::ofstream f(configPath);
-        REQUIRE(f.is_open());
-        f << "integralMethod = BDF\n";
+/// Every key of the tiers up to \p last is described once, with its default and in the part for its tier, and no other key.
+void checkDescriptions(const std::vector<Described>& described, OptionTier last) {
+    std::multiset<std::string> names;
+    for (const Described& d : described) {
+        INFO(d.key << " = " << d.value);
+        names.insert(d.key);
+        const OptionKey* key = findKey(d.key);
+        CHECK(key != nullptr);   // no key, or a retired one
+        if (!key) continue;
+        CHECK(static_cast<int>(d.tier) == static_cast<int>(key->tier));
+        CHECK(setsTheDefault(*key, d.value));
     }
-    coolsolve::SolverOptions options;
-    const bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    coolsolve::IntegratorOptions::Method m = coolsolve::IntegratorOptions::RK4;
-    REQUIRE(coolsolve::parseIntegralMethod(options.integralMethod, m));
-    CHECK(m == coolsolve::IntegratorOptions::BDF);
-    CHECK(coolsolve::methodToString(m) == "BDF");
-}
-
-TEST_CASE("CoolProp integration options are loaded from config", "[config][solver][coolprop]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_coolprop.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "coolpropBackend = TTSE&HEOS\n";
-    f << "coolpropUseAbstractState = true\n";
-    f << "coolpropEnableAnalyticalDerivatives = false\n";
-    f << "coolpropCacheEnabled = true\n";
-    f << "coolpropEnableSuperancillaries = false\n";
-    f << "coolpropChebyshevDensitySolver = false\n";
-    f << "coolpropIncompChebyshevCaloric = false\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.coolpropConfig.backend == "TTSE&HEOS");
-    REQUIRE(options.coolpropConfig.chebyshevDensitySolver == false);
-    REQUIRE(options.coolpropConfig.incompChebyshevCaloric == false);
-    REQUIRE(options.coolpropConfig.useAbstractState == true);
-    REQUIRE(options.coolpropConfig.enableAnalyticalDerivatives == false);
-    REQUIRE(options.coolpropConfig.cacheEnabled == true);
-    REQUIRE(options.coolpropConfig.enableSuperancillaries == false);
-}
-
-TEST_CASE("CoolProp config defaults from file with no CoolProp keys", "[config][solver][coolprop]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_cpdefault.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "maxIterations = 50\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    // CoolProp defaults should be unchanged
-    REQUIRE(options.coolpropConfig.backend == "HEOS");
-    REQUIRE(options.coolpropConfig.useAbstractState == true);
-    REQUIRE(options.coolpropConfig.enableAnalyticalDerivatives == true);
-    REQUIRE(options.coolpropConfig.cacheEnabled == true);
-    REQUIRE(options.coolpropConfig.enableSuperancillaries == true);
-    REQUIRE(options.coolpropConfig.chebyshevDensitySolver == true);
-    REQUIRE(options.coolpropConfig.incompChebyshevCaloric == true);
-}
-
-TEST_CASE("The grid of a tabular backend is part of coolpropBackend, as CoolProp 8.1 reads it", "[config][solver][coolprop]") {
-    const fs::path configPath = fs::temp_directory_path() / "coolsolve_test_grid.conf";
-    {
-        std::ofstream f(configPath);
-        f << "coolpropBackend = BICUBIC&HEOS?{\"grid\":{\"Nx\":60,\"Ny\":60}}\n";
+    for (const OptionKey& key : optionKeys()) {
+        INFO(key.name);
+        CHECK(names.count(key.name) == (key.tier <= last ? 1 : 0));
     }
-    coolsolve::SolverOptions options;
-    REQUIRE(coolsolve::loadSolverOptionsFromFile(configPath.string(), options));
-    fs::remove(configPath);
-    CHECK(options.coolpropConfig.backend == R"(BICUBIC&HEOS?{"grid":{"Nx":60,"Ny":60}})");
 }
 
-TEST_CASE("TrustRegion hybrd Broyden options are loaded from config", "[config][solver][trustregion][hybrd]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_tr_hybrd.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "trBroydenRecomputeInterval = 5\n";
-    f << "trBroydenRestartRejects = 3\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.trBroydenRecomputeInterval == 5);
-    REQUIRE(options.trBroydenRestartRejects == 3);
+}  // namespace
+
+TEST_CASE("examples/coolsolve.conf describes every key, with its default", "[config]") {
+    const std::string text = readText(sourceDir() / "examples" / "coolsolve.conf");
+    // `# key = default` alone on its line; the settings of the examples themselves are not comments
+    checkDescriptions(describedKeys(text, std::regex(R"((?:^|\n)# (\w+) = ([^\n]*))"), {"\n# Expert", "\n# Appendix for developers"}),
+                      OptionTier::Developer);
+    SolverOptions options;
+    CHECK(load(text, options) == "");   // no retired key, no wrong value
+    CHECK(options.enableTearing);
 }
 
-TEST_CASE("TrustRegion hybrd Broyden options default when not set", "[config][solver][trustregion][hybrd]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_tr_hybrd_default.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "maxIterations = 50\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.trBroydenRecomputeInterval == 0);
-    REQUIRE(options.trBroydenRestartRejects == 2);
+TEST_CASE("The editor of the GUI shows the User and Expert keys, with their defaults", "[config][gui]") {
+    const std::string text = readText(sourceDir() / "gui" / "src" / "components" / "ConfigEditor.tsx");
+    checkDescriptions(describedKeys(text, std::regex(R"(\{ key: '(\w+)'[^\n]* defaultVal: '([^']*)')"), {"const EXPERT_GROUP"}),
+                      OptionTier::Expert);
 }
 
-TEST_CASE("Multi-start options are loaded from config", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_multistart.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "multiStartEnabled = false\n";
-    f << "multiStartMaxRestarts = 6\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.multiStartEnabled == false);
-    // Legacy `multiStartEnabled = false` must map to Never.
-    REQUIRE(options.multiStartMode == coolsolve::MultiStartMode::Never);
-    REQUIRE(options.multiStartMaxRestarts == 6);
+TEST_CASE("Reading a coolsolve.conf", "[config]") {
+    SolverOptions options;
+    CHECK_FALSE(loadSolverOptionsFromFile("/nonexistent/coolsolve.conf", options));
+
+    CHECK(load("# maxIterations = 7\n\n  tolerance=1e-6  \r\n[solver]\nmaxIterations = 1e3\nmaxIterations = 99 # the last one\n", options) == "");
+    CHECK(options.maxIterations == 99);
+    CHECK(options.tolerance == 1e-6);
+    CHECK(loaded("maxIterations = 1e3").maxIterations == 1000);
+    CHECK(loaded("timeoutSeconds = 1.5").timeoutSeconds == 1.5);
+
+    for (const char* yes : {"true", "1", "Yes"}) CHECK(loaded(std::string("enableTearing = ") + yes).enableTearing);
+    for (const char* no : {"false", "0", "no"}) CHECK_FALSE(loaded(std::string("enableScaling = ") + no).enableScaling);
+    CHECK(loaded("solverPipeline = lm, tr,ptc").solverPipeline ==
+          std::vector<SolverStrategy>{SolverStrategy::LevenbergMarquardt, SolverStrategy::TrustRegion, SolverStrategy::PseudoTransient});
+    CHECK(loaded("multiStartMode = in deep search").multiStartMode == MultiStartMode::InDeepSearch);
+    CHECK(loaded("multiStartMode = off").multiStartMode == MultiStartMode::Never);
+    // the grid of a tabular backend, as CoolProp 8.1 reads it
+    CHECK(loaded("coolpropBackend = BICUBIC&HEOS?{\"grid\":{\"Nx\":60,\"Ny\":60}}").coolpropConfig.backend ==
+          R"(BICUBIC&HEOS?{"grid":{"Nx":60,"Ny":60}})");
 }
 
-TEST_CASE("Multi-start options default when not set", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_multistart_default.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "maxIterations = 50\n";  // unrelated key
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.multiStartEnabled == true);
-    REQUIRE(options.multiStartMaxRestarts == 4);
+TEST_CASE("A wrong value in coolsolve.conf leaves the option as it is, with a warning", "[config]") {
+    const std::string line = GENERATE(as<std::string>{}, "tolerance = small", "maxIterations = 2.5", "maxIterations = 1e300",
+        "enableTearing = perhaps", "integralMethod = heun", "timeoutSeconds = -1", "threads = -2", "kinsolLineSearchAlpha = 1", "kinsolPicardOmega = 0",
+        "kinsolAndersonRelaxation = 1.5", "solverPipeline = Newtown", "pipelineMode = both", "multiStartMode = banana",
+        "kinsolGlobalStrategy = banana");
+    INFO(line);
+    const OptionKey* key = findKey(line.substr(0, line.find(' ')));
+    REQUIRE(key);
+    std::visit([&](auto member) {
+        SolverOptions options, defaults;
+        CHECK(load(line, options).find("coolsolve.conf: '") == 0);
+        CHECK(optionValue(options, member) == optionValue(defaults, member));
+    }, key->member);
 }
 
-TEST_CASE("Multi-start negative max restarts falls back to default", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_multistart_neg.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "multiStartMaxRestarts = -3\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    // Negative values are rejected and reset to the default (4).
-    REQUIRE(options.multiStartMaxRestarts == 4);
+TEST_CASE("Retired keys are accepted with a warning, and the former name of threads without one", "[config]") {
+    for (const char* line : {"relativeTolerance = 1e-9", "lsRelaxedTolerance = 0.01", "deepSearchPipelineMode = parallel", "trEta = 0.1",
+                             "tearingInnerIterations = 8", "multiStartEnabled = true", "multiStartMaxRestarts = 0", "enableSymbolicReduction = true",
+                             "debugReductionPath = /tmp/reduction.md"}) {
+        INFO(line);
+        SolverOptions options;
+        CHECK(load(line, options).find("is deprecated and ignored") != std::string::npos);
+        CHECK_FALSE(options.isMultiStartActive());
+        CHECK_FALSE(findKey(std::string(line).substr(0, std::string(line).find(' '))));
+    }
+    SolverOptions options;
+    CHECK(load("multiStartNumCores = 2", options) == "");
+    CHECK(options.threads == 2);
 }
 
-TEST_CASE("Multi-start numCores is loaded from config", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_ms_cores.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "multiStartNumCores = 0\n";  // 0 = auto
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.multiStartNumCores == 0);
+TEST_CASE("The warnings on a coolsolve.conf come with the result of the solve", "[config]") {
+    const auto run = runText("x = 1\n", [](SolverOptions& options) { load("multiStartEnabled = true\nsolverPipeline = Newton, Newtown\n", options); });
+    REQUIRE(run.success);
+    CHECK(run.diagnostic("O001").find("write multiStartMode") != std::string::npos);
+    CHECK(run.runner->getDiagnostics().size() == 2);
 }
 
-TEST_CASE("Multi-start numCores negative falls back to default", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_ms_cores_neg.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "multiStartNumCores = -2\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    // Negative values are rejected and reset to the default (4).
-    REQUIRE(options.multiStartNumCores == 4);
+TEST_CASE("Defaults of Try Harder", "[config][deepsearch]") {
+    SolverOptions options;
+    CHECK(options.deepSearchPipeline.front() == SolverStrategy::PseudoTransient);
+    CHECK_FALSE(options.isMultiStartActive());
+    options.deepSearch = true;   // never read from a file
+    CHECK(options.isMultiStartActive());
 }
 
-TEST_CASE("Multi-start numCores default is 4", "[config][solver][multistart]") {
-    // The built-in default must be 4 (multi-start is failure-only, so the
-    // extra threads are amortised across expensive candidate re-solves).
-    coolsolve::SolverOptions options;
-    REQUIRE(options.multiStartNumCores == 4);
+namespace {
+
+/// The course of a solve, to the last bit: how it ends, the iterations of each block, the values, the property calls and
+/// the steps in time. Two solves that differ in nothing here are the same.
+std::string courseOf(const std::string& model, const std::string& conf) {
+    const Printed printed;
+    resetProfilingStats();
+    const auto run = runText(model, [&](SolverOptions& options) {
+        load(conf, options);
+        applyCoolPropConfig(options.coolpropConfig);
+    }, "", true);
+    applyCoolPropConfig(CoolPropConfig{});
+
+    std::ostringstream course;
+    course << std::hexfloat << statusToString(run.result().status) << " " << run.result().totalIterations;
+    for (const auto& [name, value] : run.result().variables) course << "\n" << name << " = " << value;
+    for (const SolverTrace& trace : run.result().blockTraces) {
+        course << "\n" << trace.solverType;
+        for (const auto& it : trace.iterations) course << " " << it.residualNorm << " " << it.stepNorm;
+        for (const LadderStep& step : trace.ladder) course << "\n" << step.label;
+    }
+    const IntegralSolveResult& integral = run.runner->getIntegralResult();
+    course << "\n" << integral.method << " " << integral.totalSteps << " " << integral.rhsEvaluations << "\n" << integral.table.toCSV();
+    std::istringstream profile(getProfilingStatsString());
+    for (std::string line; std::getline(profile, line);)
+        if (line.find("derivative calls") != std::string::npos || line.find("Cache hits") != std::string::npos) course << "\n" << line;
+    if (printed.text().find("Block ") != std::string::npos) course << "\nprints the iterations";
+    return course.str();
 }
 
-TEST_CASE("Multi-start mode is loaded from config", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_ms_mode.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "multiStartMode = always\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.multiStartMode == coolsolve::MultiStartMode::Always);
-    // The legacy bool is kept in sync.
-    REQUIRE(options.multiStartEnabled == true);
-}
+/// A block of two equations that Newton solves in a few iterations with full steps and with shorter ones.
+const char* const kCurved = "x^3 + y = 9\nx*y = 2\n";
+/// Its root is far from the guess (1, 1), and Newton's first step goes far beyond it.
+const char* const kFar = "x*y = 1E4\nx - 0.1*y^1.5 = 30\n";
+/// A loop of four equations, each solved for its own variable: tearing and Partitioned apply.
+const char* const kLoop = "a = 1 + 0.3*sin(b)\nb = 2 + 0.2*c\nc = 1 + 0.5*cos(d)\nd = 0.1*a^2 + 0.3*c\n";
+/// Singular at the guess (1, 1); one of the new starts is the solution.
+const char* const kNoStart = "1/x + 1/y = 20\nx*y = 0.01\n";
+const char* const kProperties = "h = enthalpy(Water, T=T, P=2E5)\nh = 3E5\nP_s = pressure(R134a, T=T/3, x=0)\n";
+/// A block with a property, and variables of very different sizes.
+const char* const kBalance = "h = enthalpy(Water, T=T, P=2E5)\nQ = 0.5*(h - 1E5)\nQ = 40*(150 - T)^1.1\n";
+const char* const kDynamic = "y = 1 + INTEGRAL(rate, t, 0, 1)\nrate = -5*y\n";
 
-TEST_CASE("Multi-start mode accepts deepsearch/never (and aliases)", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
+struct Effect {
+    const char *key, *value;
+    const char* model;
+    std::string with = "";   ///< the other lines of the file
+};
 
-    auto loadMode = [&](const std::string& val) {
-        fs::path p = tmpDir / "coolsolve_test_ms_mode_variants.conf";
-        std::ofstream f(p);
-        f << "multiStartMode = " << val << "\n";
-        f.close();
-        coolsolve::SolverOptions options;
-        coolsolve::loadSolverOptionsFromFile(p.string(), options);
-        fs::remove(p);
-        return options.multiStartMode;
+}  // namespace
+
+TEST_CASE("Every key of coolsolve.conf changes the solve", "[config][option-effects]") {
+    const std::string tr = "solverPipeline = TrustRegion\n", lm = "solverPipeline = LevenbergMarquardt\n",
+        partitioned = "solverPipeline = Partitioned\n", bisection = "solverPipeline = BisectionND\n", kinsol = "solverPipeline = Kinsol\n",
+        picard = kinsol + "kinsolGlobalStrategy = picard\n", anderson = kinsol + "kinsolGlobalStrategy = fp\n",
+        tearing = "enableTearing = true\n", rk45 = "integralMethod = RK45\n";
+    const std::vector<Effect> effects = {
+        {"tolerance", "1e-2", kCurved},
+        {"maxIterations", "2", kCurved},
+        {"coolpropBackend", "PR", kProperties},
+        {"coolpropUseAbstractState", "false", kProperties},
+        {"coolpropEnableAnalyticalDerivatives", "false", kProperties},
+        {"coolpropEnableSuperancillaries", "false", kProperties},
+        {"coolpropCacheEnabled", "false", kProperties},
+        {"integralMethod", "BDF", kDynamic},
+        {"integralFixedStep", "0.1", kDynamic},
+        {"integralMaxSteps", "10", kDynamic},
+        {"integralRelTol", "1e-3", kDynamic, rk45},
+        {"integralAbsTol", "1e-3", kDynamic, rk45},
+        {"integralMinStep", "0.05", kDynamic, rk45},
+        {"integralMaxStep", "0.01", kDynamic, rk45},
+        {"integralRichardson", "true", kDynamic},
+        {"integralOutputInterval", "0.25", kDynamic},
+        {"solverPipeline", "TrustRegion", kCurved},
+        {"multiStartMode", "always", kNoStart},
+        {"enableTearing", "true", kLoop},
+        {"enableEquationScaling", "true", kCurved},
+        {"enableScaling", "false", kBalance},
+        {"verbose", "true", kCurved},
+        {"stepTolerance", "10", kLoop, bisection},
+        {"lsAlpha", "0.45", kCurved},
+        {"lsRho", "0.1", kCurved},
+        {"lsMaxIterations", "1", kCurved},
+        {"lsMinStep", "0.9", kCurved},
+        {"lsNonMonotoneMemory", "1", kFar},
+        {"broydenRecomputeInterval", "3", kCurved},
+        {"trInitialRadius", "0.1", kCurved, tr},
+        {"trMaxRadius", "20", kFar, tr},
+        {"trShrinkFactor", "0.1", kCurved, tr},
+        {"trGrowFactor", "4", kFar, tr},
+        {"trAdaptiveRadius", "false", kCurved, tr},
+        {"trBroydenRecomputeInterval", "4", kCurved, tr},
+        {"trBroydenRestartRejects", "1", kCurved, tr + "trBroydenRecomputeInterval = 20\n"},
+        {"lmInitialLambda", "10", kCurved, lm},
+        {"lmMinLambda", "1", kCurved, lm},
+        {"lmMaxLambda", "1e-2", kCurved, lm},
+        {"lmNielsenUpdate", "false", kCurved, lm},
+        {"lmLambdaIncrease", "3", kCurved, lm + "lmNielsenUpdate = false\n"},
+        {"lmLambdaDecrease", "0.5", kCurved, lm + "lmNielsenUpdate = false\n"},
+        {"lmGeodesicAcceleration", "false", kCurved, lm},
+        {"partitionedMaxIterations", "2", kLoop, partitioned + "maxIterations = 1\n"},
+        {"partitionedRelaxation", "0.9", kLoop, partitioned},
+        {"partitionedMinDiagonal", "10", kLoop, partitioned},
+        {"partitionedMinBlockSize", "5", kLoop, partitioned},
+        {"tearingMinBlockSize", "5", kLoop, tearing},
+        {"tearingMaxIterations", "1", kLoop, tearing},
+        {"bisectionNDMaxBlockSize", "1", kCurved, bisection},
+        {"bisectionNDIterFactor", "4", kLoop, bisection + "maxIterations = 20\n"},
+        {"kinsolGlobalStrategy", "picard", kLoop, kinsol},
+        {"kinsolLineSearchAlpha", "0.45", kCurved, kinsol},
+        {"kinsolLineSearchMaxIters", "1", kCurved, kinsol},
+        {"kinsolPicardOmega", "0.5", kLoop, picard},
+        {"kinsolAndersonDepth", "0", kLoop, anderson},
+        {"kinsolAndersonRelaxation", "0.5", kLoop, anderson},
     };
-
-    REQUIRE(loadMode("deepsearch")  == coolsolve::MultiStartMode::InDeepSearch);
-    REQUIRE(loadMode("InDeepSearch") == coolsolve::MultiStartMode::InDeepSearch);
-    REQUIRE(loadMode("in deep search") == coolsolve::MultiStartMode::InDeepSearch);
-    REQUIRE(loadMode("never")       == coolsolve::MultiStartMode::Never);
-    REQUIRE(loadMode("off")         == coolsolve::MultiStartMode::Never);
-    // Invalid value falls back to InDeepSearch (the default).
-    REQUIRE(loadMode("banana")      == coolsolve::MultiStartMode::InDeepSearch);
-}
-
-TEST_CASE("Multi-start legacy bool maps to mode", "[config][solver][multistart]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_ms_legacy.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    // Legacy boolean: `false` should map to Never for backward compatibility.
-    f << "multiStartEnabled = false\n";
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.multiStartMode == coolsolve::MultiStartMode::Never);
-    REQUIRE(options.multiStartEnabled == false);
-}
-
-TEST_CASE("Multi-start default mode is InDeepSearch", "[config][solver][multistart]") {
-    coolsolve::SolverOptions options;
-    REQUIRE(options.multiStartMode == coolsolve::MultiStartMode::InDeepSearch);
-    // isMultiStartActive() must be false in a normal solve (deepSearch off).
-    REQUIRE_FALSE(options.isMultiStartActive());
-    options.deepSearch = true;
-    REQUIRE(options.isMultiStartActive());
-}
-
-TEST_CASE("Deep search pipeline is loaded from config", "[config][solver][deepsearch]") {
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_deepsearch.conf";
-    std::ofstream f(configPath);
-    REQUIRE(f.is_open());
-    f << "deepSearchPipeline = Newton, LevenbergMarquardt, BisectionND\n";
-    f << "deepSearchPipelineMode = parallel\nrelativeTolerance = 1e-9\nlsRelaxedTolerance = 0.01\n";   // retired: accepted, with a warning
-    f.close();
-    coolsolve::SolverOptions options;
-    bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-    fs::remove(configPath);
-    REQUIRE(loaded);
-    REQUIRE(options.deepSearchPipeline.size() == 3);
-    REQUIRE(options.deepSearchPipeline[0] == coolsolve::SolverStrategy::Newton);
-    REQUIRE(options.deepSearchPipeline[1] == coolsolve::SolverStrategy::LevenbergMarquardt);
-    REQUIRE(options.deepSearchPipeline[2] == coolsolve::SolverStrategy::BisectionND);
-}
-
-TEST_CASE("The default methods of Try Harder start with pseudo-transient continuation", "[config][solver][deepsearch]") {
-    coolsolve::SolverOptions options;
-    REQUIRE(options.deepSearchPipeline.size() == 7);
-    REQUIRE(options.deepSearchPipeline.front() == coolsolve::SolverStrategy::PseudoTransient);
-    REQUIRE(options.deepSearch == false);  // never persisted from conf
-}
-
-
-TEST_CASE("Equation scaling is loaded from config and defaults to off", "[config][solver][equation-scaling]") {
-    coolsolve::SolverOptions defaults;
-    REQUIRE(defaults.enableEquationScaling == false);
-    REQUIRE(defaults.enableScaling == true);   // the variable (column) scaling it complements
-
-    fs::path tmpDir = fs::temp_directory_path();
-    fs::path configPath = tmpDir / "coolsolve_test_equation_scaling.conf";
-    const std::pair<const char*, bool> cases[] = {{"true", true}, {"false", false}, {"1", true}, {"0", false}};
-    for (const auto& [text, expected] : cases) {
-        std::ofstream f(configPath);
-        REQUIRE(f.is_open());
-        f << "enableEquationScaling = " << text << "\n";
-        f.close();
-        coolsolve::SolverOptions options;
-        options.enableEquationScaling = !expected;
-        bool loaded = coolsolve::loadSolverOptionsFromFile(configPath.string(), options);
-        INFO(text);
-        REQUIRE(loaded);
-        REQUIRE(options.enableEquationScaling == expected);
+    std::set<std::string> tested = {
+        "timeoutSeconds", "threads", "deepSearchPipeline", "pipelineMode",   // below
+        "coolpropChebyshevDensitySolver", "coolpropIncompChebyshevCaloric",   // [coolprop-config]
+        "enableLatexReport", "latexCompiler",   // read by the program and the server, after the solve
+    };
+    for (const Effect& effect : effects) {
+        INFO(effect.key << " = " << effect.value);
+        const std::string without = courseOf(effect.model, effect.with);
+        CHECK(without == courseOf(effect.model, effect.with));   // the comparison means something
+        CHECK(without != courseOf(effect.model, effect.with + effect.key + " = " + effect.value + "\n"));
+        tested.insert(effect.key);
     }
-    // a file without the key leaves the default
-    {
-        std::ofstream f(configPath);
-        f << "maxIterations = 50\n";
+    for (const OptionKey& key : optionKeys()) {
+        INFO(key.name);
+        CHECK(tested.count(key.name) == 1);
     }
-    coolsolve::SolverOptions options;
-    REQUIRE(coolsolve::loadSolverOptionsFromFile(configPath.string(), options));
-    REQUIRE(options.enableEquationScaling == false);
-    fs::remove(configPath);
+}
+
+/// Two equations without a solution, and a method that goes on for \p iterations before it gives up (half a second for a million).
+const char* const kNoSolution = "x = y^2 + 1\ny = x^2 + 1\n";
+std::string slowPartitioned(const std::string& iterations) {
+    return "partitionedMinBlockSize = 2\npartitionedRelaxation = 1e-7\npartitionedMaxIterations = " + iterations + "\nmultiStartMode = never\n";
+}
+
+TEST_CASE("timeoutSeconds stops Solve, and the attempts of Try Harder", "[config][option-effects][deadline]") {
+    const auto run = [](const std::string& methods, bool tryHarder) {
+        return runText(kNoSolution, [&](SolverOptions& options) {
+            load(slowPartitioned("1000000") + methods + "\ntimeoutSeconds = 0.05\n", options);
+            options.deepSearch = tryHarder;
+        }, "", true);
+    };
+    const auto solve = run("solverPipeline = Partitioned", false);
+    CHECK(solve.result().status == SolverStatus::TimedOut);
+    CHECK(solve.result().errorMessage.find("timeoutSeconds = 0.05") != std::string::npos);
+    // an attempt may take a part of the time that is left
+    const LadderStep last = run("deepSearchPipeline = Partitioned", true).result().blockTraces.front().ladder.back();
+    CHECK(last.label == "Partitioned");
+    CHECK(last.status == SolverStatus::TimedOut);
+}
+
+TEST_CASE("The parallel pipeline runs at most `threads` methods at a time", "[config][option-effects][parallel]") {
+    // Partitioned with tiny steps takes a thousand times the iterations of Newton, but it is the first: alone on its thread
+    // it gives the solution; with a second thread Newton wins, after BisectionND, which refuses the block at once.
+    const std::string conf = "pipelineMode = parallel\nsolverPipeline = Partitioned, BisectionND, Newton\nbisectionNDMaxBlockSize = 2\n"
+                             "partitionedRelaxation = 0.002\npartitionedMaxIterations = 100000\n";
+    const auto winner = [&](const std::string& threads) {
+        const auto run = runText(kLoop, [&](SolverOptions& options) { load(conf + "threads = " + threads + "\n", options); }, "", true);
+        REQUIRE(run.success);
+        return run.result().blockTraces.front().solverType;
+    };
+    CHECK(winner("1") == "Partitioned");
+    CHECK(winner("2") == "Newton");
+}
+
+TEST_CASE("Try Harder makes its attempts on `threads` threads", "[config][option-effects][deepsearch]") {
+    // The time of the attempts together, over that of the solve: below 1 when they come one after the other
+    const auto overlap = [](const std::string& threads) {
+        const auto run = runText(kNoSolution, [&](SolverOptions& options) {
+            load(slowPartitioned("5000") + "deepSearchPipeline = Partitioned, Partitioned, Partitioned, Partitioned\nthreads = " + threads + "\n", options);
+            options.deepSearch = true;
+        }, "", true);
+        double together = 0.0;
+        for (const LadderStep& step : run.result().blockTraces.front().ladder) together += step.milliseconds;
+        UNSCOPED_INFO(threads << ": " << together << " ms of " << run.runner->getTiming().solve_time_ms);
+        return together / run.runner->getTiming().solve_time_ms;
+    };
+    CHECK(overlap("1") < 1.0);
+    CHECK(overlap("4") > 1.2);
+}
+
+TEST_CASE("Try Harder uses the methods of deepSearchPipeline", "[config][option-effects][deepsearch]") {
+    const auto attempts = [](const std::string& methods) {
+        std::set<std::string> labels;
+        const auto run = runText("(x-1)^2 + (y-1)^2 + 1 = 0\n(x-1)^2 + 2*(y-1)^2 + 2 = 0\n", [&](SolverOptions& options) {
+            load("multiStartMode = never\ndeepSearchPipeline = " + methods + "\n", options);
+            options.deepSearch = true;
+        }, "", true);
+        for (const LadderStep& step : run.result().blockTraces.front().ladder) labels.insert(step.label);
+        return labels;
+    };
+    CHECK(attempts("TrustRegion").count("TrustRegion") == 1);
+    CHECK(attempts("LevenbergMarquardt").count("TrustRegion") == 0);
 }

@@ -25393,7 +25393,7 @@ x*y = 0.09
         auto run = runModel(code, {}, "", [cores](SolverOptions& o) {
             o.solverPipeline = {SolverStrategy::Newton};
             o.multiStartMode = MultiStartMode::Always;
-            o.multiStartNumCores = cores;
+            o.threads = cores;
         });
         INFO(run.message);
         REQUIRE(run.solveOk);
@@ -25423,7 +25423,7 @@ x*y = 0.01
         auto run = runModel(code, {}, "", [cores](SolverOptions& o) {
             o.solverPipeline = {SolverStrategy::Newton};
             o.multiStartMode = MultiStartMode::Always;
-            o.multiStartNumCores = cores;
+            o.threads = cores;
         });
         CHECK_FALSE(run.solveOk);
         INFO(run.message);
@@ -25716,17 +25716,6 @@ TEST_CASE("CS-BUG-CALL-ERROR-ITERATE: Newton1D skips a probe or an exploratory b
         std::string message;
         CHECK(Newton1DSolver::solve(eval, x, {}, options, nullptr, &message) == SolverStatus::EvaluationError);
         CHECK(isFatalEvaluationError(message));
-    }
-
-    SECTION("solveSimple (the Newton1D of the symbolic reduction) stops at an iterate") {
-        int evaluations = 0;
-        Newton1DSolver::Eval1D eval = [&](double x) {
-            if (++evaluations == 3) throw std::runtime_error("CALL ERROR: stop at the iterate");
-            return std::make_pair(x * x - 9.0, 2.0 * x);
-        };
-        double x = 100.0;
-        CHECK_THROWS_WITH(Newton1DSolver::solveSimple(eval, x, options), "CALL ERROR: stop at the iterate");
-        CHECK(evaluations == 3);
     }
 
     SECTION("in a model") {

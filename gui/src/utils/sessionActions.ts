@@ -47,7 +47,7 @@ export function buildHostStatus(editor: 'open' | 'closed' = 'open', messageOverr
   let message = messageOverride ?? '';
   if (s.solving) {
     state = 'solving';
-    if (!message) message = s.deepSearchRunning ? 'Deep search in progress...' : 'Solving...';
+    if (!message) message = s.deepSearchRunning ? 'Trying harder...' : 'Solving...';
   } else if (s.actionError) {
     state = 'failed';
     message = s.actionError;
@@ -127,10 +127,10 @@ async function solveEditorCode(debug: boolean, deepSearch: boolean, requestedBy?
     );
   } else {
     store.addConsoleLine(
-      deepSearch ? '>>> Starting deep search (try harder)...' : '>>> Starting solve...',
+      deepSearch ? '>>> Trying harder...' : '>>> Starting solve...',
     );
   }
-  pushStatusBroadcast(deepSearch ? 'Deep search in progress...' : 'Solving...');
+  pushStatusBroadcast(deepSearch ? 'Trying harder...' : 'Solving...');
 
   try {
     await api.putEescode(eescode);

@@ -112,15 +112,11 @@ std::string pipelineModeToString(SolverPipelineMode mode);
 
 /**
  * @brief When to engage the multi-start fallback on a failed block.
- *
- * Replaces the legacy boolean `multiStartEnabled`.  The legacy flag is still
- * parsed from `coolsolve.conf` for backward compatibility and mapped to one
- * of these modes (`true` → `Always`, `false` → `Never`).
  */
 enum class MultiStartMode {
-    Always,        ///< Engage on every solve (legacy multiStartEnabled = true)
+    Always,        ///< Engage on every solve
     InDeepSearch,  ///< Engage only when running a Deep Search (default)
-    Never          ///< Never engage (legacy multiStartEnabled = false)
+    Never          ///< Never engage
 };
 
 /**
@@ -177,7 +173,6 @@ struct SolverOptions {
     // Trust region options
     double trInitialRadius = 10.0;    // Initial trust region radius (larger for aggressive steps)
     double trMaxRadius = 1000.0;      // Maximum trust region radius
-    double trEta = 0.05;              // Threshold for accepting step (rho >= eta) - more lenient
     double trShrinkFactor = 0.5;      // Factor to shrink trust region on rejection (less aggressive)
     double trGrowFactor = 2.0;        // Factor to grow trust region on good steps
     bool trAdaptiveRadius = true;     // Adaptive initial radius based on Cauchy step norm
@@ -217,42 +212,12 @@ struct SolverOptions {
     bool enableTearing = false;           // Use tearing for large blocks when true
     int tearingMaxIterations = 100;      // Max outer (tear) Newton iterations
     int tearingMinBlockSize = 3;         // Only apply tearing to blocks of this size or larger
-    int tearingInnerIterations = 5;      // Max 1D iterations per equation in acyclic solve
 
-    // --- Multi-start fallback (roadmap §4.2) ---
-    // When a multi-variable block fails the entire solver pipeline, the solver
-    // retries it from a small set of alternative starting points derived from
-    // each variable's inferred physical kind (pressure / temperature / enthalpy
-    // ...).  This rescues models whose default initial guess lies in the wrong
-    // convergence basin — the dominant failure mode when no .initials file is
-    // provided.  Zero overhead when every block converges on the first try:
-    // the candidate search only triggers after a block failure.
-    // Size-1 blocks are skipped (Newton1D already does its own multi-probe).
-    //
-    // -- Legacy boolean (deprecated, kept for backward compatibility) --
-    // Setting `multiStartEnabled = false` in coolsolve.conf forces
-    // MultiStartMode::Never.  Setting it to `true` forces Always.  When both
-    // are present in the file, the last one wins.  When neither is present,
-    // `multiStartMode` (default InDeepSearch) decides.
-    bool multiStartEnabled = true;
-    // Canonical multi-start engagement mode (default: InDeepSearch).
+    // --- New starts (roadmap §9.3) ---
+    /// The solves that go on with the ladder of Try Harder and its new starts, on a block of several unknowns that the
+    /// pipeline does not solve: every solve (Always), those of Try Harder (InDeepSearch), or none, the ladder then
+    /// having no new start (Never).
     MultiStartMode multiStartMode = MultiStartMode::InDeepSearch;
-    // Number of alternative starting points to try on a failed block.
-    // Each candidate replays the full solver pipeline, so large values increase
-    // the worst-case cost of a failure.  Default: 4.
-    int  multiStartMaxRestarts = 4;
-    // Number of threads used to evaluate multi-start candidates concurrently.
-    // 1  = sequential (bit-for-bit identical to the original behaviour,
-    //      zero threading overhead).
-    // N>1= run up to N candidates concurrently (first-to-converge wins).
-    // 0  = auto: min(hardware_concurrency, number of candidates).
-    // Only consulted when multi-start is engaged (a block actually fails
-    // and the mode allows it) — zero overhead otherwise.  Parallel candidates
-    // reuse the thread-safe solveBlockSequential core (see
-    // Solver::solveBlockMultiStartParallel).  Default: 4 — multi-start only
-    // triggers on failure, so the threading overhead is amortised across the
-    // expensive candidate re-solves.
-    int  multiStartNumCores = 4;
 
     // --- BisectionND options ---
     // BisectionND is a derivative-free sign-change bisection solver.
@@ -338,7 +303,13 @@ struct SolverOptions {
     bool deepSearch = false;
 
     // Performance and safety
-    int timeoutSeconds = 0;           // Budget of a whole solve (one point of a parametric study), in s (0 = none)
+    /// Threads of all parallel work: the attempts of Try Harder, the strategies of a
+    /// parallel pipeline. 1: one after the other; 0: one thread for each processor.
+    int threads = 4;
+    int threadCount() const {
+        return threads > 0 ? threads : std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+    }
+    double timeoutSeconds = 0.0;      // Budget of a whole solve (one point of a parametric study), in s (0 = none)
 
     // Progress callback (optional, for GUI/SSE reporting)
     // Called at the start/end of each block solve.
@@ -367,7 +338,8 @@ struct SolverOptions {
     /// Set the deadline `timeoutSeconds` from now, unless there is none to set or an earlier one already runs.
     void startClock() {
         if (timeoutSeconds > 0)
-            deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(timeoutSeconds));
+            deadline = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double>(std::min(timeoutSeconds, 1e9))));   // beyond, the clock overflows
     }
 
     /// Why the solve must stop now: Cancelled (the user, or a parallel attempt that won) or TimedOut; nothing to go on.
@@ -413,19 +385,11 @@ struct SolverOptions {
     double integralOutputInterval= 0.0;     // default output spacing when
                                             //   $IntegralTable omits the ':n'
 
-    /**
-     * @brief Resolve the multi-start engagement rule against the current
-     *        run-time state.
-     *
-     * Combines the legacy `multiStartEnabled` bool with the canonical
-     * `multiStartMode` enum:
-     *   - `multiStartEnabled == false` always wins (legacy off).
-     *   - `Always`       → engaged.
-     *   - `Never`        → not engaged.
-     *   - `InDeepSearch` → engaged only when `deepSearch == true`.
-     */
+    /// What was wrong in the coolsolve.conf that was read: CoolSolveRunner reports it with the result.
+    std::vector<std::string> confWarnings;
+
+    /// True when a block that fails is tried again from other starts (`multiStartMode`).
     bool isMultiStartActive() const {
-        if (!multiStartEnabled) return false;
         switch (multiStartMode) {
             case MultiStartMode::Always:       return true;
             case MultiStartMode::Never:        return false;
@@ -437,7 +401,8 @@ struct SolverOptions {
 
 /**
  * @brief Load solver options from a coolsolve.conf file.
- * Only keys present in the file are applied; others keep their current values.
+ * Only keys present in the file are applied; others keep their current values. Retired keys and wrong values are ignored,
+ * each with a text in `options.confWarnings`.
  * @param path Path to the config file (e.g. dir/coolsolve.conf)
  * @param options Options to override (modified in place)
  * @return true if the file was found and read, false otherwise
@@ -874,9 +839,6 @@ public:
  *              collapses without a small residual encloses a jump of F, not a
  *              root, and is given up (the next bracket is tried)
  *   - Phase 4: Final Newton polish (same step rejection) with relaxed tolerance
- *
- * A simplified solver (solveSimple) is also provided for use in symbolic
- * reduction where the problem is already well-conditioned.
  */
 class Newton1DSolver {
 public:
@@ -927,23 +889,6 @@ public:
         const SolverOptions& options,
         SolverTrace* trace = nullptr,
         std::string* outErrorMessage = nullptr);
-
-    /**
-     * @brief Simplified Newton solver for well-conditioned 1D problems.
-     *
-     * Basic Newton iteration without probing or bracket detection.
-     * Used inside symbolic reduction where the reduced block is already
-     * close to the solution.
-     *
-     * @param eval    Evaluation function f(x) → (residual, df/dx)
-     * @param x       [in/out] Initial guess → converged solution
-     * @param options Solver options (tolerance, maxIterations)
-     * @return SolverStatus::Success if converged
-     */
-    static SolverStatus solveSimple(
-        Eval1D& eval,
-        double& x,
-        const SolverOptions& options);
 
 private:
     /// The values Phase 2 probes around (name -> value), asked for when Phase 2 is reached.
@@ -1162,7 +1107,7 @@ private:
      *        gives a physically impossible value, the ladder of reformulations, methods and starts.
      *
      * The first attempt in the order of the ladder that succeeds gives the solution, whatever the number of threads
-     * (`multiStartNumCores`). All the blocks of a solve share a budget of time.
+     * (`threads`). All the blocks of a solve share a budget of time.
      */
     SolverStatus solveBlockTryHarder(size_t blockIndex, const SolverOptions& options, SolverTrace* trace,
                                      std::string* outErrorMessage, Rescue* rescue);
@@ -1221,9 +1166,9 @@ private:
                                       const Eigen::VectorXd* warmStartGuess = nullptr);
 
     /**
-     * @brief Parallel execution: launch all pipeline solvers concurrently.
+     * @brief Parallel execution: the pipeline solvers, `threads` of them at the same time.
      *
-     * Each solver runs in its own thread with a copy of the initial guess.
+     * Each solver works on a copy of the initial guess.
      * The first solver to converge sets the solution; the others are
      * (logically) abandoned.
      */

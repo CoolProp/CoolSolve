@@ -82,8 +82,13 @@ struct AbstractStateCache {
     size_t hits = 0;
     size_t misses = 0;
 
+    /// \p keep: CoolPropConfig::cacheEnabled; without it, a new state for each call.
     std::shared_ptr<CoolProp::AbstractState> getOrCreate(
-        const std::string& backend, const std::string& fluidName) {
+        const std::string& backend, const std::string& fluidName, bool keep = true) {
+        if (!keep) {
+            ++misses;
+            return createState(backend, fluidName);
+        }
         std::string key = backend + "::" + fluidName;
         // An incompressible state keeps the fits it was created with (INCOMP_PREFER_CHEBYSHEV_CALORIC, set by
         // applyCoolPropConfig): one state per choice
@@ -124,9 +129,9 @@ struct AbstractStateCache {
 
     /// A second state of the fluid, for the saturated liquid and vapour of twoPhaseDerivatives (the state of the call
     /// keeps its own update).
-    std::shared_ptr<CoolProp::AbstractState> getOrCreateSaturation(const std::string& backend, const std::string& fluidName) {
+    std::shared_ptr<CoolProp::AbstractState> getOrCreateSaturation(const std::string& backend, const std::string& fluidName, bool keep) {
         auto& state = saturation[backend + "::" + fluidName];
-        if (!state) state = createState(backend, fluidName);
+        if (!state || !keep) state = createState(backend, fluidName);
         return state;
     }
 
@@ -1087,7 +1092,7 @@ std::string ExpressionEvaluator::evaluateString(const ExprPtr& expr) {
             
             try {
                 auto state = g_abstractStateCache.getOrCreate(
-                    coolpropConfig_->getBackendString(), fluid->getCoolPropName());
+                    coolpropConfig_->getBackendString(), fluid->getCoolPropName(), coolpropConfig_->cacheEnabled);
                 auto pairStr = [](const std::string& k) {
                     if (k == "t") return CoolProp::iT;
                     if (k == "p") return CoolProp::iP;
@@ -2724,7 +2729,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 TimedCall timed(g_profilingStats.abstractState_calls, g_profilingStats.abstractState_time);
                 
                 auto state = g_abstractStateCache.getOrCreate(
-                    coolpropConfig_->getBackendString(), cpFluidName);
+                    coolpropConfig_->getBackendString(), cpFluidName, coolpropConfig_->cacheEnabled);
                 if (solution) setMassFraction(*state, massFraction);
                 
                 // Determine input pair and canonical ordering
@@ -2764,7 +2769,8 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                         coolpropConfig_->getBackendString() == "HEOS" && state->phase() == CoolProp::iphase_twophase &&
                         g_abstractStateCache.isPureFluid(cpFluidName)) {
                         try {
-                            auto sat = g_abstractStateCache.getOrCreateSaturation(coolpropConfig_->getBackendString(), cpFluidName);
+                            auto sat = g_abstractStateCache.getOrCreateSaturation(coolpropConfig_->getBackendString(), cpFluidName,
+                                                                                  coolpropConfig_->cacheEnabled);
                             exact = twoPhaseDerivatives(*state, *sat, outputInfo.param, input1Param, input2Param,
                                                         dResult_dInput1, dResult_dInput2);
                             if (exact) g_profilingStats.analyticalDeriv_calls++;
