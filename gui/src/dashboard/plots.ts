@@ -12,7 +12,7 @@ import {
   type PlotBandInput,
   type PlotThemeColors,
 } from '../plots/figures';
-import { compileExpression } from './expr';
+import { compileExpression, splitList } from './expr';
 import type { DiagramAxisMapping, DiagramPlotData, RuntimeEnv, SavedPlotData } from './types';
 import { prettyUnit, unitScale } from './units';
 
@@ -20,7 +20,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const PLOTLY_CDN_URL = 'https://cdn.plot.ly/plotly-cartesian-3.4.0.min.js';
 
 interface PlotlyGlobal {
-  newPlot: (el: HTMLElement, data: unknown[], layout: unknown, config?: unknown) => Promise<void>;
   react: (el: HTMLElement, data: unknown[], layout: unknown, config?: unknown) => Promise<void>;
   restyle: (el: HTMLElement, update: Record<string, unknown>, traces: number[]) => Promise<void>;
   relayout: (el: HTMLElement, update: Record<string, unknown>) => Promise<void>;
@@ -159,35 +158,41 @@ function renderDiagramInto(el: HTMLElement, ref: string, p: DiagramPlotData, env
   overlay.setAttribute('class', 'cs-diagram-overlay');
   svg.appendChild(overlay);
 
-  // State hover tooltips (placed on CoolPlot's own markers)
-  const stateCircles: { circle: SVGCircleElement; state: NonNullable<DiagramPlotData['states']>[number] }[] = [];
+  // State hover tooltips, on CoolPlot's own markers and on those of the parametric overlay
+  const stateCircles: { circle: SVGCircleElement; title: SVGTitleElement; vars: Record<string, string>; head: string }[] =
+    [];
   for (const s of p.states ?? []) {
-    const xVar = s.vars[frame.xKey];
-    const yVar = s.vars[frame.yKey];
-    const at = xVar && yVar ? frame.at(env.value(xVar), env.value(yVar)) : null;
-    if (!at) continue;
     const c = document.createElementNS(SVG_NS, 'circle');
-    c.setAttribute('cx', String(at[0]));
-    c.setAttribute('cy', String(at[1]));
     c.setAttribute('r', '9');
     c.setAttribute('class', 'cs-diagram-state');
     const titleEl = document.createElementNS(SVG_NS, 'title');
-    const lines = Object.values(s.vars).map((n) => {
-      const u = prettyUnit(env.unitsOf(n));
-      return `${n} = ${env.format(env.value(n))}${u ? ` ${u}` : ''}`;
-    });
-    titleEl.textContent = `State ${s.label || s.number}\n${lines.join('\n')}`;
     c.appendChild(titleEl);
     overlay.appendChild(c);
-    stateCircles.push({ circle: c, state: s });
+    stateCircles.push({ circle: c, title: titleEl, vars: s.vars, head: `State ${s.label || s.number}` });
   }
+  const placeStates = () => {
+    for (const { circle, title: tip, vars, head } of stateCircles) {
+      const xVar = vars[frame.xKey];
+      const yVar = vars[frame.yKey];
+      const at = xVar && yVar ? frame.at(env.value(xVar), env.value(yVar)) : null;
+      circle.style.display = at ? '' : 'none';
+      if (!at) continue;
+      circle.setAttribute('cx', String(at[0]));
+      circle.setAttribute('cy', String(at[1]));
+      const lines = Object.values(vars).map((n) => {
+        const u = prettyUnit(env.unitsOf(n));
+        return `${n} = ${env.format(env.value(n))}${u ? ` ${u}` : ''}`;
+      });
+      tip.textContent = [head, ...lines].join('\n');
+    }
+  };
 
   // Optional diagram cursor: cursor="h_x, P_x" (tracks player on a CoolPlot diagram)
   let cursorDot: SVGCircleElement | null = null;
   let cursorVars: [string, string] | null = null;
   const cursorAttr = el.getAttribute('cursor');
-  if (cursorAttr && cursorAttr.includes(',')) {
-    const parts = cursorAttr.split(',').map((s) => s.trim()).filter(Boolean);
+  if (cursorAttr) {
+    const parts = splitList(cursorAttr).filter(Boolean);
     if (parts.length === 2) {
       cursorVars = [parts[0], parts[1]];
       for (const n of cursorVars) {
@@ -207,6 +212,7 @@ function renderDiagramInto(el: HTMLElement, ref: string, p: DiagramPlotData, env
   overlay.appendChild(paramGroup);
 
   return () => {
+    placeStates();
     if (cursorDot && cursorVars) {
       const at = frame.at(env.value(cursorVars[0]), env.value(cursorVars[1]));
       if (at) {
@@ -254,7 +260,6 @@ function renderDiagramInto(el: HTMLElement, ref: string, p: DiagramPlotData, env
       serverCycleItems.forEach((n) => ((n as SVGElement).style.display = ''));
       if (paramGroup.childNodes.length > 0) paramGroup.innerHTML = '';
     }
-    void stateCircles;
   };
 }
 
@@ -408,17 +413,28 @@ function renderSvgFallback(
 
 // ------------------------------------------------ Plotly interactive chart
 
+/**
+ * The chart container of `el`, kept across data updates: `Plotly.react` then updates the chart in
+ * place (a new one each time leaks the old, and loses the user's zoom).
+ */
+function plotlyHost(el: HTMLElement): HTMLElement {
+  let host = el.querySelector<HTMLElement>(':scope > .cs-plotly-host');
+  if (!host) {
+    el.innerHTML = '';
+    host = document.createElement('div');
+    host.className = 'cs-plotly-host';
+    el.appendChild(host);
+  }
+  return host;
+}
+
 function renderPlotlyLine(
   el: HTMLElement,
   plotly: PlotlyGlobal,
   spec: ResolvedSeriesPlot,
   env: RuntimeEnv,
 ): () => void {
-  el.innerHTML = '';
-  const host = document.createElement('div');
-  host.className = 'cs-plotly-host';
-  el.appendChild(host);
-
+  const host = plotlyHost(el);
   const initX = spec.cursor ? env.value(spec.cursor.x) * spec.xscale : NaN;
   const initY = spec.cursor ? env.value(spec.cursor.y) * spec.yscale : NaN;
 
@@ -439,7 +455,7 @@ function renderPlotlyLine(
     readPlotTheme(),
   );
 
-  void plotly.newPlot(host, built.data, built.layout, {
+  void plotly.react(host, built.data, { ...built.layout, uirevision: 'keep' }, {
     responsive: true,
     displaylogo: false,
     modeBarButtonsToRemove: ['lasso2d', 'select2d'],
@@ -497,11 +513,7 @@ function renderPlotlyContour(
     }),
   );
 
-  el.innerHTML = '';
-  const host = document.createElement('div');
-  host.className = 'cs-plotly-host';
-  el.appendChild(host);
-
+  const host = plotlyHost(el);
   const built = buildContourFigure(
     {
       title: el.getAttribute('title') || p.title || `${p.z} vs (${s0}, ${s1})`,
@@ -517,16 +529,18 @@ function renderPlotlyContour(
     readPlotTheme(),
   );
 
-  void plotly.newPlot(host, built.data, built.layout, { responsive: true, displaylogo: false });
+  void plotly.react(host, built.data, { ...built.layout, uirevision: 'keep' }, { responsive: true, displaylogo: false });
 }
 
 // ------------------------------------------------ series resolution helpers
 
-function parseRangeAttr(el: HTMLElement, attr: string): [number, number] | undefined {
+function parseRangeAttr(el: HTMLElement, attr: string, env: RuntimeEnv): [number, number] | undefined {
   const raw = el.getAttribute(attr);
   if (!raw) return undefined;
-  const parts = raw.split(',').map((s) => Number(s.trim()));
-  return parts.length === 2 && parts.every(Number.isFinite) ? [parts[0], parts[1]] : undefined;
+  const parts = raw.split(/[,;]/).map((s) => (s.trim() ? Number(s) : NaN));
+  if (parts.length === 2 && parts.every(Number.isFinite)) return [parts[0], parts[1]];
+  env.addProblem(`<cs-plot> ${attr}="${raw}": expected "lo, hi"`);
+  return undefined;
 }
 
 function resolveColumnsPlot(
@@ -537,19 +551,18 @@ function resolveColumnsPlot(
   const data = env.getData();
   const source = saved?.kind ?? (el.getAttribute('source') === 'parametric' ? 'parametric' : 'integral');
   let xname = '';
-  let ynames: string[] = [];
+  const ynames = saved?.y?.length ? saved.y : splitList(el.getAttribute('y') ?? '').filter(Boolean);
   let getSeries: (col: string) => number[] | null;
+  // Before the first solve, having no results yet is not a problem of the page
+  const noResults = (what: string) => {
+    if (env.currentStatus().state !== 'unsolved') env.addProblem(`<cs-plot>: the model has no ${what}`);
+    return null;
+  };
 
   if (source === 'parametric') {
     const param = data?.parametric;
-    if (!param || param.runs.length === 0) {
-      env.addProblem('<cs-plot>: the model has no parametric study results');
-      return null;
-    }
+    if (!param || param.runs.length === 0) return noResults('parametric study results');
     xname = saved?.x || el.getAttribute('x') || param.sweep[0] || '';
-    ynames = saved?.y?.length
-      ? saved.y
-      : (el.getAttribute('y') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     const findKey = (name: string) => {
       const lc = name.toLowerCase();
       return Object.keys(param.runs[0] ?? {}).find((k) => k.toLowerCase() === lc);
@@ -559,14 +572,8 @@ function resolveColumnsPlot(
       return k ? param.runs.map((r) => r[k]) : null;
     };
   } else {
-    if (!data?.integral) {
-      env.addProblem('<cs-plot>: the model has no integral table');
-      return null;
-    }
+    if (!data?.integral) return noResults('integral table');
     xname = saved?.x || el.getAttribute('x') || data.integral.var;
-    ynames = saved?.y?.length
-      ? saved.y
-      : (el.getAttribute('y') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     getSeries = (col) => env.getColumn(col) ?? null;
   }
 
@@ -592,13 +599,15 @@ function resolveColumnsPlot(
 
   const xu = el.getAttribute('x-unit') ?? saved?.xUnit;
   const yu = el.getAttribute('y-unit') ?? saved?.yUnit;
-  const xscale = unitScale(env.unitsOf(xname), xu, xname, env.addProblem);
-  const yscale = unitScale(env.unitsOf(ynames[0]), yu, ynames[0], env.addProblem);
+  const x = unitScale(env.unitsOf(xname), xu, xname, env.addProblem);
+  const xscale = x.scale;
+  const ys = ynames.map((n) => unitScale(env.unitsOf(n), yu, n, env.addProblem));
+  const sameUnit = ys.every((y) => y.unit === ys[0].unit);
 
   const series = ynames.map((n, j) => ({
     name: n,
     x: xRaw.map((v) => v * xscale),
-    y: yRaws[j].map((v) => v * yscale),
+    y: yRaws[j].map((v) => v * ys[j].scale),
     cls: `cs-s${j}`,
   }));
 
@@ -628,14 +637,16 @@ function resolveColumnsPlot(
   const indepVar = source === 'integral' ? env.getIntegralVar() : (data?.parametric?.sweep[0]?.toLowerCase() ?? null);
   return {
     title: el.getAttribute('title') || saved?.title || '',
-    xlabel: axisLabel(xname, xu || env.unitsOf(xname)),
-    ylabel: axisLabel(ynames.join(', '), yu || env.unitsOf(ynames[0])),
+    xlabel: axisLabel(xname, x.unit),
+    ylabel: sameUnit
+      ? axisLabel(ynames.join(', '), ys[0].unit)
+      : ynames.map((n, j) => axisLabel(n, ys[j].unit)).join(', '),
     logx: el.hasAttribute('log-x') || !!saved?.logX,
     logy: el.hasAttribute('log-y') || !!saved?.logY,
-    xRange: parseRangeAttr(el, 'x-range'),
-    yRange: parseRangeAttr(el, 'y-range'),
+    xRange: parseRangeAttr(el, 'x-range', env),
+    yRange: parseRangeAttr(el, 'y-range', env),
     xscale,
-    yscale,
+    yscale: ys[0].scale,
     series,
     bands,
     cursor: hasCursor ? { x: xname, y: ynames[0], vertical: xname.toLowerCase() === indepVar } : null,

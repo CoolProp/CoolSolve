@@ -20,6 +20,8 @@ export interface PlayerState {
   lastVarName: string | null;
   listeners: Set<(ev: { t: number; playing: boolean; source: 'integral' | 'parametric' }) => void>;
   elements: Set<HTMLElement>;
+  /** The keyboard and the frame loop are bound once per page, not once per `<cs-player>`. */
+  bound: boolean;
 }
 
 export function createPlayerState(): PlayerState {
@@ -36,6 +38,7 @@ export function createPlayerState(): PlayerState {
     lastVarName: null,
     listeners: new Set(),
     elements: new Set(),
+    bound: false,
   };
 }
 
@@ -78,8 +81,12 @@ export function setupPlayer(
   env: RuntimeEnv,
   controller: { play: () => void; pause: () => void; seek: (t: number) => void },
 ): void {
-  state.elements.add(el);
   const srcAttr = el.getAttribute('source') === 'parametric' ? 'parametric' : 'integral';
+  if (state.elements.size > 0 && state.source !== srcAttr) {
+    env.addProblem('<cs-player>: one source per page');
+    return;
+  }
+  state.elements.add(el);
   state.source = srcAttr;
   state.duration = +(el.getAttribute('duration') ?? 10) || 10;
   state.realtime = el.hasAttribute('realtime');
@@ -123,29 +130,13 @@ export function setupPlayer(
     return axis;
   };
 
-  const axis0 = syncBounds(false);
-  if (!axis0) {
+  if (!syncBounds(false)) {
+    // Results which appear later change the shape of the data: the runtime then reloads the page
     el.innerHTML = `<span class="cs-muted">No ${state.source} data: nothing to animate.</span>`;
-    env.addDataListener(() => {
-      if (syncBounds(true)) setupPlayerControls(el, state, env, controller, getAxis, syncBounds);
-    });
     return;
   }
 
   setupPlayerControls(el, state, env, controller, getAxis, syncBounds);
-}
-
-let rafStarted = false;
-const rafCallbacks: ((now: number) => void)[] = [];
-
-function ensureRafLoop(): void {
-  if (rafStarted) return;
-  rafStarted = true;
-  const loop = (now: number) => {
-    for (const cb of rafCallbacks) cb(now);
-    requestAnimationFrame(loop);
-  };
-  requestAnimationFrame(loop);
 }
 
 function setupPlayerControls(
@@ -185,11 +176,9 @@ function setupPlayerControls(
     controller.seek(x[k]);
   };
 
-  let lastTs: number | null = null;
   const toggle = () => {
     if (state.playing) controller.pause();
     else controller.play();
-    lastTs = null;
   };
 
   el.addEventListener('click', (e) => {
@@ -217,26 +206,13 @@ function setupPlayerControls(
     state.loop = loopBox.checked;
   });
 
-  document.addEventListener('keydown', (e) => {
-    const tag = (e.target as HTMLElement | null)?.tagName ?? '';
-    if (/^(INPUT|SELECT|TEXTAREA)$/.test(tag)) return;
-    if (e.key === ' ') {
-      e.preventDefault();
-      toggle();
-    } else if (e.key === 'ArrowRight') {
-      controller.pause();
-      step(1);
-    } else if (e.key === 'ArrowLeft') {
-      controller.pause();
-      step(-1);
-    } else if (e.key === 'Home') {
-      controller.seek(state.t0);
-    }
-  });
-
-  env.addDataListener(() => {
-    syncBounds(true);
-  });
+  if (!state.bound) {
+    state.bound = true;
+    bindPlayback(state, env, controller, toggle, step);
+    env.addDataListener(() => {
+      syncBounds(true);
+    });
+  }
 
   env.addUpdater(() => {
     const axis = getAxis();
@@ -252,7 +228,40 @@ function setupPlayerControls(
     }
   });
 
-  rafCallbacks.push((now) => {
+  if (el.hasAttribute('autoplay')) state.playing = true;
+}
+
+/** Keyboard shortcuts and frame loop of the page. */
+function bindPlayback(
+  state: PlayerState,
+  env: RuntimeEnv,
+  controller: { pause: () => void; seek: (t: number) => void },
+  toggle: () => void,
+  step: (dir: number) => void,
+): void {
+  document.addEventListener('keydown', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(target?.tagName ?? '')) return;
+    if (e.key === ' ') {
+      // Space presses a focused button or link; on the player's own buttons it stays play / pause
+      const pressable = target?.closest('button, a[href], summary, [role=button], [contenteditable]');
+      if (pressable && !pressable.closest('cs-player')) return;
+      e.preventDefault();
+      toggle();
+    } else if (e.key === 'ArrowRight') {
+      controller.pause();
+      step(1);
+    } else if (e.key === 'ArrowLeft') {
+      controller.pause();
+      step(-1);
+    } else if (e.key === 'Home') {
+      controller.seek(state.t0);
+    }
+  });
+
+  let lastTs: number | null = null;
+  const loop = (now: number) => {
     if (state.playing && Number.isFinite(state.t0) && Number.isFinite(state.t1) && state.t1 > state.t0) {
       if (lastTs !== null) {
         const dtSec = Math.min(0.2, (now - lastTs) / 1000);
@@ -272,10 +281,9 @@ function setupPlayerControls(
     } else {
       lastTs = null;
     }
-  });
-  ensureRafLoop();
-
-  if (el.hasAttribute('autoplay')) state.playing = true;
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
 }
 
 export function makePlayerController(state: PlayerState, onSeek: () => void): PlayerController {

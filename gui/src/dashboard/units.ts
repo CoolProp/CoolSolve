@@ -30,10 +30,9 @@ export function canonicalUnit(u: string | null | undefined): string {
   if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1).trim();
   if (!s) return '-';
   s = s.replace(/³/g, '^3').replace(/²/g, '^2');
-  s = s.replace(/^cm\^3$/i, 'cm3');
-  s = s.replace(/J\/\(kg[·*\-\s]K\)/g, 'J/kg-K').replace(/J\/kg\/K/g, 'J/kg-K');
-  s = s.replace(/kJ\/\(kg[·*\-\s]K\)/g, 'kJ/kg-K').replace(/kJ\/kg\/K/g, 'kJ/kg-K');
-  return s;
+  s = s.replace(/^cm\^3$/i, 'cm3').replace(/^(°C|degC)$/, 'C').replace(/^l$/, 'L');
+  // J/kg·K, J/(kg*K), J/kg/K and their kJ forms
+  return s.replace(/J\/(?:\(kg[·*\-\s]K\)|kg[·*/]K)/g, 'J/kg-K');
 }
 
 /** Format a unit string for human display (`m^3` → `m³`, `cm3` → `cm³`, `-` → empty). */
@@ -46,23 +45,22 @@ export function prettyUnit(u: string | null | undefined): string {
 }
 
 /**
- * Compute the multiplicative factor from model unit `from` to display unit `to`.
- * Records a binding problem if no built-in conversion exists.
+ * Factor from the model unit `from` to the display unit `to`, and the unit of the scaled number:
+ * `from` when there is no conversion (also recorded as a binding problem).
  */
 export function unitScale(
   from: string | null | undefined,
   to: string | null | undefined,
   name: string,
   addProblem: (msg: string) => void,
-): number {
-  if (!to) return 1;
+): { scale: number; unit: string } {
+  const own = from ?? '';
+  if (!to) return { scale: 1, unit: own };
   const cFrom = canonicalUnit(from);
   const cTo = canonicalUnit(to);
-  if (cTo === cFrom) return 1;
-  const s = UNIT_SCALE[`${cFrom}>${cTo}`];
-  if (s === undefined) {
-    addProblem(`unit "${to}" of ${name}: no conversion from "${from || 'no unit'}" (use scale="…")`);
-    return 1;
-  }
-  return s;
+  if (cTo === cFrom) return { scale: 1, unit: to };
+  const scale = UNIT_SCALE[`${cFrom}>${cTo}`];
+  if (scale !== undefined) return { scale, unit: to };
+  addProblem(`unit "${to}" of ${name}: no conversion from "${from || 'no unit'}" (use scale="…")`);
+  return { scale: 1, unit: own };
 }
