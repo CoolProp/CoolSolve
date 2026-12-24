@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { SolveResponse, ParseError, SolvedVariable, VariableInfo, SavedParametricStudy, UserUnitOverride, LookupTableInfo, IntegralTableData, IncludeInfo, DiagramDefinition, DiagramsDocument, DashboardInfo, SavedPlotSpec } from '../api/types';
+import type { SolveResponse, ParseError, SolvedVariable, VariableInfo, SavedParametricStudy, UserUnitOverride, LookupTableInfo, IntegralTableData, IncludeInfo, DiagramDefinition, DiagramsDocument, DashboardInfo, SavedPlotSpec, InputRewriteChange } from '../api/types';
 import type { WritableFileHandle } from '../utils/filePersistence';
 
 /** The diagram definitions of a model that has none (utils/diagrams.ts). */
@@ -38,6 +38,12 @@ interface ModelState {
    *  can label the spinner accordingly. */
   deepSearchRunning: boolean;
   lastResult: SolveResponse | null;
+  /** The code of the last result: a dashboard shows its results as stale when the editor differs. */
+  resultCode: string;
+  /** The last dashboard action that failed: the dashboard hides the Console that reports it. */
+  actionError: string;
+  /** Value each input had before a dashboard first changed it, per dashboard (for Reset inputs). */
+  inputOriginals: Record<string, Record<string, number | string>>;
   solvedVariables: SolvedVariable[];
 
   // Parametric studies (saved results)
@@ -87,7 +93,14 @@ interface ModelState {
   setSolving: (solving: boolean) => void;
   setTryHarderAvailable: (available: boolean) => void;
   setDeepSearchRunning: (running: boolean) => void;
-  setSolveResult: (result: SolveResponse) => void;
+  /** `code` is the code that was solved; left out when the result of a loaded model is read. */
+  setSolveResult: (result: SolveResponse, code?: string) => void;
+  setActionError: (message: string) => void;
+  /** Keep the old literals of the inputs a dashboard changes, the first time each is changed. */
+  recordInputOriginals: (dashboard: string, changed: InputRewriteChange[]) => void;
+  clearInputOriginals: (dashboard: string) => void;
+  /** Make the dashboards read their data again. */
+  bumpSolveRevision: () => void;
   setSolvedVariables: (vars: SolvedVariable[]) => void;
   setSol: (sol: string) => void;
   setCanGoBack: (canGoBack: boolean) => void;
@@ -151,6 +164,9 @@ export const useModelStore = create<ModelState>((set) => ({
   tryHarderAvailable: false,
   deepSearchRunning: false,
   lastResult: null,
+  resultCode: '',
+  actionError: '',
+  inputOriginals: {},
   solvedVariables: [],
 
   parametricStudies: [],
@@ -187,7 +203,23 @@ export const useModelStore = create<ModelState>((set) => ({
   setSolving: (solving) => set({ solving }),
   setTryHarderAvailable: (available) => set({ tryHarderAvailable: available }),
   setDeepSearchRunning: (running) => set({ deepSearchRunning: running }),
-  setSolveResult: (result) => set((s) => ({ lastResult: result, solveRevision: s.solveRevision + 1 })),
+  setSolveResult: (result, code) =>
+    set((s) => ({ lastResult: result, resultCode: code ?? s.resultCode, solveRevision: s.solveRevision + 1 })),
+  setActionError: (actionError) => set({ actionError }),
+  recordInputOriginals: (dashboard, changed) =>
+    set((s) => {
+      const originals = { ...s.inputOriginals[dashboard] };
+      for (const c of changed) {
+        // `old` is the literal of the code: a quoted string or a number
+        if (!(c.name in originals)) {
+          originals[c.name] = c.old.startsWith("'") ? c.old.slice(1, -1) : Number(c.old);
+        }
+      }
+      return { inputOriginals: { ...s.inputOriginals, [dashboard]: originals } };
+    }),
+  clearInputOriginals: (dashboard) =>
+    set((s) => ({ inputOriginals: { ...s.inputOriginals, [dashboard]: {} } })),
+  bumpSolveRevision: () => set((s) => ({ solveRevision: s.solveRevision + 1 })),
   setSolvedVariables: (vars) => set({ solvedVariables: vars }),
   setSol: (sol) => set({ sol }),
   setCanGoBack: (canGoBack) => set({ canGoBack }),
@@ -195,11 +227,11 @@ export const useModelStore = create<ModelState>((set) => ({
     set((state) => ({ consoleLines: [...state.consoleLines, line] })),
   clearConsole: () => set({ consoleLines: [] }),
   loadFile: (path, eescode, initials, sol, conf, modelName, libraryId) =>
-    set((s) => ({ filePath: path, fileHandle: null, eescode, initials, sol, conf, dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), activeDiagramIndex: 0, diagramsEdits: 0, savedPlots: [], dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
+    set((s) => ({ filePath: path, fileHandle: null, eescode, initials, sol, conf, dirty: false, lastResult: null, resultCode: eescode, actionError: '', inputOriginals: {}, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), activeDiagramIndex: 0, diagramsEdits: 0, savedPlots: [], dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
   clearModel: () =>
-    set((s) => ({ filePath: '', modelName: '', fileHandle: null, libraryId: '', eescode: '', initials: '', sol: '', conf: '', dirty: false, lastResult: null, solvedVariables: [], consoleLines: [], parseErrors: [], equationCount: 0, variableCount: 0, isSquare: true, parametricStudies: [], parsedVariables: [], includes: [], userUnitOverrides: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), activeDiagramIndex: 0, diagramsEdits: 0, savedPlots: [], dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
+    set((s) => ({ filePath: '', modelName: '', fileHandle: null, libraryId: '', eescode: '', initials: '', sol: '', conf: '', dirty: false, lastResult: null, resultCode: '', actionError: '', inputOriginals: {}, solvedVariables: [], consoleLines: [], parseErrors: [], equationCount: 0, variableCount: 0, isSquare: true, parametricStudies: [], parsedVariables: [], includes: [], userUnitOverrides: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), activeDiagramIndex: 0, diagramsEdits: 0, savedPlots: [], dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
   addParametricStudy: (study) =>
-    set((state) => ({ parametricStudies: [...state.parametricStudies, study] })),
+    set((state) => ({ parametricStudies: [...state.parametricStudies, study], solveRevision: state.solveRevision + 1 })),
   removeParametricStudy: (id) =>
     set((state) => ({ parametricStudies: state.parametricStudies.filter((s) => s.id !== id) })),
   setParametricStudies: (studies) => set({ parametricStudies: studies }),

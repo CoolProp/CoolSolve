@@ -32,7 +32,20 @@ const FUNCS: Record<string, (...args: number[]) => number> = {
 };
 
 const TOKEN_RE =
-  /\s*(\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+|[A-Za-z_][A-Za-z0-9_$#]*(?:\[\s*-?\d+(?:\s*,\s*-?\d+)*\s*\])?|&&|\|\||[<>!=]=|[-+*/^(),<>!])/g;
+  /\s*((?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_][A-Za-z0-9_$#]*(?:\[\s*-?\d+(?:\s*,\s*-?\d+)*\s*\])?|&&|\|\||[<>!=]=|[-+*/^(),<>!])/g;
+
+/** Split a list of expressions or names at its top-level commas only: `min(y, 10), T[1,2]`. */
+export function splitList(src: string): string[] {
+  const parts = [''];
+  let depth = 0;
+  for (const c of src) {
+    if (c === '(' || c === '[') depth++;
+    else if (c === ')' || c === ']') depth--;
+    if (c === ',' && depth === 0) parts.push('');
+    else parts[parts.length - 1] += c;
+  }
+  return parts.map((s) => s.trim());
+}
 
 /** Compile an expression string into an evaluator and list of referenced variable names. */
 export function compileExpression(src: string): CompiledExpression {

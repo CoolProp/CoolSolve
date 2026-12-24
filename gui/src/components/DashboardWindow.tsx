@@ -13,8 +13,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, RefreshCw, CornerDownLeft, ExternalLink } from 'lucide-react';
 import { api } from '../api/client';
 import { adoptTabSession } from '../api/session';
+import { useModelStore } from '../stores/modelStore';
 import { useUIStore } from '../stores/uiStore';
 import { runFallbackSolve } from '../utils/sessionActions';
+import { toErrMsg } from '../utils/errors';
 import {
   broadcastSessionMessage,
   getSessionChannel,
@@ -129,6 +131,10 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
       if (!m || m.from === WINDOW_ID) return;
       switch (m.type) {
         case 'owner':
+          // A new editor window (or a reloaded one) does not know about this pop-up
+          if (ownerWindowIdRef.current !== m.from && !error) {
+            broadcastSessionMessage(sessionId, { type: 'popup-opened', from: WINDOW_ID, dashboard: name });
+          }
           ownerWindowIdRef.current = m.from;
           setEditorOpen(true);
           setStatus((prev) => ({ ...prev, editor: 'open' }));
@@ -161,11 +167,17 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
         case 'code-changed':
           setDataVersion((v) => v + 1);
           break;
+        case 'model-changed':
+          // Same name, other model: title and page are read again
+          window.location.reload();
+          break;
       }
     };
 
     ch.addEventListener('message', onMessage);
-    broadcastSessionMessage(sessionId, { type: 'popup-opened', from: WINDOW_ID, dashboard: name });
+    if (!error) {
+      broadcastSessionMessage(sessionId, { type: 'popup-opened', from: WINDOW_ID, dashboard: name });
+    }
     broadcastSessionMessage(sessionId, { type: 'who-owns', from: WINDOW_ID });
 
     // If no owner replies within 350 ms, mark editor closed so the user sees the status
@@ -191,7 +203,7 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
       window.removeEventListener('pagehide', onPageHide);
       ch.removeEventListener('message', onMessage);
     };
-  }, [sessionId, name]);
+  }, [sessionId, name, error]);
 
   // Forward a message to the editor owner and wait up to 500 ms for `ack`
   const forwardToOwner = useCallback((msg: SessionChannelMessage & { id: string }): Promise<boolean> => {
@@ -212,6 +224,12 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
     });
   }, []);
 
+  // A refused action of the pop-up on its own: say so, and put the widgets back on the model
+  const showFallbackError = useCallback((err: unknown) => {
+    setStatus((prev) => ({ ...prev, editor: 'closed', state: 'failed', message: `editor closed: ${toErrMsg(err)}` }));
+    setDataVersion((v) => v + 1);
+  }, []);
+
   const handleAction = useCallback(
     async (action: string) => {
       const acked = await forwardToOwner({
@@ -225,23 +243,33 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
 
       // Fallback without editor window: act directly on the server's last code (§9.4)
       setEditorOpen(false);
-      if (action === 'solve') {
-        await runFallbackSolve(statusRef.current.canTryHarder, {
-          onStatus: (st) => setStatus(st),
-          onSolved: () => setDataVersion((v) => v + 1),
-        });
-      } else if (action === 'stop') {
-        await api.cancelSolve().catch(() => {});
-      } else if (action === 'update-guesses') {
-        await api.updateGuesses().catch(() => {});
-        setStatus((prev) => ({
-          ...prev,
-          editor: 'closed',
-          message: 'editor closed: guesses updated from last solution',
-        }));
+      try {
+        if (action === 'solve') {
+          await runFallbackSolve(statusRef.current.canTryHarder, {
+            onStatus: (st) => setStatus(st),
+            onSolved: () => setDataVersion((v) => v + 1),
+          });
+        } else if (action === 'stop') {
+          await api.cancelSolve();
+        } else if (action === 'update-guesses') {
+          await api.updateGuesses();
+          setStatus((prev) => ({
+            ...prev,
+            editor: 'closed',
+            message: 'editor closed: guesses updated from last solution',
+          }));
+        } else if (action === 'reset-inputs') {
+          const originals = useModelStore.getState().inputOriginals[name] ?? {};
+          if (Object.keys(originals).length === 0) return;
+          await api.rewriteInputs(originals, undefined, true);
+          useModelStore.getState().clearInputOriginals(name);
+          setDataVersion((v) => v + 1);
+        }
+      } catch (err: unknown) {
+        showFallbackError(err);
       }
     },
-    [forwardToOwner, name],
+    [forwardToOwner, name, showFallbackError],
   );
 
   const handleSetInput = useCallback(
@@ -257,12 +285,19 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
       // Fallback without editor window: rewrite the session's code directly on the server (§7.3, §9.4)
       setEditorOpen(false);
       try {
-        await api.rewriteInputs(values, undefined, true);
-      } catch {
-        // Ignore invalid input errors in fallback
+        const res = await api.rewriteInputs(values, undefined, true);
+        useModelStore.getState().recordInputOriginals(name, res.changed);
+        setStatus((prev) => ({
+          ...prev,
+          editor: 'closed',
+          state: 'stale',
+          message: 'editor closed: inputs changed, not solved yet',
+        }));
+      } catch (err: unknown) {
+        showFallbackError(err);
       }
     },
-    [forwardToOwner, name],
+    [forwardToOwner, name, showFallbackError],
   );
 
   const handlePresentation = useCallback(() => {
@@ -274,10 +309,11 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
 
   const handleReload = useCallback(async () => {
     try {
-      await api.getDashboardHtml(name, true);
-      setRevision((r) => r + 1);
-      setDataVersion((v) => v + 1);
-    } catch { /* ignore */ }
+      await api.reloadDashboard(name);
+    } catch (err: unknown) {
+      setStatus((prev) => ({ ...prev, message: `Not re-read from disk: ${toErrMsg(err)}` }));
+    }
+    setRevision((r) => r + 1);
   }, [name]);
 
   const handleShowInMain = useCallback(() => {
@@ -289,9 +325,9 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
   }, [sessionId, name]);
 
   const handleOpenEditor = useCallback(() => {
-    const url = sessionId ? `/?sid=${encodeURIComponent(sessionId)}` : '/';
-    window.open(url, '_blank');
-  }, [sessionId]);
+    // The new window inherits this tab's sessionStorage, hence its session
+    window.open('/?reconnect', '_blank');
+  }, []);
 
   return (
     <div className="dashboard-popup-page" data-theme={theme}>

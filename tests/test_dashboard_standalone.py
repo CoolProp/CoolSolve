@@ -21,18 +21,23 @@ Verifies:
   5. Prototype dashboards (`docs/plans/dashboards/heat_pump.html` and
      `engine.html`) run cleanly with the compiled `coolsolve-dashboard.js`
      runtime and zero binding problems.
+  6. Runtime behaviour on hand-written data, standalone and hosted by a test
+     page (units, lists, player, keyboard, inputs, rebuild on new data).
 
 Usage:
     python3 tests/test_dashboard_standalone.py [path/to/coolsolve]
 """
 
 import asyncio
+import functools
+import http.server
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -134,6 +139,344 @@ class Page:
 
     async def close(self):
         self.reader.cancel()
+
+
+def check_llm_answers(repo_root: Path):
+    """The page pasted from an LLM answer (templates.ts, run by node without a build)."""
+    node = shutil.which("node")
+    if not node:
+        print("  SKIP  LLM answer extraction (node not found)")
+        return
+    page = "<!doctype html>\n<html></html>"
+    answers = [
+        f"CSS first:\n```css\nb {{}}\n```\nand the page:\n```html\n{page}\n```",
+        f"Sure!\n```html\n{page}",
+        f"Here it is:\n{page}",
+        f"```\n{page}\n```",
+        page,
+    ]
+    src = (repo_root / "gui" / "src" / "dashboard" / "templates.ts").as_uri()
+    script = (
+        f"import {{ extractHtmlFromLlmAnswer as f }} from {json.dumps(src)};"
+        f"console.log(JSON.stringify({json.dumps(answers)}.map(f)));"
+    )
+    r = subprocess.run(
+        [node, "--experimental-strip-types", "--input-type=module", "-e", script], capture_output=True, text=True
+    )
+    got = json.loads(r.stdout) if r.returncode == 0 else []
+    check("LLM answer: the HTML page is extracted", got == [page] * len(answers), str(got) + r.stderr[-300:])
+
+
+HOST_PAGE = """<!doctype html><html><body><iframe id="frame" width="1100" height="800"></iframe><script>
+let data, delay;
+const msgs = [];
+const frame = document.getElementById('frame');
+const toFrame = (m) => frame.contentWindow.postMessage({ source: 'coolsolve-host', ...m }, '*');
+const send = (d) => { data = d; toFrame({ type: 'data', data: d }); };
+function open_(page, d, ms) { data = d; delay = ms; msgs.length = 0; frame.src = page; }
+window.addEventListener('message', (e) => {
+  if (!e.data || e.data.source !== 'coolsolve-dashboard') return;
+  msgs.push(e.data);
+  if (e.data.type === 'ready') setTimeout(() => send(data), delay);
+});
+</script></body></html>"""
+
+
+def dashboard_page(body: str) -> str:
+    return (
+        '<!doctype html><html><head><meta charset="utf-8"><meta name="coolsolve-dashboard" content="1"></head><body>'
+        f'{body}<script src="coolsolve-dashboard.js"></script></body></html>'
+    )
+
+
+def data_doc(variables: dict, state: str = "solved", **extra) -> dict:
+    return {"schema": "coolsolve-dashboard-data/1", "status": {"state": state}, "variables": variables, **extra}
+
+
+def var(value, units="", is_input=False) -> dict:
+    rec = {"value": value, "units": units, "input": is_input}
+    if isinstance(value, str):
+        rec["type"] = "string"
+    return rec
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+async def run_runtime_checks(page: Page, dist: Path, folder: Path):
+    """Runtime behaviour on hand-written data: standalone pages, then pages driven by a host."""
+    shutil.copy(dist / "coolsolve-dashboard.js", folder)
+    shutil.copy(dist / "plotly.js", folder)
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(QuietHandler, directory=str(folder))
+    )
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    async def standalone(name: str, body: str, doc: dict):
+        (folder / f"{name}.results.js").write_text(f"window.COOLSOLVE_DATA = {json.dumps(doc)};\n", encoding="utf-8")
+        head = f'<cs-dashboard results="{name}.results.js"></cs-dashboard><script src="plotly.js"></script>'
+        (folder / f"{name}.html").write_text(dashboard_page(head + body), encoding="utf-8")
+        await page.goto(f"{base}/{name}.html")
+        await page.wait_for("document.documentElement.classList.contains('cs-standalone')")
+        await asyncio.sleep(0.15)
+
+    problems = "[...document.querySelectorAll('.cs-problems li')].map(e => e.textContent)"
+    try:
+        # Values, units, names and bindings
+        doc = data_doc(
+            {
+                "y": var(40, "C"),
+                "c_p": var(1200, "J/kg-K"),
+                "T|max": var(7),
+                "R$": var("R245fa"),
+                "T[1,2]": var(3, "C"),
+                "P": var(500000, "Pa"),
+            },
+            integral={
+                "var": "t",
+                "units": {"t": "s", "P": "Pa", "Tb": "C", "gap": ""},
+                "columns": {
+                    "t": [1.0, 10.0, 100.0],
+                    "P": [100000.0, 200000.0, 300000.0],
+                    "Tb": [20.0, 25.0, 30.0],
+                    "gap": [10.0, None, 30.0],
+                },
+            },
+        )
+        await standalone(
+            "bindings",
+            '<cs-value id="k" name="y" unit="K"></cs-value><cs-value id="degc" name="y" unit="degC"></cs-value>'
+            '<cs-value id="cp" name="c_p" unit="kJ/kg·K"></cs-value><cs-value id="odd" name="T|max"></cs-value>'
+            '<cs-value id="num" expr=".5e-3*2000"></cs-value><cs-value id="gap" name="gap"></cs-value>'
+            '<svg width="100" height="100"><text id="fluid" data-cs-value="R$">?</text>'
+            '<rect id="a" data-cs-translate="min(y, 10), 5"/><rect id="b" data-cs-translate="T[1,2], 0"/></svg>'
+            '<cs-plot id="yy" x="t" y="P, Tb" y-unit="bar" x-range="0; 120"></cs-plot>'
+            '<cs-plot id="log" x="t" y="gap" log-x band-x="10; 20" band-label="boil"></cs-plot>'
+            '<cs-player></cs-player>',
+            doc,
+        )
+        got = await page.eval(
+            """(() => {
+              const q = (s) => document.querySelector(s);
+              const text = (id) => q('#' + id + ' .cs-num').textContent;
+              const unit = (id) => q('#' + id + ' .cs-unit')?.textContent;
+              window.CoolSolve.player.seek(10);
+              const yy = q('#yy .js-plotly-plot'), log = q('#log .js-plotly-plot');
+              return {
+                units: [unit('k'), text('k'), unit('cp'), text('cp')],
+                odd: text('odd'), num: text('num'), gap: text('gap'),
+                fluid: q('#fluid').textContent,
+                tr: [q('#a').getAttribute('transform'), q('#b').getAttribute('transform')],
+                temp: yy.data[1].y, pres: yy.data[0].y,
+                ytitle: yy.layout.yaxis.title.text, xrange: yy.layout.xaxis.range,
+                gapTrace: log.data[0].y.map((v) => Number.isNaN(v)),
+                decades: log._fullLayout.xaxis.range,
+              };
+            })()"""
+        )
+        probs = await page.eval(problems)
+        check(
+            "units: an unconvertible unit keeps the model's one; degC and kJ/kg·K are known",
+            got["units"] == ["C", "40", "kJ/kg·K", "1.2"] and len(probs) == 2 and '"K" of y' in probs[0] and '"bar" of Tb' in probs[1],
+            f"{got['units']} {probs}",
+        )
+        check("name= is one variable, whatever its characters; .5e-3 is a number", [got["odd"], got["num"]] == ["7", "1"], str(got))
+        check("data-cs-value shows a string variable", got["fluid"] == "R245fa", got["fluid"])
+        check(
+            "lists are split at top-level commas only",
+            got["tr"] == ["translate(10 5)", "translate(3 0)"],
+            str(got["tr"]),
+        )
+        check(
+            "non-finite integral cells are gaps, not zeros",
+            got["gap"] == "—" and got["gapTrace"] == [False, True, False],
+            f"{got['gap']} {got['gapTrace']}",
+        )
+        check(
+            "y-unit converts each column by its own unit",
+            got["temp"] == [20, 25, 30] and [round(p, 9) for p in got["pres"]] == [1, 2, 3] and got["ytitle"] == "P [bar], Tb [C]",
+            f"{got['temp']} {got['pres']} {got['ytitle']}",
+        )
+        check("x-range accepts \"lo; hi\"", got["xrange"] == [0, 120], str(got["xrange"]))
+        check("band label on a log axis keeps the range", got["decades"][1] < 5, str(got["decades"]))
+
+        # Placement, player, keyboard, layout helper
+        await page.set_viewport(600, 400)
+        await standalone(
+            "stage",
+            '<div><cs-stage id="s1" width="1000" height="500" fit="contain">'
+            '<div id="p" x="100" y="100" anchor="center" style="width:40px;height:40px"></div>'
+            '<div id="r" x="100" y="100" anchor="center" style="width:40px;height:40px" data-cs-rotate="0*th"></div>'
+            '</cs-stage></div>'
+            '<cs-input name="N" widget="number" label="n"></cs-input>',
+            data_doc({"th": var(30), "N": var(1500, "rpm", True)}),
+        )
+        anchored = await page.eval(
+            "['p', 'r'].map(i => Math.round(document.getElementById(i).getBoundingClientRect().left))"
+        )
+        check("a transform binding keeps the anchor of a placed element", anchored[0] == anchored[1], str(anchored))
+        small = await page.eval("+document.getElementById('s1').dataset.scale")
+        await page.set_viewport(1400, 900)
+        big = await page.eval("+document.getElementById('s1').dataset.scale")
+        check("fit=contain stage grows again in an auto-height parent", big > 1.2 > small, f"{small} -> {big}")
+        sides = await page.eval(
+            "[document.querySelector('cs-input input').getBoundingClientRect().right,"
+            " document.querySelector('cs-input .cs-unit').getBoundingClientRect().left]"
+        )
+        check("the number box of <cs-input> does not cover its unit", sides[0] <= sides[1], str(sides))
+        await page.set_viewport(1400, 300)
+        await standalone(
+            "padded",
+            '<div style="padding:10px"><h1>Title</h1><cs-stage width="1000" height="500" fit="contain"></cs-stage></div>',
+            data_doc({}),
+        )
+        height = await page.eval("document.querySelector('cs-stage').getBoundingClientRect().height")
+        check("fit=contain stage fits a short window", 100 < height <= 300, str(height))
+        await page.set_viewport(1280, 900)
+
+        integral = {"var": "t", "units": {"t": "s"}, "columns": {"t": [0.0, 100.0]}}
+        await standalone(
+            "players",
+            '<cs-player realtime></cs-player><cs-player realtime></cs-player><button id="btn">b</button>'
+            '<cs-stage width="100" height="50"><cs-value x="10" y="10" name="t"></cs-value></cs-stage>',
+            data_doc({"t": var(0, "s")}, integral=integral),
+        )
+        space = "document.querySelector('%s').dispatchEvent(new KeyboardEvent('keydown', {key: ' ', bubbles: true, cancelable: true}))"
+        not_prevented = await page.eval(space % "#btn")
+        playing = await page.eval("window.CoolSolve.player.playing")
+        check("Space on a focused button is left to the button", not_prevented and not playing, f"{not_prevented} {playing}")
+        await page.eval(space % "body")
+        t0 = await page.eval("window.CoolSolve.player.t")
+        await asyncio.sleep(0.8)
+        t1 = await page.eval("window.CoolSolve.player.t")
+        check(
+            "two players: one keyboard handler and one clock",
+            await page.eval("window.CoolSolve.player.playing") and 0.4 < t1 - t0 < 1.3,
+            f"advance={t1 - t0}",
+        )
+        tips = await page.eval(
+            """(() => {
+              location.hash = '';
+              document.dispatchEvent(new KeyboardEvent('keydown', {key: 'l', bubbles: true}));
+              const drag = () => {
+                const el = document.querySelector('.cs-placed');
+                el.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+                el.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
+                return document.querySelector('.cs-layout-tip').textContent;
+              };
+              document.execCommand = () => true;
+              const ok = drag();
+              document.execCommand = () => false;
+              return [ok, drag()];
+            })()"""
+        )
+        check(
+            "layout helper says 'copied' only when the copy worked",
+            tips[0].endswith("— copied") and tips[1].endswith("— select and copy"),
+            str(tips),
+        )
+
+        # ---- hosted pages: the test is the host
+        (folder / "host.html").write_text(HOST_PAGE, encoding="utf-8")
+        await page.goto(f"{base}/host.html")
+        doc_of = "frame.contentDocument"
+        api_of = "frame.contentWindow.CoolSolve"
+
+        await page.wait_for("typeof open_ === 'function'")
+
+        async def open_hosted(name: str, body: str, doc: dict, delay: int = 0):
+            (folder / f"{name}.html").write_text(dashboard_page(body), encoding="utf-8")
+            await page.eval(f"open_('{name}.html', {json.dumps(doc)}, {delay})")
+            await page.wait_for(f"frame.contentWindow.location.pathname === '/{name}.html' && "
+                                f"{doc_of}.documentElement?.classList.contains('cs-hosted')")
+            await asyncio.sleep(0.2)
+
+        frame_problems = f"[...{doc_of}.querySelectorAll('.cs-problems li')].map(e => e.textContent)"
+        body = (
+            '<cs-value name="P" unit="bar" decimals="1"></cs-value><cs-input name="P"></cs-input>'
+            '<cs-plot x="t" y="y" cursor></cs-plot><cs-player duration="4"></cs-player>'
+        )
+        unsolved = data_doc({"P": var(500000, "Pa", True), "y": var(0)}, state="unsolved")
+        await open_hosted("first", body, unsolved, delay=900)
+        probs = await page.eval(frame_problems)
+        check("slow host data, before the first solve: no problem badge", probs == [], str(probs))
+
+        solved = data_doc(
+            {"P": var(500000, "Pa", True), "y": var(1)},
+            integral={"var": "t", "units": {"t": "s"}, "columns": {"t": [0.0, 100.0], "y": [1.0, 2.0]}},
+        )
+        await open_hosted("second", body, data_doc({"y": var(0)}, state="unsolved"))
+        await page.eval(f"send({json.dumps(solved)})")
+        await page.wait_for(f"!!{doc_of}.querySelector('.js-plotly-plot') && !!{doc_of}.querySelector('cs-player button')")
+        await asyncio.sleep(0.2)
+        got = await page.eval(
+            f"""[{doc_of}.querySelector('cs-value').textContent, {doc_of}.querySelector('cs-input input').disabled,
+                 {frame_problems}]"""
+        )
+        check(
+            "data of a new shape rebuild the page: units, inputs and problems",
+            got == ["5.0bar", False, []],
+            str(got),
+        )
+        await page.eval(f"{doc_of}.querySelector('.js-plotly-plot').dataset.mark = '1'; send({json.dumps(solved)})")
+        await asyncio.sleep(0.3)
+        await page.eval(f"{api_of}.player.pause(); {doc_of}.querySelector('.cs-play').click()")
+        got = await page.eval(
+            f"[{api_of}.player.playing, {doc_of}.querySelector('.js-plotly-plot').dataset.mark]"
+        )
+        check("player appearing after the first solve: Play plays", got[0] is True, str(got))
+        check("data updates keep the Plotly chart", got[1] == "1", str(got))
+
+        await open_hosted(
+            "inputs",
+            '<cs-input name="Q" widget="number" min="0" max="10"></cs-input>'
+            '<cs-input name="N" widget="select" options="2,4,6"></cs-input>'
+            '<cs-input name="R$" options="R134a,R1234yf"></cs-input>'
+            '<cs-button action="solve">Calculate</cs-button>',
+            data_doc({"Q": var(5, "", True), "N": var(4, "", True), "R$": var("R245fa", "", True)}),
+        )
+        got = await page.eval(
+            f"""(() => {{
+              const box = {doc_of}.querySelector('input[type=number]');
+              const [n, fluid] = {doc_of}.querySelectorAll('select');
+              box.value = '';
+              box.dispatchEvent(new Event('change'));
+              const before = [n.value, fluid.value];
+              n.value = '6';
+              n.dispatchEvent(new frame.contentWindow.Event('change'));
+              return [box.value, ...before];
+            }})()"""
+        )
+        await asyncio.sleep(0.1)
+        sent = await page.eval("msgs.filter(m => m.type === 'set-input').map(m => m.values)")
+        check("an emptied number box writes nothing into the model", got[0] == "5" and all("Q" not in v for v in sent), f"{got} {sent}")
+        check("a selector shows the model's value, also outside its options", got[1:] == ["4", "R245fa"], str(got))
+        check("a numeric selector sends a number", sent == [{"N": 6}], str(sent))
+
+        await page.eval("toFrame({type: 'status', status: {state: 'failed', canTryHarder: true}})")
+        await asyncio.sleep(0.1)
+        label = await page.eval(f"{doc_of}.querySelector('cs-button button').textContent")
+        check("a labelled solve button turns into Try Harder", label == "Try Harder", label)
+
+        key = (
+            "frame.contentDocument.body.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown',"
+            " {{key: '{}', ctrlKey: {}, bubbles: true, cancelable: true}}))"
+        )
+        await page.eval("msgs.length = 0; toFrame({type: 'status', status: {state: 'solved'}})")
+        await asyncio.sleep(0.1)
+        for k, ctrl in (("F2", "false"), ("Enter", "true"), ("Escape", "false")):
+            await page.eval(key.format(k, ctrl))
+        await page.eval("toFrame({type: 'status', status: {state: 'solving'}})")
+        await asyncio.sleep(0.1)
+        await page.eval(key.format("Escape", "false"))
+        await asyncio.sleep(0.1)
+        actions = await page.eval("msgs.filter(m => m.type === 'action').map(m => m.action)")
+        check("F2, Ctrl+Enter and Escape reach the GUI from a dashboard", actions == ["solve", "solve", "stop"], str(actions))
+    finally:
+        server.shutdown()
 
 
 async def run_browser_checks(
@@ -452,12 +795,17 @@ async def run_browser_checks(
                         res_param = await page.eval("""(() => {
                           const hidden = document.querySelector('[data-item^="cycle/"]').style.display === 'none';
                           const p0 = document.querySelector('.cs-diagram-param-path')?.getAttribute('d') || '';
+                          const state = document.querySelector('.cs-diagram-state');
+                          const x0 = state.getAttribute('cx');
+                          window.CoolSolve.player.seek(10);
+                          const followed = state.getAttribute('cx') !== x0 &&
+                            state.textContent.includes('h[1] = 410000');
                           window.CoolSolve.player.seek(5);
                           const hMid = window.CoolSolve.value('h[1]');
                           const p1 = document.querySelector('.cs-diagram-param-path')?.getAttribute('d') || '';
                           return {
                             probs: document.querySelectorAll('.cs-problems li').length,
-                            hidden, hMid, moved: p0 !== p1 && p1.startsWith('M'),
+                            hidden, hMid, moved: p0 !== p1 && p1.startsWith('M'), followed,
                           };
                         })()""")
                         check(
@@ -465,7 +813,8 @@ async def run_browser_checks(
                             res_param["probs"] == 0
                             and res_param["hidden"]
                             and abs(res_param["hMid"] - 400000) < 1e-6
-                            and res_param["moved"],
+                            and res_param["moved"]
+                            and res_param["followed"],
                             str(res_param),
                         )
 
@@ -504,6 +853,10 @@ async def run_browser_checks(
                                 eng_probs == 0 and eng_phase == "Combustion" and eng_p > 5e6,
                                 f"probs={eng_probs}, phase={eng_phase}, p={eng_p}",
                             )
+
+                if built_rt.is_file():
+                    with tempfile.TemporaryDirectory(prefix="coolsolve_rt_") as td3:
+                        await run_runtime_checks(page, built_rt.parent, Path(td3))
 
                 await page.close()
         finally:
@@ -770,6 +1123,8 @@ def main() -> int:
         ice_out = export_example("ice_engine", "ice_engine.eescode", "engine_piston.html", "ice_engine")
         tank_out = export_example("tank_charging", "tank_charging.eescode", "animated_diagrams.html", "tank_charging")
         orc_out = export_example("orc_r245fa", "orc_r245fa.eescode", "orc_schematic.html", "orc_r245fa")
+
+        check_llm_answers(repo_root)
 
         # 6. Headless Chromium verification
         try:

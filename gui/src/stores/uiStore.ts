@@ -20,7 +20,6 @@ interface UIState {
   setBottomTab: (tab: BottomTab) => void;
   setBottomPanelOpen: (open: boolean) => void;
   toggleBottomPanel: () => void;
-  setBottomPanelMaximized: (max: boolean) => void;
   toggleBottomPanelMaximized: () => void;
   setSplitPosition: (pos: number) => void;
   setDashboardPoppedOut: (name: string, popped: boolean) => void;
@@ -49,7 +48,6 @@ export const useUIStore = create<UIState>((set) => ({
   setBottomTab: (tab) => set({ bottomTab: tab, bottomPanelOpen: true }),
   setBottomPanelOpen: (open) => set((s) => ({ bottomPanelOpen: open, bottomPanelMaximized: open ? s.bottomPanelMaximized : false })),
   toggleBottomPanel: () => set((s) => ({ bottomPanelOpen: !s.bottomPanelOpen, bottomPanelMaximized: false })),
-  setBottomPanelMaximized: (max) => set({ bottomPanelMaximized: max, bottomPanelOpen: true }),
   toggleBottomPanelMaximized: () => set((s) => ({ bottomPanelMaximized: !s.bottomPanelMaximized, bottomPanelOpen: true })),
   setSplitPosition: (pos) => set({ splitPosition: pos }),
   setDashboardPoppedOut: (name, popped) =>

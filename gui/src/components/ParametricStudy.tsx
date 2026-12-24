@@ -22,7 +22,7 @@ import {
   DEFAULT_DARK_PLOT_THEME,
   DEFAULT_LIGHT_PLOT_THEME,
 } from '../plots/figures';
-import { sanitizeRefName, suggestUniqueRefName } from '../utils/diagrams';
+import { sanitizeRefName, suggestUniqueRefName, refNameForSave } from '../utils/diagrams';
 import type {
   VariableInfo,
   SweepVariable,
@@ -30,6 +30,7 @@ import type {
   SavedParametricStudy,
   SavedPlotSpec,
 } from '../api/types';
+import { broadcastSessionMessage, WINDOW_ID } from '../utils/sessionChannel';
 
 // ============================================================================
 // Helpers
@@ -136,6 +137,11 @@ export default function ParametricStudy() {
   const setBottomTab = useUIStore((s) => s.setBottomTab);
   const [savingPlotName, setSavingPlotName] = useState<string | null>(null);
   const addParametricStudy = useModelStore((s) => s.addParametricStudy);
+  // Keep a study, and tell the dashboards of the other windows that the server has new data
+  const keepStudy = useCallback((study: SavedParametricStudy) => {
+    addParametricStudy(study);
+    broadcastSessionMessage(useModelStore.getState().sessionId, { type: 'solved', from: WINDOW_ID });
+  }, [addParametricStudy]);
   const removeParametricStudy = useModelStore((s) => s.removeParametricStudy);
 
   // Sweep configuration
@@ -280,7 +286,7 @@ export default function ParametricStudy() {
                   result,
                   timestamp: Date.now(),
                 };
-                addParametricStudy(study);
+                keepStudy(study);
                 setActiveStudyId(study.id);
               })
               .catch((err) => {
@@ -304,7 +310,7 @@ export default function ParametricStudy() {
                     result,
                     timestamp: Date.now(),
                   };
-                  addParametricStudy(study);
+                  keepStudy(study);
                   setActiveStudyId(study.id);
                 }
               })
@@ -335,7 +341,7 @@ export default function ParametricStudy() {
       setError(err instanceof Error ? err.message : 'Failed to start parametric study');
       setRunning(false);
     }
-  }, [var1Name, var1Min, var1Max, var1Steps, var2Name, var2Min, var2Max, var2Steps, running, addParametricStudy, timeout, updateGuesses]);
+  }, [var1Name, var1Min, var1Max, var1Steps, var2Name, var2Min, var2Max, var2Steps, running, keepStudy, timeout, updateGuesses]);
 
   // ---- Stop parametric study ----
   const handleStop = useCallback(async () => {
@@ -450,7 +456,11 @@ export default function ParametricStudy() {
     if (!activeResult || !plotYVar || savingPlotName === null) return;
     const dim = activeResult.sweepVariables.length;
     const sweepLabel = activeResult.sweepVariables.map((s) => s.name).join('_');
-    const id = sanitizeRefName(savingPlotName, `${plotYVar}_vs_${sweepLabel}`);
+    const id = refNameForSave(
+      sanitizeRefName(savingPlotName, `${plotYVar}_vs_${sweepLabel}`),
+      diagrams.diagrams.map((d) => d.name),
+      savedPlots.map((p) => p.id),
+    );
     const spec: SavedPlotSpec =
       dim === 2
         ? {
@@ -475,7 +485,7 @@ export default function ParametricStudy() {
     upsertSavedPlot(spec);
     setBottomTab(`plot:${id}`);
     addConsoleLine(`>>> Saved parametric plot "${id}" (use <cs-plot ref="${id}"> in dashboards)`);
-  }, [activeResult, plotYVar, plotType, savingPlotName, upsertSavedPlot, setBottomTab, addConsoleLine]);
+  }, [activeResult, plotYVar, plotType, savingPlotName, diagrams.diagrams, savedPlots, upsertSavedPlot, setBottomTab, addConsoleLine]);
 
   // ---- Render ----
   return (

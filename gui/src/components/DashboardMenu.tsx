@@ -25,6 +25,7 @@ import type { DashboardInfo } from '../api/types';
 import { downloadBlob } from '../utils/download';
 import { toErrMsg } from '../utils/errors';
 import { closeDashboardPopup, openDashboardPopup } from '../utils/sessionChannel';
+import { syncEditorCode } from '../utils/sessionActions';
 import AddDashboardModal from './AddDashboardModal';
 
 /** Sanitize a filename stem into a valid dashboard identifier `[A-Za-z0-9_-]+`. */
@@ -99,13 +100,16 @@ export default function DashboardMenu() {
       const assetFiles = files.filter((f) => /\.(svg|png|jpe?g|webp)$/i.test(f.name));
 
       try {
+        await syncEditorCode();  // the check of the server is made against the session's code
         for (const af of assetFiles) {
           await api.putDashboardAsset(af.name, af);
+          setDirty(true);
           addConsoleLine(`>>> Imported dashboard asset: assets/${af.name}`);
         }
         let lastImported = '';
         for (const hf of htmlFiles) {
           const name = sanitizeDashboardName(hf.name);
+          if (dashboards.some((d) => d.name === name) && !window.confirm(`Replace the dashboard "${name}"?`)) continue;
           const html = await hf.text();
           const res = await api.putDashboard(name, html);
           lastImported = name;
@@ -126,7 +130,7 @@ export default function DashboardMenu() {
         addConsoleLine(`>>> ERROR importing dashboard: ${toErrMsg(err)}`);
       }
     },
-    [addConsoleLine, setDirty, setSessionId, setDashboards, bumpDashboardsRevision, setBottomTab],
+    [dashboards, addConsoleLine, setDirty, setSessionId, setDashboards, bumpDashboardsRevision, setBottomTab],
   );
 
   const handleExportStandalone = useCallback(async () => {
@@ -157,6 +161,7 @@ export default function DashboardMenu() {
     if (!activeDashboard) return;
     setOpen(false);
     try {
+      await syncEditorCode();
       const html = await api.getDashboardHtml(activeDashboard.name);
       const rep = await api.checkDashboard(html);
       setBottomTab('console');
@@ -178,6 +183,7 @@ export default function DashboardMenu() {
   const handleDeleteActive = useCallback(async () => {
     if (!activeDashboard) return;
     setOpen(false);
+    if (!window.confirm(`Delete the dashboard "${activeDashboard.name}"?`)) return;
     try {
       closeDashboardPopup(activeDashboard.name);
       setDashboardPoppedOut(activeDashboard.name, false);

@@ -90,6 +90,16 @@ export interface ContourFigureSpec {
   height?: number;
 }
 
+const themeColors = (t: PlotThemeColors): string[] =>
+  [t.fg, t.muted, t.grid, t.card, t.accent, t.bandColor, ...t.seriesColors];
+
+/** A copy of a figure with the dark theme's colors replaced by the light ones, for white paper. */
+export function toLightFigure<T>(figure: T): T {
+  const lightColors = themeColors(DEFAULT_LIGHT_PLOT_THEME);
+  const light = new Map(themeColors(DEFAULT_DARK_PLOT_THEME).map((c, i) => [c, lightColors[i]]));
+  return JSON.parse(JSON.stringify(figure), (_key, v) => light.get(v) ?? v);
+}
+
 /** Format a number cleanly for hover text and labels. */
 export function formatPlotNumber(val: number): string {
   if (!Number.isFinite(val)) return '—';
@@ -155,9 +165,10 @@ export function buildLineFigure(
       line: { width: 0 },
       layer: 'below',
     });
-    if (b.label) {
+    // On a log axis, Plotly places shapes by value but annotations by log10(value)
+    if (b.label && !(spec.logX && b.x0 <= 0)) {
       annotations.push({
-        x: b.x0,
+        x: spec.logX ? Math.log10(b.x0) : b.x0,
         y: 1,
         xref: 'x',
         yref: 'paper',

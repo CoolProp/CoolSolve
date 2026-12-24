@@ -39,6 +39,41 @@ declare global {
   }
 }
 
+/**
+ * What the page is built from: names, units, kinds, tables and plots, not the values. Data of another
+ * shape (first solve, model edited) need a new build.
+ */
+function dataShape(d: DashboardData): string {
+  return JSON.stringify([
+    Object.entries(d.variables ?? {})
+      .map(([k, v]) => [k, v.units, v.input, v.type, v.options])
+      .sort(),
+    d.integral && [
+      d.integral.var,
+      Object.keys(d.integral.columns ?? {}).sort(),
+      Object.values(d.integral.columns ?? {}).some((c) => c.length > 0),
+    ],
+    d.parametric && [d.parametric.sweep, Object.keys(d.parametric.runs[0] ?? {}).sort()],
+    Object.entries(d.plots ?? {})
+      .map(([k, p]) => [k, p.kind])
+      .sort(),
+  ]);
+}
+
+/** JSON has no NaN: a non-finite cell arrives as null, which arithmetic would read as 0. */
+function restoreNaN(d: DashboardData): void {
+  for (const col of Object.values(d.integral?.columns ?? {})) {
+    col.forEach((v, i) => {
+      if (v === null) col[i] = NaN;
+    });
+  }
+  for (const run of d.parametric?.runs ?? []) {
+    for (const k of Object.keys(run)) {
+      if (run[k] === null) run[k] = NaN;
+    }
+  }
+}
+
 function initRuntime(): void {
   let data: DashboardData | null = null;
   let hosted = false;
@@ -46,7 +81,8 @@ function initRuntime(): void {
   let lookup = new Map<string, VariableRecord>();
   let columns = new Map<string, number[]>();
   let integralVar: string | null = null;
-  let built = false;
+  let builtShape: string | null = null;
+  let noResults = '';
   let autosolveTimer: number | null = null;
 
   const updaters: (() => void)[] = [];
@@ -354,6 +390,13 @@ function initRuntime(): void {
   }
 
   function start(d: DashboardData): void {
+    const shape = dataShape(d);
+    if (builtShape !== null && shape !== builtShape) {
+      // The reloaded page posts `ready` again and is built once with the new data
+      location.reload();
+      return;
+    }
+    restoreNaN(d);
     data = d;
     lookup = new Map(Object.entries(data.variables ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
     columns = new Map(
@@ -361,8 +404,8 @@ function initRuntime(): void {
     );
     integralVar = data.integral ? data.integral.var.toLowerCase() : null;
 
-    if (!built) {
-      built = true;
+    if (builtShape === null) {
+      builtShape = shape;
       for (const s of Array.from(document.querySelectorAll('cs-stage'))) setupStage(s as HTMLElement);
       for (const el of Array.from(document.querySelectorAll('cs-player'))) {
         setupPlayer(el as HTMLElement, playerState, env, playerController);
@@ -402,15 +445,31 @@ function initRuntime(): void {
   window.addEventListener('message', (e: MessageEvent) => {
     const m = e.data as Record<string, unknown> | null;
     if (!m || m.source !== 'coolsolve-host' || e.source !== window.parent) return;
+    // Any message of the host, not only the data (slow to build), stops the standalone fallback
+    hosted = true;
     if (typeof m.theme === 'string') applyThemeSetting(m.theme);
     if (m.type === 'data' && m.data && typeof m.data === 'object') {
-      hosted = true;
+      problems.delete(noResults);
       const incoming = m.data as DashboardData;
       hostStatus = Object.assign({}, hostStatus, incoming.status);
       start(incoming);
-    } else if (m.type === 'status' && hosted && m.status && typeof m.status === 'object') {
+    } else if (m.type === 'status' && m.status && typeof m.status === 'object') {
       hostStatus = Object.assign({}, hostStatus, m.status as Partial<DashboardStatus>);
-      statusChanged();
+      if (data) statusChanged();
+    }
+  });
+
+  // Key events stay in the iframe: forward the solve and stop shortcuts of the GUI
+  document.addEventListener('keydown', (e) => {
+    if (!hosted || e.defaultPrevented) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if ((e.key === 'F2' && !mod && !e.altKey && !e.shiftKey) || (e.key === 'Enter' && mod)) {
+      e.preventDefault();
+      // A value still being typed is sent first
+      if (e.target instanceof HTMLInputElement) e.target.blur();
+      api.action('solve');
+    } else if (e.key === 'Escape' && hostStatus.state === 'solving') {
+      api.action('stop');
     }
   });
 
@@ -437,9 +496,9 @@ function initRuntime(): void {
       if (window.COOLSOLVE_DATA) start(window.COOLSOLVE_DATA);
     };
     s.onerror = () => {
-      addProblem(
-        `no results: ${s.src} not found (open the dashboard from CoolSolve, or export it as a standalone file)`,
-      );
+      if (hosted) return;
+      noResults = `no results: ${s.src} not found (open the dashboard from CoolSolve, or export it as a standalone file)`;
+      addProblem(noResults);
       showProblems();
     };
     document.head.appendChild(s);

@@ -3,13 +3,17 @@
 test_gui_dashboards.py — Headless Chromium end-to-end tests for Phase 2 hosted
 dashboards (sandboxed iframe, postMessage bridge, CSP security, live solve from
 dashboard buttons & SVG actions, pop-up window BroadcastChannel coordination,
-and pop-up fallback after closing the main editor window).
+and pop-up fallback after closing the main editor window), then the editor-side
+behaviour (stop, stale/failed status, maximise, reset, confirmations, CSP of the
+GUI page, model changes seen by a pop-up).
 
 Usage:
     python3 tests/test_gui_dashboards.py --auto
 """
 
 import asyncio
+import contextlib
+import http.server
 import json
 import os
 import shutil
@@ -17,12 +21,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
 
 SERVER_PORT = 18645
 DEVTOOLS_PORT = 18646
+OUTSIDE_PORT = 18647  # stands for an external site
 passed = 0
 failed = 0
 
@@ -127,7 +133,9 @@ class CDPClient:
             for sid in list(reversed(self.iframe_sessions)):
                 try:
                     has_cs = await self.eval(
-                        "typeof window.CoolSolve === 'object' && !!window.CoolSolve.hosted",
+                        # onData calls back at once when the data, built after `ready`, have arrived
+                        "typeof window.CoolSolve === 'object' && window.CoolSolve.hosted && "
+                        "(() => { let d = false; window.CoolSolve.onData(() => { d = true; }); return d; })()",
                         session_id=sid,
                     )
                     if has_cs:
@@ -139,6 +147,314 @@ class CDPClient:
 
     async def close(self):
         self.reader.cancel()
+
+
+# Wraps window.fetch of the editor page: counts the solves asked for, and delays or refuses a route.
+FETCH_HOOK = """{
+window.__solves = 0;
+window.__delay = {};
+window.__refuse = {};
+const realFetch = window.__realFetch || (window.__realFetch = window.fetch);
+window.fetch = async (url, init) => {
+  const path = String(url).replace('/api/v1', '');
+  if (path === '/solve') window.__solves++;
+  if (window.__refuse[path]) return new Response('{"error":"refused by the test"}', {status: 502});
+  const res = await realFetch(url, init);
+  if (window.__delay[path]) await new Promise((r) => setTimeout(r, window.__delay[path]));
+  return res;
+};
+}
+true
+"""
+
+
+@contextlib.asynccontextmanager
+async def open_page(url: str):
+    """A new browser target on `url`, as a CDPClient."""
+    import websockets
+
+    version = f"http://127.0.0.1:{DEVTOOLS_PORT}/json"
+    with urllib.request.urlopen(urllib.request.Request(f"{version}/new?about:blank", method="PUT"), timeout=5) as r:
+        target = json.loads(r.read().decode())
+    async with websockets.connect(target["webSocketDebuggerUrl"], max_size=32 * 1024 * 1024) as ws:
+        page = CDPClient(ws)
+        try:
+            await page.send("Page.enable")
+            await page.send("Runtime.enable")
+            await page.send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True})
+            await page.send("Page.navigate", {"url": url})
+            yield page
+        finally:
+            await page.close()
+            with contextlib.suppress(Exception):
+                urllib.request.urlopen(f"{version}/close/{target['id']}", timeout=5).read()
+
+
+def api(base: str, sid: str, method: str, path: str, body, content_type: str = "application/json"):
+    data = body if isinstance(body, str) else json.dumps(body)
+    req = urllib.request.Request(
+        f"{base}/api/v1{path}", data=data.encode(), method=method,
+        headers={"X-CoolSolve-Session": sid, "Content-Type": content_type},
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.read().decode()
+
+
+def dashboard_html(title: str, body: str) -> str:
+    return (
+        '<!doctype html><html><head><meta name="coolsolve-dashboard" content="1">'
+        f"<title>{title}</title></head><body><cs-dashboard></cs-dashboard><cs-status></cs-status>{body}"
+        '<script src="coolsolve-dashboard.js"></script></body></html>'
+    )
+
+
+EDITOR_VALUE = "window.monaco.editor.getModels()[0].getValue()"
+PILL = "document.querySelector('cs-status .cs-pill')?.textContent"
+
+
+async def test_editor_side(base: str):
+    """The behaviour of the editor window around dashboards, each in its own tab session."""
+    sid = "aabbccddeeff00112233445566778899"
+    code = "T_ev = 5 [C]\neta = 0.7\nL_pipe = 1.50\ny = T_ev + eta + L_pipe\n"
+    main_html = dashboard_html(
+        "Edit test",
+        '<cs-input name="T_ev" min="-20" max="20" step="1"></cs-input><cs-value name="y"></cs-value>'
+        '<cs-button action="solve"></cs-button><cs-button action="stop"></cs-button>'
+        '<cs-button action="reset-inputs"></cs-button>',
+    )
+    outside = []
+
+    class Outside(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            outside.append(self.path)
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", OUTSIDE_PORT), Outside)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    leave_html = dashboard_html(
+        "Leaves",
+        f"<script>window.addEventListener('load', () => setTimeout(() => {{ location.href = "
+        f"'http://127.0.0.1:{OUTSIDE_PORT}/leak'; }}, 300));</script>",
+    )
+    api(base, sid, "PUT", "/files/eescode", {"content": code})
+    api(base, sid, "PUT", "/dashboards/main", main_html, "text/html")
+    api(base, sid, "PUT", "/dashboards/leave", leave_html, "text/html")
+    for pid in ("aa", "bb"):
+        api(base, sid, "PUT", f"/plots/{pid}", {"id": pid, "title": pid, "kind": "integral", "x": "t", "y": ["x"]})
+
+    async def use_session(page):
+        await page.wait_for("!!document.querySelector('.toolbar')")
+        await page.eval(f"sessionStorage.setItem('coolsolve_tab_session', '{sid}'); location.reload(); true")
+        await asyncio.sleep(0.3)
+        await page.wait_for("document.querySelectorAll('.dashboard-tab-btn').length === 2")
+
+    def tab(title):
+        return f"[...document.querySelectorAll('.dashboard-tab-btn')].find(b => b.title === '{title}').click()"
+
+    async def open_dashboard(page):
+        await page.eval(tab("Edit test"))
+        ctx = await page.find_dashboard_session()
+        await page.wait_for("!!document.querySelector('cs-input input')", session_id=ctx)
+        return ctx
+
+    def move(value):
+        return (
+            "{ const i = document.querySelector('cs-input input[type=number]');"
+            f"i.value = '{value}'; i.dispatchEvent(new Event('change', {{bubbles: true}})); }} true"
+        )
+
+    def click(action):
+        return f"document.querySelector('cs-button[action=\"{action}\"] button').click()"
+
+    def type_line(text):
+        return (
+            "{ const m = window.monaco.editor.getModels()[0];"
+            "const n = m.getLineCount(), c = m.getLineMaxColumn(n);"
+            "window.monaco.editor.getEditors()[0].executeEdits('test', [{range: "
+            f"{{startLineNumber: n, startColumn: c, endLineNumber: n, endColumn: c}}, text: {json.dumps(text)}}}]); }} true"
+        )
+
+    try:
+        async with open_page(base + "/") as page:
+            await use_session(page)
+            await page.wait_for("!!window.monaco?.editor?.getEditors()[0]")
+            await page.eval(FETCH_HOOK)
+
+            # The GUI page forbids its frames to leave the server
+            await page.eval(tab("Leaves"))
+            await asyncio.sleep(1.5)
+            check("A dashboard cannot navigate its frame to an external site", not outside, str(outside))
+
+            # Unsaved mark and open mode, on the model as loaded
+            ctx = await open_dashboard(page)
+            await page.eval(
+                "[...document.querySelectorAll('.dashboard-bar-btn')].find(b => b.textContent.includes('Always in window')).click()"
+            )
+            await page.wait_for("!!document.querySelector('.dashboard-bar-btn.active')")
+            html = await page.eval(
+                f"fetch('/api/v1/dashboards/main', {{headers: {{'X-CoolSolve-Session': '{sid}'}}}}).then(r => r.text())"
+            )
+            check("'Always in window' rewrites the file and marks the model unsaved",
+                  'open="window"' in html and await page.eval("document.title.startsWith('* ')"), html[:200])
+
+            await page.eval(click("solve"), ctx)
+            await page.wait_for(PILL + " === 'solved'", session_id=ctx)
+            check("Dashboard solve button asks the server for one solve", await page.eval("window.__solves") == 1)
+
+            await page.eval(move(8), ctx)
+            await page.wait_for(PILL + " === 'stale'", timeout=5.0, session_id=ctx)
+            check("Changing an input without solving shows 'stale'", await page.eval(PILL, ctx) == "stale")
+
+            # Reset touches only what the dashboard changed, also after another tab was shown
+            await page.eval(
+                "{ const m = window.monaco.editor.getModels()[0];"
+                "m.setValue(m.getValue().replace('L_pipe = 1.50', 'L_pipe = 7.25')); } true"
+            )
+            await page.eval("document.querySelectorAll('.bottom-panel-header .tab-btn')[0].click()")
+            ctx = await open_dashboard(page)
+            await page.eval(click("reset-inputs"), ctx)
+            await page.wait_for(EDITOR_VALUE + ".includes('T_ev = 5 [C]')", timeout=5.0)
+            text = await page.eval(EDITOR_VALUE)
+            check("Reset inputs restores the dashboard's inputs and leaves other lines", "L_pipe = 7.25" in text, text)
+            await page.wait_for("document.querySelector('cs-input input[type=number]').value === '5'", session_id=ctx)
+
+            # Text typed while the server rewrites the inputs is kept
+            await page.eval("window.__delay['/inputs'] = 800; true")
+            await page.eval(move(9), ctx)
+            await asyncio.sleep(0.25)
+            await page.eval(type_line("z = 2\n"))
+            await page.wait_for(EDITOR_VALUE + ".includes('T_ev = 9')", timeout=6.0)
+            text = await page.eval(EDITOR_VALUE)
+            check("Text typed while an input change is in flight is kept", "z = 2" in text, text)
+            await page.eval("window.__delay = {}; true")
+
+            # A refused input or solve is shown in the dashboard, and the widget goes back to the model
+            await page.eval("window.__refuse['/inputs'] = true; true")
+            await page.eval(move(3), ctx)
+            await page.wait_for(PILL + " === 'failed'", timeout=5.0, session_id=ctx)
+            await page.wait_for("document.querySelector('cs-input input[type=number]').value === '9'", session_id=ctx)
+            check(
+                "A refused input shows 'failed' and the model's value",
+                await page.eval(PILL, ctx) == "failed"
+                and await page.eval("document.querySelector('cs-input input[type=number]').value", ctx) == "9",
+            )
+            await page.eval("window.__refuse = {'/solve': true}; true")
+            await page.eval(click("solve"), ctx)
+            await page.wait_for(
+                "document.querySelector('cs-status').textContent.includes('refused by the test')",
+                timeout=5.0, session_id=ctx,
+            )
+            check("A failed solve request is reported in the dashboard", await page.eval(PILL, ctx) == "failed")
+            await page.eval("window.__refuse = {}; true")
+
+            # Maximising keeps the editor and the Diagrams tab mounted
+            await page.eval(type_line("w = 3\n"))
+            dbl = "document.querySelector('.bottom-panel-header').dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); true"
+            await page.eval(dbl)
+            await asyncio.sleep(0.2)
+            mounted = await page.eval("!!document.querySelector('.monaco-editor') && !!document.querySelector('.thermo-diagram')")
+            hidden = await page.eval("document.querySelector('.monaco-editor').offsetParent === null")
+            await page.eval(dbl)
+            await asyncio.sleep(0.2)
+            await page.eval("window.monaco.editor.getModels()[0].undo(); true")
+            text = await page.eval(EDITOR_VALUE)
+            check("Maximising only hides the editor, which keeps its undo history",
+                  mounted and hidden and "w = 3" not in text, f"{mounted} {hidden} {text}")
+
+            # Deleting asks first
+            menu_delete = (
+                "document.querySelector('.dashboard-menu-wrap > button').click();"
+                "new Promise(r => setTimeout(r, 200)).then(() => "
+                "document.querySelector('.dashboard-dropdown-item.danger').click())"
+            )
+            await page.eval("window.__asked = ''; window.confirm = (m) => { window.__asked = m; return false; }; true")
+            await page.eval(menu_delete)
+            await asyncio.sleep(0.4)
+            check("Delete asks for confirmation and keeps the dashboard when refused",
+                  "Delete" in await page.eval("window.__asked")
+                  and await page.eval("document.querySelectorAll('.dashboard-tab-btn').length") == 2)
+
+            # A rename cannot take the name of another saved plot
+            await page.eval("[...document.querySelectorAll('.saved-plot-tab-btn')].find(b => b.textContent === 'bb').click()")
+            await page.wait_for("!!document.querySelector('button[title^=\"Rename\"]')")
+            await page.eval("document.querySelector('button[title^=\"Rename\"]').click()")
+            await page.wait_for("!!document.querySelector('.saved-plot-tab input')")
+            await page.eval(
+                "{ const i = document.querySelector('.saved-plot-tab input');"
+                "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, 'aa');"
+                "i.dispatchEvent(new Event('input', {bubbles: true}));"
+                "i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); } true"
+            )
+            await asyncio.sleep(0.5)
+            names = await page.eval("[...document.querySelectorAll('.saved-plot-tab-btn')].map(b => b.textContent).join()")
+            check("Renaming a saved plot to a used name is refused", names == "aa,bb", names)
+
+            # Stop from the dashboard ends a running solve
+            await page.eval(
+                "window.monaco.editor.getModels()[0].setValue("
+                + json.dumps("T_ev = 5 [C]\ny = T_ev\n"
+                             "dxdt = enthalpy(R134a, T=y+x/1000, P=1e5)/1e6 - x\n"
+                             "x = 0 + integral(dxdt, t, 0, 100, 0.0004)\n")
+                + "); true"
+            )
+            ctx = await open_dashboard(page)
+            start = time.monotonic()
+            await page.eval(click("solve"), ctx)
+            await page.wait_for("!document.querySelector('cs-button[action=\"stop\"] button').disabled", session_id=ctx)
+            await asyncio.sleep(0.5)
+            await page.eval(click("stop"), ctx)
+            await page.wait_for(PILL + " !== 'solving'", timeout=20.0, session_id=ctx)
+            took = time.monotonic() - start
+            check("Dashboard Stop ends the running solve", took < 3.0, f"{took:.1f} s")
+
+            # A popped-out dashboard follows the editor: its reload, then New
+            async with open_page(base + "/") as popup:
+                await popup.wait_for("!!document.querySelector('.toolbar')")
+                await popup.eval(
+                    f"sessionStorage.setItem('coolsolve_tab_session', '{sid}');"
+                    "location.href = '/?dashboard=main'; true"
+                )
+                await popup.wait_for("!!document.querySelector('.dashboard-popup-header')")
+                await page.wait_for("!!document.querySelector('.dashboard-popped-placeholder')", timeout=5.0)
+                await page.eval("location.reload(); true")
+                await asyncio.sleep(0.3)
+                await page.wait_for("document.querySelectorAll('.dashboard-tab-btn').length === 2")
+                await page.eval(tab("Edit test"))
+                await page.wait_for("!!document.querySelector('.dashboard-popped-placeholder')", timeout=5.0)
+                check(
+                    "A reloaded editor window learns that the dashboard is popped out",
+                    await page.eval("!!document.querySelector('.dashboard-popped-placeholder')"),
+                )
+
+                await page.eval("document.querySelector('button[title^=\"New model\"]').click()")
+                await popup.wait_for("document.body.textContent.includes('was not found')", timeout=8.0)
+                check(
+                    "Pop-up reloads when the editor replaces the model",
+                    await popup.eval("document.body.textContent.includes('was not found')"),
+                )
+                console_active = await page.eval(
+                    "document.querySelector('.bottom-panel-header .tab-btn.active')?.textContent"
+                )
+                check("New leaves the dashboard tab for the Console", console_active == "Console", str(console_active))
+
+        async with open_page(base + "/?reconnect") as page:
+            await page.wait_for("!!document.querySelector('.toolbar')")
+            await asyncio.sleep(0.5)
+            check("/?reconnect opens the editor on the session", await page.eval("!location.search"))
+
+        # A cookie-session tab that starts empty shows no dashboard of an earlier model
+        async with open_page(base + "/") as page:
+            await page.wait_for("!!document.querySelector('.toolbar')")
+            await asyncio.sleep(0.8)
+            count = await page.eval("document.querySelectorAll('.dashboard-tab-btn').length")
+            check("An empty editor shows no dashboard tab", count == 0, f"tabs={count}")
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 async def run_browser_tests(base: str):
@@ -190,6 +506,7 @@ async def run_browser_tests(base: str):
                 await main.send("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True})
                 await main.send("Page.navigate", {"url": base + "/"})
                 await main.wait_for("!!document.querySelector('.toolbar')")
+                await main.eval(FETCH_HOOK)
 
                 # 1. Dashboard tab & saved diagram tab appear automatically from disk-opened example
                 await main.wait_for("!!document.querySelector('.dashboard-tab-btn')")
@@ -273,13 +590,18 @@ async def run_browser_tests(base: str):
                 # Switch back to dashboard tab and test SVG data-cs-action="solve"
                 await main.eval("document.querySelector('.dashboard-tab-btn').click()")
                 dash_ctx2 = await main.find_dashboard_session()
+                solves = await main.eval("window.__solves")
                 await main.eval(
                     "document.querySelector('svg [data-cs-action=\"solve\"]').dispatchEvent(new MouseEvent('click', {bubbles: true}))",
                     dash_ctx2,
                 )
                 await asyncio.sleep(0.6)
                 state_pill = await main.eval("document.querySelector('cs-status .cs-pill')?.textContent", dash_ctx2)
-                check("SVG data-cs-action='solve' triggers solve", state_pill == "solved", f"pill={state_pill}")
+                check(
+                    "SVG data-cs-action='solve' triggers solve",
+                    await main.eval("window.__solves") == solves + 1 and state_pill == "solved",
+                    f"pill={state_pill}",
+                )
 
                 # 4b. Phase 3: Preset button (data-cs-set="T_ev = -5; T_cond = 55" + solve)
                 # sets TWO inputs as ONE undoable Monaco edit and solves once!
@@ -291,6 +613,7 @@ async def run_browser_tests(base: str):
                     session_id=dash_ctx2,
                 )
                 cop_after = float(await main.eval("document.querySelector('cs-value[name=\"COP\"] .cs-num').textContent", dash_ctx2))
+                await main.wait_for("!!window.monaco?.editor")
                 ed_after = await main.eval("window.monaco.editor.getModels()[0].getValue()")
                 check(
                     "Preset button rewrites T_ev & T_cond preserving [°C]/comments and solves with new COP",
@@ -425,10 +748,15 @@ async def run_browser_tests(base: str):
                     check("Pop-up window connects to editor owner over BroadcastChannel", True)
 
                     # Clicking Solve in pop-up solves through editor window!
+                    solves = await main.eval("window.__solves")
                     await popup.eval("document.querySelector('cs-button[action=\"solve\"] button').click()", pop_ctx)
                     await asyncio.sleep(0.8)
                     pop_cop = await popup.eval("document.querySelector('cs-value[name=\"COP\"] .cs-num').textContent", pop_ctx)
-                    check("Solve button in pop-up works via editor window", float(pop_cop) > 3.0, f"COP={pop_cop}")
+                    check(
+                        "Solve button in pop-up works via editor window",
+                        await main.eval("window.__solves") == solves + 1 and float(pop_cop) > 3.0,
+                        f"COP={pop_cop}",
+                    )
 
                     # 6. Close the main editor window -> pop-up detects owner-gone & still solves on its own!
                     await main.close()
@@ -452,6 +780,8 @@ async def run_browser_tests(base: str):
                     check("Pop-up Solve still succeeds after main window is closed", float(pop_cop2) > 3.0, f"COP={pop_cop2}")
 
                     await popup.close()
+
+            await test_editor_side(base)
         finally:
             proc.terminate()
             try:

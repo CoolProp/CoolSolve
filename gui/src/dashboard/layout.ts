@@ -6,6 +6,17 @@
 
 import { placeChild } from './stage';
 
+/** Selection copy: the sandboxed iframe of the GUI has no access to `navigator.clipboard`. */
+function copyText(text: string): boolean {
+  const area = document.createElement('textarea');
+  area.value = text;
+  document.body.appendChild(area);
+  area.select();
+  const ok = document.execCommand('copy');
+  area.remove();
+  return ok;
+}
+
 export function setupLayoutHelper(): void {
   let on = false;
   const tip = document.createElement('div');
@@ -79,8 +90,7 @@ export function setupLayoutHelper(): void {
       for (const a of ['role', 'tabindex', 'disabled']) copy.removeAttribute(a);
     }
     const tag = copy.outerHTML.replace(/>[\s\S]*$/, '>');
-    tip.textContent = `${tag} — copied`;
-    if (navigator.clipboard) navigator.clipboard.writeText(tag).catch(() => {});
+    tip.textContent = `${tag} — ${copyText(tag) ? 'copied' : 'select and copy'}`;
     console.log('[CoolSolve layout]', tag);
   });
 }

@@ -29,7 +29,7 @@ import {
   DEFAULT_DARK_PLOT_THEME,
   DEFAULT_LIGHT_PLOT_THEME,
 } from '../plots/figures';
-import { sanitizeRefName, suggestUniqueRefName } from '../utils/diagrams';
+import { sanitizeRefName, suggestUniqueRefName, refNameForSave } from '../utils/diagrams';
 
 // ============================================================================
 // Helpers
@@ -171,7 +171,11 @@ export default function IntegralTable() {
 
   const confirmSavePlot = useCallback(async () => {
     if (!table || !plotYVar || savingName === null) return;
-    const id = sanitizeRefName(savingName, `${plotYVar}_vs_${table.integrationVar}`);
+    const id = refNameForSave(
+      sanitizeRefName(savingName, `${plotYVar}_vs_${table.integrationVar}`),
+      diagrams.diagrams.map((d) => d.name),
+      savedPlots.map((p) => p.id),
+    );
     const spec: SavedPlotSpec = {
       id,
       title: `${plotYVar} vs ${table.integrationVar}`,
@@ -184,7 +188,7 @@ export default function IntegralTable() {
     upsertSavedPlot(spec);
     setBottomTab(`plot:${id}`);
     addConsoleLine(`>>> Saved integral plot "${id}" (use <cs-plot ref="${id}"> in dashboards)`);
-  }, [table, plotYVar, savingName, upsertSavedPlot, setBottomTab, addConsoleLine]);
+  }, [table, plotYVar, savingName, diagrams.diagrams, savedPlots, upsertSavedPlot, setBottomTab, addConsoleLine]);
 
   // ---- Export CSV ----
   const handleExport = useCallback(() => {

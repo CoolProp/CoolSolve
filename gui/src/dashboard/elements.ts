@@ -4,7 +4,7 @@
  */
 
 import { parseColormap, sampleColormap } from './colormap';
-import { compileExpression } from './expr';
+import { compileExpression, splitList } from './expr';
 import type { RuntimeEnv } from './types';
 import { prettyUnit, unitScale } from './units';
 
@@ -30,6 +30,12 @@ function compileBinding(src: string, where: string, env: RuntimeEnv): () => numb
   }
 }
 
+/** A `name="…"` attribute is one variable, looked up directly whatever its characters. */
+function bindVariable(name: string, where: string, env: RuntimeEnv): () => number {
+  if (!env.known(name)) env.addProblem(`${where}: unknown variable "${name}"`);
+  return () => env.value(name);
+}
+
 /** Return empty string when an action is currently available, otherwise the tooltip reason. */
 export function actionUnavailableReason(action: string | null, env: RuntimeEnv): string {
   if (!env.isHosted()) return 'Available when the dashboard is opened from the CoolSolve GUI';
@@ -47,19 +53,19 @@ function escapeHtml(s: string): string {
 // ---------------------------------------------------------------- <cs-value>
 
 export function setupValue(el: HTMLElement, env: RuntimeEnv): void {
-  const expr = el.getAttribute('expr');
-  const name = el.getAttribute('name') || expr || '';
-  const where = `<cs-value ${expr ? 'expr' : 'name'}="${name}">`;
-  const rec = expr ? undefined : env.getVar(name);
-  const isStringVar = !expr && rec?.type === 'string';
+  const plain = el.getAttribute('name');
+  const name = plain || el.getAttribute('expr') || '';
+  const where = `<cs-value ${plain ? 'name' : 'expr'}="${name}">`;
+  const rec = plain ? env.getVar(name) : undefined;
+  const isStringVar = rec?.type === 'string';
 
-  const getNum = isStringVar ? () => NaN : compileBinding(name, where, env);
-  const from = el.getAttribute('units') || (expr ? '' : env.unitsOf(name));
+  const getNum = isStringVar ? () => NaN : (plain ? bindVariable : compileBinding)(name, where, env);
+  const from = el.getAttribute('units') || (plain ? env.unitsOf(name) : '');
   const to = el.getAttribute('unit');
-  const scale = el.hasAttribute('scale')
-    ? +(el.getAttribute('scale') ?? 1)
+  const { scale, unit } = el.hasAttribute('scale')
+    ? { scale: +(el.getAttribute('scale') ?? 1), unit: to || from }
     : unitScale(from, to, name, env.addProblem);
-  const shown = isStringVar ? '' : prettyUnit(to || from);
+  const shown = isStringVar ? '' : prettyUnit(unit);
   const decimals = el.getAttribute('decimals');
   const label = el.getAttribute('label');
   const warnAbove = el.getAttribute('warn-above');
@@ -71,7 +77,7 @@ export function setupValue(el: HTMLElement, env: RuntimeEnv): void {
     (shown && !el.hasAttribute('hide-unit') ? `<span class="cs-unit">${escapeHtml(shown)}</span>` : '');
 
   const numEl = el.querySelector('.cs-num') as HTMLSpanElement;
-  el.title = expr ? expr : `${name}${rec?.input ? ' (input)' : ''}`;
+  el.title = `${name}${rec?.input ? ' (input)' : ''}`;
 
   env.addUpdater(() => {
     if (isStringVar) {
@@ -102,14 +108,13 @@ export function setupInput(el: HTMLElement, env: RuntimeEnv): void {
 
   const isString = rec?.type === 'string' || el.getAttribute('widget') === 'select' || el.getAttribute('widget') === 'radio';
   if (isString) {
-    setupStringInput(el, name, label, rec?.options ?? [], reason, env);
+    setupChoiceInput(el, name, label, reason, env);
     return;
   }
 
   const from = rec?.units ?? '';
-  const to = el.getAttribute('unit');
-  const scale = unitScale(from, to, name, env.addProblem);
-  const shown = prettyUnit(to || from);
+  const { scale, unit } = unitScale(from, el.getAttribute('unit'), name, env.addProblem);
+  const shown = prettyUnit(unit);
   const widget = el.getAttribute('widget') === 'number' ? 'number' : 'slider';
   const rawVal = typeof rec?.value === 'number' ? rec.value * scale : NaN;
   const min = el.getAttribute('min') ?? (Number.isFinite(rawVal) ? String(rawVal - Math.abs(rawVal) * 0.5 - 1) : '0');
@@ -131,17 +136,23 @@ export function setupInput(el: HTMLElement, env: RuntimeEnv): void {
   const range = el.querySelector('input[type=range]') as HTMLInputElement | null;
   const box = el.querySelector('input[type=number]') as HTMLInputElement;
 
-  const syncFromData = () => {
+  // The focused widget keeps what is being typed, unless `all`
+  const syncFromData = (all = false) => {
     const cur = env.getVar(name);
     if (!cur || typeof cur.value !== 'number') return;
     const disp = cur.value * scale;
     const formatted = Number.isFinite(disp) ? String(+disp.toPrecision(12)) : '';
-    if (document.activeElement !== box) box.value = formatted;
-    if (range && document.activeElement !== range) range.value = formatted;
+    if (all || document.activeElement !== box) box.value = formatted;
+    if (range && (all || document.activeElement !== range)) range.value = formatted;
   };
   syncFromData();
 
   const send = (dispStr: string) => {
+    // An emptied (or unreadable) box is not a zero: show the model's value again
+    if (!dispStr.trim()) {
+      syncFromData(true);
+      return;
+    }
     const dispVal = Number(dispStr);
     if (!Number.isFinite(dispVal)) return;
     if (range) range.value = dispStr;
@@ -165,24 +176,46 @@ export function setupInput(el: HTMLElement, env: RuntimeEnv): void {
   };
   enable();
   env.addStatusListener(enable);
-  env.addDataListener(syncFromData);
+  env.addDataListener(() => syncFromData());
 }
 
-function setupStringInput(
+/** `select` or `radio`: the choices of a string input, or a few values of a numeric one. */
+function setupChoiceInput(
   el: HTMLElement,
   name: string,
   label: string,
-  modelOptions: string[],
   reason: string,
   env: RuntimeEnv,
 ): void {
   const widget = el.getAttribute('widget') === 'radio' ? 'radio' : 'select';
+  const rec = env.getVar(name);
+  const numeric = !!rec && rec.type !== 'string' && typeof rec.value !== 'string';
+  const { scale, unit } = numeric
+    ? unitScale(rec.units, el.getAttribute('unit'), name, env.addProblem)
+    : { scale: 1, unit: '' };
+  if (el.hasAttribute('unit') && prettyUnit(unit)) label += ` [${prettyUnit(unit)}]`;
+
+  /** The model's value, in display units. */
+  const current = (): string => {
+    const v = env.getVar(name)?.value;
+    return numeric ? String(+(Number(v) * scale).toPrecision(12)) : env.stringValue(name);
+  };
+  const matches = (opt: string): boolean => {
+    const cur = current();
+    if (!numeric) return opt.toLowerCase() === cur.toLowerCase();
+    return Math.abs(Number(opt) - Number(cur)) <= 1e-9 * Math.max(1, Math.abs(Number(cur)));
+  };
+  const send = (opt: string) => env.api.setInput(name, numeric ? Number(opt) / scale : opt);
+
   const attrOpts = (el.getAttribute('options') ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const curVal = env.stringValue(name);
-  const options = attrOpts.length > 0 ? attrOpts : modelOptions.length > 0 ? modelOptions : curVal ? [curVal] : [];
+  let options = attrOpts.length > 0 ? attrOpts : (rec?.options ?? (rec ? [current()] : []));
+  if (numeric && !options.every((o) => Number.isFinite(Number(o)))) {
+    env.addProblem(`<cs-input name="${name}">: the options of a numeric input are numbers`);
+    options = options.filter((o) => Number.isFinite(Number(o)));
+  }
 
   if (widget === 'radio') {
     const groupName = `cs-radio-${name.replace(/[^a-zA-Z0-9_-]/g, '_')}-${Math.random().toString(36).slice(2, 7)}`;
@@ -198,13 +231,12 @@ function setupStringInput(
 
     const radios = Array.from(el.querySelectorAll('input[type=radio]')) as HTMLInputElement[];
     const sync = () => {
-      const v = env.stringValue(name);
-      for (const r of radios) r.checked = r.value === v;
+      for (const r of radios) r.checked = matches(r.value);
     };
     sync();
     for (const r of radios) {
       r.addEventListener('change', () => {
-        if (r.checked) env.api.setInput(name, r.value);
+        if (r.checked) send(r.value);
       });
     }
     const enable = () => {
@@ -225,11 +257,18 @@ function setupStringInput(
     '</select></label>';
   const sel = el.querySelector('select') as HTMLSelectElement;
   const sync = () => {
-    const v = env.stringValue(name);
-    if (v && Array.from(sel.options).some((o) => o.value === v)) sel.value = v;
+    sel.querySelector('option[data-extra]')?.remove();
+    let option = Array.from(sel.options).find((o) => matches(o.value));
+    // A value outside the list is added to it: never show a choice which is not the model's
+    if (!option && rec) {
+      option = new Option(current(), current());
+      option.dataset.extra = '';
+      sel.add(option);
+    }
+    if (option) sel.value = option.value;
   };
   sync();
-  sel.addEventListener('change', () => env.api.setInput(name, sel.value));
+  sel.addEventListener('change', () => send(sel.value));
   const enable = () => {
     const why = reason || (env.isHosted() ? '' : 'Open this dashboard in CoolSolve to change inputs and solve');
     sel.disabled = !!why;
@@ -259,9 +298,9 @@ export function setupButton(el: HTMLElement, env: RuntimeEnv): void {
     btn.disabled = !!why;
     btn.title = why;
     const st = env.getHostStatus();
+    // The longer deep search is announced whatever the label of the button
     btn.textContent =
-      customLabel ||
-      (action === 'solve' && st.canTryHarder ? 'Try Harder' : DASHBOARD_ACTIONS[action] || action);
+      action === 'solve' && st.canTryHarder ? 'Try Harder' : customLabel || DASHBOARD_ACTIONS[action] || action;
   };
   update();
   env.addStatusListener(update);
@@ -390,13 +429,21 @@ export function setupBindings(root: ParentNode, env: RuntimeEnv): void {
   for (const el of Array.from(root.querySelectorAll('[data-cs-value]'))) {
     const h = el as HTMLElement;
     const name = h.dataset.csValue ?? '';
+    if (env.getVar(name)?.type === 'string') {
+      env.addUpdater(() => {
+        el.textContent = env.stringValue(name) || '—';
+      });
+      continue;
+    }
     const get = compileBinding(name, `data-cs-value="${name}"`, env);
     const from = env.unitsOf(name);
     const to = h.dataset.csUnit;
-    const scale = h.dataset.csScale ? +h.dataset.csScale : unitScale(from, to, name, env.addProblem);
-    const unit = 'csHideUnit' in h.dataset ? '' : prettyUnit(to || from);
+    const { scale, unit } = h.dataset.csScale
+      ? { scale: +h.dataset.csScale, unit: to || from }
+      : unitScale(from, to, name, env.addProblem);
+    const shown = 'csHideUnit' in h.dataset ? '' : prettyUnit(unit);
     env.addUpdater(() => {
-      el.textContent = env.format(get() * scale, h.dataset.csDecimals) + (unit ? ` ${unit}` : '');
+      el.textContent = env.format(get() * scale, h.dataset.csDecimals) + (shown ? ` ${shown}` : '');
     });
   }
 
@@ -432,7 +479,7 @@ export function setupBindings(root: ParentNode, env: RuntimeEnv): void {
     let getTx: (() => number) | null = null;
     let getTy: (() => number) | null = null;
     if (trAttr !== null) {
-      const parts = trAttr.split(',').map((s) => s.trim());
+      const parts = splitList(trAttr);
       getTx = compileBinding(parts[0] || '0', `data-cs-translate="${trAttr}"`, env);
       getTy = compileBinding(parts[1] || '0', `data-cs-translate="${trAttr}"`, env);
     }
