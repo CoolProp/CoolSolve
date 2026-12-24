@@ -38,16 +38,16 @@ Try CoolSolve in your browser: **[https://coolsolve.squoilin.eu/](https://coolso
 
 - **Automatic Differentiation**: Forward-mode AD with exact analytical derivatives for all arithmetic, transcendental, and CoolProp functions — no finite differences.
 
-- **Configurable Solver Pipeline**: Multiple algorithms with automatic fallback:
-  - **Newton + Line Search** (default workhorse)
+- **Solver**: *Solve* is Newton's method on each block; *Try Harder* (below) adds the other methods when it fails:
+  - **Newton + Line Search**, with a sparse factorisation of the large blocks
+  - **Pseudo-Transient Continuation** (cautious steps that grow to Newton's as the residual falls)
   - **Trust-Region Dogleg** with optional hybrd-style Broyden reuse
   - **Levenberg-Marquardt** with geodesic acceleration
   - **Multi-dimensional Bisection** (derivative-free, for singular Jacobians)
   - **Homotopy Continuation** (for distant starting points)
   - **KINSOL** (opt-in: Dennis-Schnabel line search, Picard, Anderson-accelerated fixed-point)
   - **Structural Tearing** (equation tearing for large blocks)
-  - **Symbolic Block Reduction** (explicit extraction, CoolProp call inversion, equation substitution)
-  - **Multi-Start** fallback (CoolProp-consistent starting points for thermo blocks, scale factors for algebraic blocks; parallel execution available; engageable always, never, or only on Deep Search)
+  - **New starting points**: thermodynamic states spread over the known temperatures and pressures of the model, with consistent properties
 
 - **CoolProp Integration**: Thermodynamic property calculations via the low-level `AbstractState` API (2–5× faster than `PropsSI`), with analytical derivatives and thread-local caching. Every pure fluid of CoolProp is a fluid by its CoolProp name, and every incompressible as `'INCOMP::<key>'` (thermal oils, liquid metals, glycols, brines; EES's brine names too). CoolProp mixtures are accepted as fluids (`'R245fa[0.5]&R134a[0.5]'`, with a warning that mixture properties are predictive), natural gases with the GERG-2008 model (`'GERG2008::Methane[0.9]&Ethane[0.1]'`). The lithium bromide - water solution of the absorption machines is available through the EES ASHRAE routines `X_LIBR`, `H_LIBR`, `T_LIBR` and `P_LIBR` (`X_LIBR('SI', T, P)`, analytical derivatives), `VISC_LIBR` and `COND_LIBR` (CoolProp's fits; see [Language Reference §5](docs/language_reference.md#libr-h2o-solutions-ees-ashrae-routines)). The ammonia-water mixture is the EES fluid `NH3H2O` (any three of T, P, X, Q, H, S, U, V) and the procedure `CALL NH3H2O(Code, In1, In2, In3 : T, P, x, h, s, u, v, q)`, on the IAPWS G4-01 formulation with exact derivatives (EES uses another model, so results agree within about 1 %; see [Language Reference §5](docs/language_reference.md#ammonia-water-nh3h2o)). The combustion species that CoolProp has no fluid for, `OH`, `H`, `O`, `N`, `NO` and `NO2`, are ideal gases like `N2` and `CO2` (any two of T, P, h, u, d, s; exact derivatives; the enthalpy of formation and the third-law entropy of EES), evaluated from the NASA-Glenn 9-coefficient polynomials (`thermo.inp` of NASA CEA, 200 K to 20000 K, `NO2` to 6000 K; thermodynamic properties only, see [Language Reference §5](docs/language_reference.md#ideal-gases)). `LowerHeatingValue(Fuel)` and `HigherHeatingValue(Fuel)` give the heating values at 25 °C of the ideal-gas fuels of C, H and O (J/kg of fuel; see [Language Reference §3](docs/language_reference.md#heating-values-lowerheatingvalue-and-higherheatingvalue)). The EES procedure `CALL NASA(Species$, T : cp, h, s)` is built in on the same table of 22 species (molar cp, h and s in the units of the model, exact derivatives, outputs may be left out; see [Language Reference §7](docs/language_reference.md#call-nasa-nasa-glenn-species-properties)). The chemical equilibrium of the 14 combustion species (H2, O2, H2O, CO, CO2, OH, H, O, N2, N, NO, NO2, CH4, Ar) is the EES procedure `CALL CHEM_EQUIL(P, T, A\O, C\O, H\O, N\O : x_H2, …, x_Ar)`: minimum Gibbs energy on the same NASA-Glenn data, exact derivatives, so adiabatic flame temperatures with dissociation are solved directly (see [Language Reference §7](docs/language_reference.md#call-chem_equil-chemical-equilibrium-of-combustion-products)).
 
@@ -55,9 +55,9 @@ Try CoolSolve in your browser: **[https://coolsolve.squoilin.eu/](https://coolso
 
 - **Equation-Based Dynamic Solving (`INTEGRAL`)**: Solve initial-value DAE models in the EES integral form (`y = y0 + INTEGRAL(dydt, t, t0, tf)`). Supports coupled ODEs, algebraic variables, RK4/RK45/Euler integrators, a variable-order BDF integrator for stiff models, Richardson extrapolation, and an **Integral** GUI tab. See [Language Reference §12](docs/language_reference.md#12-equation-based-integration-dynamicdae-solving) and [docs/integral_table.md](docs/integral_table.md).
 
-  - **Solution Verification**: Post-solve check that re-evaluates every equation (LHS ≈ RHS) to catch bugs the solver's convergence check may miss.
+  - **Solution Verification**: a model is solved only when every equation, evaluated again at the solution, is met (LHS ≈ RHS): the same verdict in the command line, the GUI and the parametric studies. A stalled iteration is no solution, and warnings point out a physically impossible value or variables that the equations do not determine.
 
-  - **Try Harder**: One-click recovery for failed solves. After a failed run the GUI's *Solve* button morphs into *Try Harder*; clicking it re-runs the model with the full Deep Search pipeline, tearing, symbolic reduction and equation scaling forced on, and the configured multi-start policy. Editing the model, the initials, or the configuration restores the normal *Solve* button.
+  - **Try Harder**: recovery of a failed solve, in one click or with `--try-harder`. After a failed run the GUI's *Solve* button becomes *Try Harder*: the blocks that *Solve* solves are solved the same way, and one that fails is reformulated, then tried with other methods and from other starting points, in parallel and for one minute at most. The result does not depend on the number of threads, and the console says what worked. Editing the model, the initials, or the configuration restores the *Solve* button.
 
 - **Output Formats**: JSON, LaTeX, `.sol` files, CSV trajectory files, and a comprehensive **Debug Mode** (`-d`) folder.
 
@@ -81,8 +81,7 @@ Try CoolSolve in your browser: **[https://coolsolve.squoilin.eu/](https://coolso
 | [Importing EES Models](docs/ees_import.md) | Reading binary EES files (equations, guesses, stored solution, tables, units) and importing/verifying them in CoolSolve |
 | [Model Library](https://github.com/IntSusEnergySystems/CoolSolve_Library) | The curated EES model collection, embedded in the GUI: toolbar **Library** button, dashboard at `/library/` |
 | [Model Library Support](docs/model_library_support.md) | How CoolSolve embeds and serves the [CoolSolve Library](https://github.com/IntSusEnergySystems/CoolSolve_Library), the features it needs, and the register of EES gaps found while importing models |
-| [Solver Roadmap](docs/solver_roadmap.md) | Algebraic solver: algorithms, performance, and what is planned next |
-| [Symbolic Block Reduction](docs/symbolic_redecomposition.md) | Symbolic block reduction algorithm |
+| [Solver Roadmap](docs/solver_roadmap.md) | Algebraic solver: architecture, algorithms, measured results, and what is planned next |
 | [Solid Phases (design study)](docs/solid_phase_properties.md) | Proposal for ice, dry ice, PCM and brine freezing properties coherent with CoolProp (not implemented) |
 | [GUI & REST API](docs/gui.md) | Web interface, REST API, and parametric studies |
 | [Dashboards](docs/dashboards.md) | HTML dashboards: v1 authoring contract, CLI validation and standalone export |
@@ -107,10 +106,9 @@ CoolSolve uses several file formats for input and verification:
 - **diagrams.json**, **plots.json**: saved thermodynamic diagrams and saved parametric/integral plots of a model, in its folder.
 - **dashboards/**: the HTML [dashboards](docs/dashboards.md) of the model, with their images in `dashboards/assets/`.
 - **.initials**: Initial values for variables, used to seed the solver or evaluator. Format: `variable=value` (one per line).
-- **coolsolve.conf**: Optional solver configuration, one `key = value` per line, placed in the **same folder** as the `.eescode` file: only the keys it sets override the defaults. Every key, with its default and when to change it, is documented in **[`examples/coolsolve.conf`](examples/coolsolve.conf)**; the GUI configuration editor edits the same keys. The groups of options:
-  - **Convergence**: tolerances, iteration limits, line search, variable scaling, equation scaling (`enableEquationScaling`, for blocks whose equations have terms of very different sizes), timeout.
-  - **Solver pipeline**: which solvers run and in what order (`solverPipeline`; default `Newton`), sequential or parallel, the *Try Harder* (Deep Search) pipeline, multi-start, and the tuning of each solver.
-  - **Block pre-processing**: structural tearing and symbolic block reduction (off by default).
+- **coolsolve.conf**: Optional solver configuration, one `key = value` per line, placed in the **same folder** as the `.eescode` file: only the keys it sets override the defaults. Every key, with its default and when to change it, is documented in **[`examples/coolsolve.conf`](examples/coolsolve.conf)**; a model should need none of them. The *Config* tab of the GUI edits the keys of the first two parts of that file (User and Expert); the third part (Developer) tunes the single methods. The main groups:
+  - **Solve**: `tolerance`, `maxIterations`, `timeoutSeconds` (of a whole solve), `threads`.
+  - **Methods** (Expert): those of *Solve* (`solverPipeline`; default `Newton`) and of *Try Harder* (`deepSearchPipeline`), the new starting points (`multiStartMode`), tearing, equation and variable scaling.
   - **CoolProp**: backend (with the size of the tables of a tabular one), AbstractState API, analytical derivatives, caching, superancillaries, the Chebyshev density solver of the mixtures and the Chebyshev fits of the incompressibles (CoolProp 8.1; off: CoolProp 8.0's results).
   - **Dynamic models** (`INTEGRAL`): integrator, step size, error control, `$IntegralTable` output interval.
   - **LaTeX report**: generation and compiler.
@@ -303,7 +301,6 @@ The debug folder contains:
 | `equations.tex` | LaTeX formatted equations |
 | `incidence.md` | Variable-equation incidence matrix |
 | `evaluator.md` | Evaluator structure and block evaluation tests |
-| `symbolic_reduction.md` | Symbolic reduction debug report (when `enableSymbolicReduction` is on) |
 | `integral.md` | Integral solver report (dynamic/`INTEGRAL` models) |
 | `integral_table.csv` | Full trajectory CSV (dynamic/`INTEGRAL` models) |
 | `solution_check.md` | Post-solve equation verification (LHS vs RHS for every equation) |
@@ -321,6 +318,7 @@ The debug folder contains:
 | `-g, --guess` | Update .initials file with solution on success |
 | `--no-sol` | Do not write the .sol file (an existing one is left untouched) |
 | `--no-superancillary` | Disable CoolProp superancillary functions |
+| `--try-harder` | Try other methods and other starting points on the blocks that Newton does not solve (the *Try Harder* button of the GUI) |
 | `--diagram <file>` | Solve the model, then draw a diagram of a diagram definitions document (the `diagrams.json` of a ZIP bundle, saved by the Diagrams tab) with the solution, to `-o chart.svg` or `-o chart.pdf` (the format from the extension; the spec's page size, 576 × 432 pt by default). The PDF embeds TrueType fonts found on the system (e.g. DejaVu Sans) |
 | `--diagram-name <name>` | The diagram of the document to draw (default: the first one) |
 | `--dashboard-prompt` | Print an LLM dashboard authoring prompt for the model (uses `.sol` if present; `--request <text>`, `--no-code`) |
@@ -399,7 +397,7 @@ python3 ../tests/test_gui_shortcuts.py --auto
 python3 ../tests/test_security_api.py --auto
 
 # Run solver robustness tests (stress-tests every example with multiple
-# solver configurations: Newton-only, LM-only, tearing, symbolic reduction, etc.)
+# solver configurations: Newton-only, LM-only, tearing, etc.)
 # Requires a Release build — Debug timings are ~10x slower and must not be committed as reports.
 ./coolsolve_tests "[solver-robustness]"
 ```
@@ -487,7 +485,11 @@ CoolSolve/
 │   ├── parser.h                # Parser interface
 │   ├── ir.h                    # Intermediate Representation
 │   ├── structural_analysis.h   # Analysis algorithms
-│   ├── symbolic_reduction.h    # Symbolic block reduction analysis
+│   ├── solver.h, solver_common.h # Solver classes, options and statuses; what the methods share (convergence tests, noise floor, linear step)
+│   ├── solver_starts.h         # Starting points of Try Harder
+│   ├── physical_bounds.h       # The values that no physical state has
+│   ├── option_keys.h           # The keys of coolsolve.conf
+│   ├── runner.h                # One solve from the source to the verified result, for the CLI, the GUI and the tests
 │   ├── autodiff_node.h         # Forward-mode AD types and operations
 │   ├── evaluator.h             # Block and system evaluators
 │   ├── libr_ashrae.h           # LiBr-H2O solution properties (EES routines X_LIBR, H_LIBR, T_LIBR, P_LIBR)
@@ -545,13 +547,20 @@ CoolSolve/
 │   │   ├── integral_table.cpp             # Trajectory storage + interpolation + CSV
 │   │   ├── integral_extraction.cpp        # IR → IntegralProblem classification
 │   │   └── integral_solver.cpp            # Time-march loop, reuses algebraic Solver
-│   ├── solver.cpp              # Pipeline orchestrator, Newton, tearing, config loading
+│   ├── runner.cpp              # Parse, analyse, solve, verify; the debug folder
+│   ├── option_keys.cpp         # The table of the keys of coolsolve.conf and the reading of the file
+│   ├── solver.cpp              # Blocks, pipeline, tearing, partitioned solver
+│   ├── solver_ladder.cpp       # Try Harder: the attempts on a block that Solve does not solve
+│   ├── solver_starts.cpp       # Starting points spread over the thermodynamic states of a model
+│   ├── solver_ptc.cpp          # Pseudo-transient continuation
+│   ├── solver_newton1d.cpp     # Blocks of one unknown: Newton, probing, bisection
+│   ├── solver_linear.cpp       # Sparse factorisation of large blocks, rank loss at a solution
+│   ├── physical_bounds.cpp     # The values that no physical state has
 │   ├── solver_bisection_nd.cpp # Multi-dimensional bisection solver
 │   ├── solver_homotopy.cpp     # Homotopy continuation solver
 │   ├── solver_lm.cpp           # Levenberg-Marquardt solver
 │   ├── solver_kinsol.cpp       # KINSOL (SUNDIALS-style) solver: line search / Picard / Anderson
 │   ├── solver_newton.cpp       # Newton + line search solver
-│   ├── solver_symbolic.cpp     # Symbolic block reduction preprocessing
 │   ├── solver_trust_region.cpp # Trust-region dogleg solver
 │   ├── usage_log.cpp           # GUI solve-attempt log: CSV append + cached statistics
 │   ├── library_store.cpp       # Model library index and loader (independent of HTTP), embedded snapshot accessor
@@ -569,9 +578,13 @@ CoolSolve/
 │   ├── test_solver_integration.cpp # Full-system solver integration tests
 │   ├── test_new_solvers.cpp    # BisectionND, Homotopy, advantage tests
 │   ├── test_solver_robustness.cpp  # Robustness tests (stiff/near-singular blocks)
-│   ├── test_symbolic_reduction.cpp # Symbolic block reduction tests
+│   ├── test_solver_verdicts.cpp # What "solved" means: the corpus of false successes, warnings
+│   ├── test_solver_ladder.cpp  # Try Harder: attempts, order, threads, budget
+│   ├── test_multistart.cpp     # New starting points
+│   ├── test_policy_benchmark.cpp # Benchmark of Solve and Try Harder on the examples (slow, hidden)
+│   ├── test_evaluation_overhead.cpp # Work of an evaluation and of an integral march
 │   ├── test_tearing.cpp        # Structural tearing unit tests
-│   ├── test_config.cpp         # coolsolve.conf loading tests
+│   ├── test_config.cpp         # coolsolve.conf: reading, one table of keys, effect of every key
 │   ├── test_fluids.cpp         # CoolProp fluid property tests
 │   ├── test_examples.cpp       # Integration tests with example files
 │   ├── test_library_store.cpp  # Model library index/loader unit tests
@@ -621,7 +634,7 @@ CoolSolve follows a standard equation-solving pipeline:
 
 4. **Evaluation** — The evaluator computes residuals F(x) and Jacobian J for each block.
 
-5. **Solving** — Each block is solved by the configurable pipeline (`Newton → TrustRegion → LM → BisectionND → Homotopy → Partitioned`), with optional tearing and symbolic reduction. For detailed algorithm descriptions, see the [Solver Roadmap](docs/solver_roadmap.md).
+5. **Solving** — Each block is evaluated directly when it is explicit, and solved by Newton's method otherwise. With *Try Harder*, a block that fails is reformulated, then tried with other methods and from other starting points. Every equation is verified at the solution. For detailed algorithm descriptions, see the [Solver Roadmap](docs/solver_roadmap.md).
 
 6. **Dynamic Solving** — When the model contains `INTEGRAL(...)` calls, CoolSolve time-marches the state variables and re-solves the algebraic subsystem at each step. See [Dynamic Solving](docs/integral_table.md).
 
@@ -644,7 +657,7 @@ For the full language syntax, built-in functions, and CoolProp integration detai
 
 The [CoolSolve Library](https://github.com/IntSusEnergySystems/CoolSolve_Library) is embedded, browsable and importable (`$INCLUDE <name>`); next steps are a command-line access (`coolsolve --library`), an *Export for EES* that writes the included routines into one file, editor completion of library functions — see [Model Library Support](docs/model_library_support.md). What remains for the Diagrams tab (upstream issues, several diagrams per model, diagrams in library model folders) is in [CoolPlot Integration](docs/coolplot_integration.md) §9. 
 
-Planned improvements for the algebraic solver include a sparse factorization of the Jacobian of large blocks and pseudo-arclength continuation. See [docs/solver_roadmap.md](docs/solver_roadmap.md). What remains for the dynamic solver is in [Dynamic Solving](docs/integral_table.md).
+Planned improvements for the algebraic solver include starting points for compositions and humid air, and pseudo-arclength continuation. See [docs/solver_roadmap.md](docs/solver_roadmap.md). What remains for the dynamic solver is in [Dynamic Solving](docs/integral_table.md).
 
 Planned property models for the absorption machines: a more recent LiBr-H2O correlation (the EES `LiBrH2O` library, Pátek & Klomfar 2006; register item `CS-GAP-LIBR-PK`) next to the ASHRAE routines, and the transport properties of ammonia-water (conductivity, viscosity, surface tension; `CS-GAP-NH3H2O` remainder) — see [Model Library Support](docs/model_library_support.md).
 

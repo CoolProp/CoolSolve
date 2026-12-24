@@ -89,8 +89,8 @@ Once the targeted tests pass, run the full suite to catch regressions:
 # verifies expected values + LHS≈RHS for every equation)
 ./coolsolve_tests "[examples-comprehensive]"
 
-# Solver robustness suite (every example × every pipeline configuration)
-./coolsolve_tests "[solver-robustness]"
+# Solve and Try Harder on every example, with and without guesses (solver changes)
+./coolsolve_tests "[policy-benchmark]"
 
 # Library regression (slow, ~5 min): solves every runnable model of the
 # CoolSolve Library and compares it with its .sol baseline → library_regression.md
@@ -105,8 +105,10 @@ and check that they ran, as they are skipped silently otherwise.
 
 A contribution is **not ready for review** until all three of the first
 suites pass on your machine. Pay special attention to `examples/test_examples.md` and
-`examples/solver_robustness_report.md` — large changes in iteration count or
-runtime are red flags worth investigating before merging.
+to the CSV file of the benchmark (§5) — large changes in iteration count or
+runtime are red flags worth investigating before merging. The matrix of the
+single strategies, `./coolsolve_tests "[solver-robustness]"`, is very slow: it is
+for the release (§9.4).
 
 A change to the solver, the evaluator, the parser, the units or a built-in
 function must also pass the **library regression**, which gives the same
@@ -159,45 +161,53 @@ functions, fluids, or thermophysical properties:
 If the feature changes the solver pipeline, adds a new solver, or modifies
 how blocks are decomposed:
 
-- [ ] **`include/coolsolve/solver.h`** — add new fields to `SolverOptions`
-      with sensible defaults (zero-overhead when disabled).
-- [ ] **`src/solver.cpp`** — extend `loadSolverOptionsFromFile()` to parse
-      the new keys from `coolsolve.conf`. **Forgetting this step makes the
-      option silently ignored.**
+- [ ] **A new option** — first ask whether it is needed (§5, rule 2). Then a
+      field in `SolverOptions` (`include/coolsolve/solver.h`) with its default,
+      and one line in the table of `src/option_keys.cpp`: name, tier, field
+      and, when not every value is valid, a check of the text of the value.
+- [ ] **A key that no longer has an effect** — remove its field and its line,
+      and add it to `retiredKeys()` in the same file with what decides
+      instead: older files get a warning (`O001`), not an error.
 - [ ] **`src/solver_*.cpp`** — new solvers go in their own translation
       unit (`solver_<name>.cpp`) following the pattern of
       `solver_newton.cpp`, `solver_lm.cpp`, …
-- [ ] **`src/structural_analysis.cpp`** / **`src/solver_symbolic.cpp`** —
-      update if block decomposition or symbolic reduction is affected.
+- [ ] **A strategy** honours `SolverOptions::interruption()` in every loop,
+      tests convergence with the functions of `solver_common.h` (never with a
+      tolerance of its own), returns the point its status belongs to, and lets
+      a `CALL ERROR` through (`rethrowIfFatalEvaluationError`).
+- [ ] **`src/solver_ladder.cpp`** — the attempts of *Try Harder* and their
+      order: a new method joins it on the terms of §5, rule 2.
+- [ ] **`src/structural_analysis.cpp`** — if the block decomposition changes.
 - [ ] **`tests/test_solver_pipeline.cpp`**, **`tests/test_newton.cpp`**,
-      **`tests/test_solver_robustness.cpp`** — add coverage. New solvers
-      must be exercised by the robustness suite.
+      **`tests/test_solver_ladder.cpp`** — add coverage; a model that must
+      *not* be solved goes to **`tests/test_solver_verdicts.cpp`**.
+- [ ] **The policy benchmark** before and after (§5, rule 4).
 
 ### 3.3 Static Configuration File
 
-The canonical example file is `examples/coolsolve.conf`. Whenever
-`SolverOptions` gains a new field:
+The canonical example file is `examples/coolsolve.conf`, in three parts:
+**User** (what a user may want to set), **Expert** (which methods run),
+**Developer** (the parameters of one method). Whenever `SolverOptions`
+gains a new key (§3.2):
 
-- [ ] Add the new key to `examples/coolsolve.conf` **commented out** (so it
-      shows the default), with a clear comment block explaining:
-      what it does, when to enable it, and any trade-offs.
-- [ ] Make sure `loadSolverOptionsFromFile()` parses it (§3.2).
-- [ ] Add a regression test in `tests/test_config.cpp` to verify the key
-      round-trips correctly.
+- [ ] Add it to the part of its tier **commented out**, with its default and
+      a short comment: what it does, when to change it. `[config]` fails
+      when a key or a default differs from the table of `option_keys.cpp`.
+- [ ] Add a line to the effects of `[option-effects]`
+      (`tests/test_config.cpp`): a model whose solve the key changes. A key
+      without one fails the test.
 
 ### 3.4 GUI — Configuration Editor
 
-The HTML configuration editor is the user-facing mirror of `coolsolve.conf`:
+The Config tab shows the User keys, and the Expert keys in a collapsed
+group. For a key of these two tiers:
 
-- [ ] **`gui/src/components/ConfigEditor.tsx`** — add a `ConfigField`
-      entry for the new option, inside the appropriate `ConfigGroup`. Use
-      a clear label, the correct type (`number`/`boolean`/`string`), the
-      same default value as `SolverOptions`, and a description matching
-      the comment in `examples/coolsolve.conf`.
-- [ ] If the option belongs to the solver pipeline, update
-      `PIPELINE_PRESETS` so the relevant presets remain consistent.
+- [ ] **`gui/src/components/ConfigEditor.tsx`** — add a `ConfigField` in the
+      group of its tier: a clear label, the type, the default (`[config]`
+      compares both with the table) and one or two sentences for the user.
 - [ ] Verify the change in dev mode (`npm run dev`) and in the built
-      binary (`coolsolve --gui`).
+      binary (`coolsolve --gui`). After `npm run build`, run `cmake ..`
+      before `make`: the pages are embedded in the binary.
 
 ### 3.5 GUI — Frontend (other components)
 
@@ -377,8 +387,6 @@ immediately visible to users.
 - [ ] **`docs/integral_table.md`** — update if the change is in the dynamic
       solver (`INTEGRAL`): behaviour, the cost of a step, or a planned item.
 - [ ] **`docs/gui.md`** — required for any GUI-visible change.
-- [ ] **`docs/symbolic_redecomposition.md`** — update only if the
-      symbolic-reduction algorithm itself changes.
 - [ ] **`docs/docs.html`** — if you add a brand-new `.md` page to
       `docs/`, append it to the sidebar nav so the in-app docs viewer
       can find it.
@@ -495,19 +503,26 @@ contribution:
    TrustRegion solvers are called millions of times — any new code path
    reachable from `BlockEvaluator::evaluateBlock()` or the residual
    evaluation routines must be benchmarked.
-2. **Default off for any new analysis pass.** If your feature adds
-   pre-processing or post-processing work, gate it behind a
-   `SolverOptions` flag that defaults to `false` (see
-   `enableSymbolicReduction` for the canonical pattern). Document
-   explicitly that "when disabled, zero overhead is added".
+2. **A new method or pass earns its place; a key does not replace the
+   proof.** It enters as a strategy that only the developer calls, with a
+   row in the policy benchmark. When it shows verified solutions that
+   nothing else gives, in the same time and without a loss on the held-out
+   set, it joins *Try Harder* (or *Solve*, if it costs nothing there), and
+   needs no user key. A key whose other values win nothing on the benchmark
+   for two releases is retired (§3.2).
 3. **CoolProp calls are expensive.** Cache derived quantities; use the
    thread-local `AbstractState` cache (`coolpropCacheEnabled`) rather
    than going through `PropsSI`.
-4. **Compare runtimes before and after.** Run
-   `./coolsolve_tests "[solver-robustness]"` and inspect
-   `examples/solver_robustness_report.md` for per-example iteration and
-   timing changes. Anything beyond ±10 % on the established models needs
-   justification in the PR description.
+4. **Compare before and after, on what the user runs.** The policy
+   benchmark runs *Solve* and *Try Harder* with and without guesses, on the
+   examples (`./coolsolve_tests "[policy-benchmark]"`, under a minute) and
+   on the library (`"[library-heldout]"`, some minutes), and writes a CSV
+   file: `tools/compare_policy_benchmark.py before.csv after.csv` compares
+   them cell by cell. A lost cell, another root, or more than ±10 % of work
+   on the established models needs an explanation in the PR description
+   ([Solver Roadmap §13](solver_roadmap.md)). `[solver-robustness]`, the
+   matrix of the single strategies, takes much longer: once, before a
+   release.
 5. **Release builds only for benchmarks.** Debug builds are 10–50× slower
    (see *Build Type: Release vs Debug* in the README); never benchmark
    in Debug mode.
@@ -522,9 +537,9 @@ Copy the block below into your PR description and tick each box.
 ### Integration checklist (see docs/contributing.md §3)
 
 - [ ] §3.1  Language / parser / AST / IR / AD / inference / solution checker
-- [ ] §3.2  Solver pipeline / SolverOptions / loadSolverOptionsFromFile
+- [ ] §3.2  Solvers / SolverOptions / table of option_keys.cpp
 - [ ] §3.3  examples/coolsolve.conf entry + test_config coverage
-- [ ] §3.4  GUI ConfigEditor entry + presets
+- [ ] §3.4  GUI ConfigEditor entry
 - [ ] §3.5  GUI components, API types & client, stores, EES Monaco language
 - [ ] §3.6  REST endpoints in src/server.cpp
 - [ ] §3.7  ZIP bundle round-trip (createZipBundle / extractZipBundle)
@@ -544,8 +559,8 @@ Copy the block below into your PR description and tick each box.
 ### Performance discipline (see §5)
 
 - [ ] No new allocations in inner solver loops
-- [ ] Any new pass is opt-in with default off
-- [ ] Robustness report iteration counts within ±10 % of baseline
+- [ ] A new method or pass is justified by the policy benchmark (§5, rule 2)
+- [ ] Policy benchmark: no lost cell, work within ±10 % of the baseline
 ```
 
 ---
@@ -561,9 +576,13 @@ concern lives.
 | Equation graph / blocks                  | `src/ir.cpp`, `src/structural_analysis.cpp`          |
 | Automatic differentiation                | `src/autodiff_node.cpp`                              |
 | Block evaluation                         | `src/evaluator.cpp`                                  |
-| Solver pipeline                          | `src/solver.cpp`                                     |
+| Solve: blocks, pipeline, tearing         | `src/solver.cpp`                                     |
+| *Try Harder*: attempts and starting points | `src/solver_ladder.cpp`, `src/solver_starts.cpp`   |
+| Convergence, noise floor, linear step    | `include/coolsolve/solver_common.h`, `src/solver_linear.cpp` |
+| Verdict of a solve ("solved")            | `verifySolution` in `src/runner.cpp`                 |
+| Physically impossible values             | `src/physical_bounds.cpp`                            |
 | Per-strategy solvers                     | `src/solver_<name>.cpp`                              |
-| `coolsolve.conf` parsing                 | `loadSolverOptionsFromFile()` in `src/solver.cpp`    |
+| Keys of `coolsolve.conf`, retired keys   | `src/option_keys.cpp`                                |
 | Static config example                    | `examples/coolsolve.conf`                            |
 | Solver options struct                    | `include/coolsolve/solver.h`                         |
 | Post-solve verification                  | `src/solution_checker.cpp`                           |
@@ -595,6 +614,8 @@ concern lives.
 | Dashboard tests                          | `tests/test_dashboard.cpp`, `tests/test_dashboard_standalone.py`, `tests/test_dashboard_api.py`, `tests/test_gui_dashboards.py`, `tests/fixtures/dashboards/`, `examples/dashboards/` |
 | Diagram tests and CoolPlot fixtures      | `tests/test_diagram.cpp`, `tests/test_diagram_outputs.cpp` (badge, files, report, CLI), `tests/test_diagram_api.py`, `tests/test_gui_diagrams.py`, `tests/fixtures/coolplot/`, `tools/coolplot_fixtures.py`; the grouping of states on the library models: `tests/test_diagram_states_library.cpp` (hidden tag `[diagram-states-library]`) |
 | Comprehensive example tests              | `tests/test_examples.cpp` (`EXPECTED_SOLUTIONS`)     |
+| Policy benchmark (examples, library)     | `tests/test_policy_benchmark.cpp`, `tests/policy_benchmark.h`, `tools/compare_policy_benchmark.py` |
+| Models that must not be solved           | `tests/test_solver_verdicts.cpp`                     |
 | Solver robustness tests                  | `tests/test_solver_robustness.cpp`                   |
 | Configuration parsing tests              | `tests/test_config.cpp`                              |
 | Documentation strategy                   | `docs/documentation_strategy.md`                     |

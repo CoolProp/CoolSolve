@@ -36,11 +36,12 @@ This creates a folder `<input>_coolsolve/` (or `<input>_coolsolve/` next to the 
 Before the diagnosis below, click **Try Harder** in the GUI (`F2` or `Ctrl+Enter` after a failed solve), or run
 `coolsolve --try-harder model.eescode`. The blocks that *Solve* solves are solved the same way; one that fails is tried
 
-1. reformulated: **symbolic reduction**, **tearing**, **equation scaling**;
-2. with the methods of `deepSearchPipeline`, from the same guess values;
-3. from other starting values, spread over the possible range of each variable (unless `multiStartMode = never`).
+1. reformulated: **tearing** and **equation scaling**;
+2. from other starting values, spread over the temperatures and pressures that the model gives (unless `multiStartMode = never`);
+3. with the other methods (`deepSearchPipeline`), from the same guess values.
 
-The result does not depend on the number of `threads`.
+It takes 60 s at most (`timeoutSeconds` changes that). The result does not depend on the number of `threads`. The console
+says which attempt solved the block (`V006`), and the debug folder lists them all.
 
 - **If it succeeds**, the guess values were the problem: copy the solution to the initials (*Update Guesses*), and
   *Solve* works from then on.
@@ -276,6 +277,22 @@ value is often a sign of a mistake: a quantity in the wrong unit (W instead of
 kW), a difference of two equal numbers (`Q1 − Q2` = 1e-16 is rounding noise, not a flow), or a variable that should
 be 0. Check its equation; to silence the warning for a value that is really that small, write the equation
 explicitly (`c = 2.33E-20`). It is reported once per variable.
+
+**`W003`: a value that no physical state has** (a temperature below 0 K, a negative pressure, a mass fraction above 1). The
+equations are met, but at another root than the physical one: give better guesses for the variables of its block. *Try
+Harder* looks for another root by itself, and says so (`V006`) when it finds only this one.
+
+**`W004`: variables that the equations do not determine.** The equations are met, but would be met with other values of the
+variables named: two equations say the same thing, or a variable appears only in a product with another one. The values
+shown are those next to the guesses. Add the missing equation.
+
+**`I003`: a variable without a value at a row of the integral table**, such as an efficiency `W/Q` when both are still 0 at
+the start. Its cell is empty; the integration does not use it.
+
+**`O001`: a line of `coolsolve.conf` that is ignored**, a retired key or a value that the key cannot take.
+
+**"There are as many equations as unknowns, but the equations do not determine …"** A variable has no equation of its own (a
+name misspelt, or never given a value) while another part of the model has an equation too many. The message names both.
 
 ## Example: condenser_3zones
 

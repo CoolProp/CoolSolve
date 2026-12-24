@@ -2033,8 +2033,8 @@ iterate* in `debugging_models.md`.
 The points that CoolSolve alone tries, after the iteration from the guesses has failed without such an error, are
 explorations that EES does not make, and a point that raises a `CALL ERROR` is only skipped: a probe of the
 one-unknown solver (Newton1D) is invalid like any probe that cannot be evaluated, a bracket found by the probes whose
-bisection reaches the error is dropped for the next one, and a multi-start candidate is dropped for the next
-candidate. If no candidate solves, the block fails and its message ends with the `CALL ERROR` of the first candidate
+bisection reaches the error is dropped for the next one, and an attempt of *Try Harder* is dropped for the next
+one. If no attempt solves, the block fails and its message ends with the `CALL ERROR` of the first attempt
 that raised one. The check of the solution evaluates every `ERROR` at the solution in any case, so a
 solution that lies in a guarded range is rejected. Failures of CoolProp (an input out of range) are not errors of this
 kind: the iteration recovers from them, with a penalty value, and reports them only when they hold at the solution.
@@ -2363,7 +2363,7 @@ Every key, with its default and when to change it, is in `examples/coolsolve.con
   the dynamic models (§12); `enableLatexReport` and `latexCompiler`.
 - **Expert**: the methods of *Solve* (`solverPipeline`, Newton by default) and of *Try Harder* (`deepSearchPipeline`), the
   new starting values (`multiStartMode`), and what is done to a block before (`enableTearing`,
-  `enableSymbolicReduction`, `enableEquationScaling`, `enableScaling`).
+  `enableEquationScaling`, `enableScaling`).
 - **Developer**: the tuning of each method.
 
 `coolpropBackend` is `HEOS`, or `BICUBIC&HEOS` or `TTSE&HEOS` for tables, whose size can be in the text:
@@ -2373,8 +2373,8 @@ compare.
 
 A value that a key cannot take is ignored, with a warning (`O001`) beside the result of the solve. So are the retired
 keys: `relativeTolerance`, `lsRelaxedTolerance`, `deepSearchPipelineMode`, `tearingInnerIterations`, `multiStartEnabled`
-(write `multiStartMode`), `trEta` and `debugReductionPath`. `multiStartNumCores` is the former name of `threads`, and still
-works.
+(write `multiStartMode`), `multiStartMaxRestarts`, `trEta`, `enableSymbolicReduction` and `debugReductionPath`.
+`multiStartNumCores` is the former name of `threads`, and still works.
 
 > **Note on units.** The unit system itself is **not** configurable through
 > `coolsolve.conf`: temperature is always in °C, pressure in Pa, energy in J.

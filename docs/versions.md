@@ -35,13 +35,28 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 
 - **CoolProp 8.1.0** (`4e195377`, the release tag, was the 8.1.0dev commit `8eb3b778`): the examples and the 354
   library targets give the same results. What moves: the mixtures below, the transport properties of `LiBr`.
-- **Relaxed acceptance of a stalled solver**: when a step stalls or the line search fails, Newton, TrustRegion,
-  Levenberg-Marquardt, KINSOL, the N-D bisection, the partitioned solver and the tearing fallback accept the point
-  only if each equation that `tolerance` does not meet is within `lsRelaxedTolerance` of its own terms when these are
-  below 1 (it was the absolute residual whenever the block also held terms of order 1). A system without a real
-  root whose residual was small only because of its scale, `1e-5*(y + x^2 + 1) = 0` with `y = x`, was reported
-  solved and verified; it now fails (GitHub issue #8). A model whose equations of small terms (viscosities,
-  conductivities, concentrations) stopped short of convergence now fails instead of returning a wrong value.
+- **A stalled iteration is no longer a solution.** A point is solved when every equation meets `tolerance`, or when it
+  is at the measured rounding noise of the equations; the looser `lsRelaxedTolerance` (1e-2) is gone. A model without a
+  real root, `1 + 0.001*(x-1)^2 = 0.9995` or `1e-5*(y + x^2 + 1) = 0` with `y = x` (GitHub issue #8), was reported
+  solved; it fails. A model that stopped short of convergence is now iterated further, or fails, instead of
+  returning a wrong value.
+- **One verdict everywhere**: the command line, the GUI and the parametric studies call a model solved only when every
+  equation is met by a check made after the solve. A point of a study that fails is not the start of the next one.
+- **An infinite or undefined value is an error** where it appears, with the variable and the equation
+  (`a = exp(1000)` was solved with `a = inf`).
+- **A variable that no equation determines is an error**, also when another equation is redundant: `C = 1000` written
+  twice beside `T = TO + 5` was solved with `TO = 1`, its default guess. The message names the variables without an
+  equation and the equations that are too many. Two library models have this mistake (`CSL-0137`, `CSL-0260`).
+- **`timeoutSeconds` is the time of a whole solve**, or of one point of a study (it was per block and per method), and
+  accepts decimals.
+- **`multiStartMode = always`** makes every solve go on with *Try Harder* on a block that fails.
+- **Dynamic models**: an initial value that is undefined or infinite, and a row of the table that cannot be solved, end
+  the integration with an error (they were replaced by 0, or by the values of the previous row). The numbers of
+  evaluations in the report count all the work, so they are not comparable with those of earlier versions.
+- **Retired keys of `coolsolve.conf`**, ignored with a warning (`O001`): `relativeTolerance`, `lsRelaxedTolerance`,
+  `deepSearchPipelineMode`, `tearingInnerIterations`, `multiStartEnabled` (write `multiStartMode`),
+  `multiStartMaxRestarts`, `trEta`, `enableSymbolicReduction`, `debugReductionPath`. A value that a key cannot take gives
+  the same warning. `multiStartNumCores` is now `threads`; the former name still works.
 
 ### Fixed
 
@@ -62,6 +77,9 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 - **Strings in `IF`**: `IF(s$, 'banana', 10, 20, 30)` read both strings as 0 and always took the "equal" branch,
   without any message. `IF` compares and returns numbers, as in EES: a string where `IF` expects a number is now a
   parse error, which names the condition that compares the strings, `IF(s$ = 'banana', X, Y)` (GitHub issue #9).
+- **Dynamic models**: the smallest step (`integralMinStep`) is tried before RK45 or BDF gives up; the initial value of a
+  state may call functions, properties and tables (`y = LOOKUP('c', 1, 1) + INTEGRAL(…)`).
+- **`coolpropCacheEnabled = false`** had no effect.
 - **Integral tab after opening a ZIP**: a table column of a 2-D array (`T[1,2]`) was read as two columns, which
   shifted the values of the next ones.
 
@@ -104,6 +122,27 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 
 ### Solver
 
+@@REL@@
+- ***Try Harder* is new**, and also on the command line: `--try-harder`. The blocks that *Solve* solves are solved the same
+  way; one that fails is reformulated (tearing, equation scaling), then tried with other methods and from starting points
+  spread over the temperatures and pressures that the model gives. The attempts run in parallel (`threads`, 4 by default),
+  for 60 s at most without a `timeoutSeconds`, and the solution does not depend on the number of threads. The console says
+  which attempt solved the block.
+- **Pseudo-transient continuation** (`PseudoTransient`), a new method: cautious steps that grow to Newton's as the residual
+  falls.
+- **Large blocks**: a sparse factorisation from 200 unknowns on. The library model `CSL-0326` (3599 unknowns in one block)
+  takes 3 s instead of 50 to 60 s.
+- **Fewer property calls**: a property is differentiated only with respect to the inputs that depend on an unknown, and an
+  ammonia–water state solved a moment ago is not solved again (the ammonia–water models of the library take half the time).
+- **Dynamic models**: the variables that no rate reads are solved at the rows of the table only, and no point is solved
+  twice: six solves per step of RK45, four of RK4.
+- **New warnings**: `W003`, a value that no physical state has (a negative pressure, a mass fraction above 1); `W004`,
+  variables that the equations do not determine; `I003`, a variable without a value at a row of the integral table (an
+  efficiency 0/0 at the start), whose cell stays empty.
+- **Smaller blocks**: a value that the model gives through an output of a `CALL` stays out of the block of the `CALL`. This
+  replaces the symbolic reduction (`enableSymbolicReduction`).
+- **The keys of `coolsolve.conf` are in three parts**: User, Expert (which methods run) and Developer (the parameters of one
+  method). The Config tab shows the first two; its default for `enableTearing` was wrong.
 - **Exact derivatives inside the saturation dome of a pure fluid**: CoolProp's `first_partial_deriv()` is that of
   the homogeneous phase there, so CoolSolve fell back to finite differences for every two-phase property call
   (quality, (P,h), (T,x), …). The derivatives are now those of the lever rule, from CoolProp's saturation derivatives
@@ -112,6 +151,9 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 
 ### Tests
 
+- **Benchmark of what the user runs**, *Solve* and *Try Harder* with and without guesses: `[policy-benchmark]` on the
+  examples, `[library-heldout]` on the library; `[false-success]`, the models that must not be reported as solved; every key
+  of `coolsolve.conf` has a test of its effect ([Contributing §5](contributing.md)).
 - The formation enthalpies of the NASA-Glenn ideal gases are checked against CoolProp 8.1's ATcT values
   (`HFORMATION`): within 0.1 kJ/mol for CO, CO2, CH4, H2O, 0.9 kJ/mol for the n-alkanes.
 - Every pure fluid of CoolProp must be reachable by its name (a CoolProp update that adds a fluid fails the test until

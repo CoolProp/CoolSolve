@@ -328,7 +328,7 @@ The file is git-ignored. It is created with a header line on first write:
 | Field | Meaning |
 |-------|---------|
 | `timestamp` | UTC, ISO 8601 |
-| `kind` | `solve` or `tryharder` (Deep Search) |
+| `kind` | `solve` or `tryharder` |
 | `outcome` | `success`, `failed`, `parse_error` |
 | `duration_ms` | Wall-clock duration of the whole attempt |
 | `model_bytes` | Size of the `.eescode` source ("model length") |
@@ -519,7 +519,7 @@ Implemented in `Toolbar.tsx`.  All actions include keyboard shortcuts:
 | Save | `Ctrl+S` | Save the ZIP bundle. On first save, opens the native OS Save picker (`showSaveFilePicker`) and remembers the `FileSystemFileHandle`; subsequent saves silently overwrite the same file and clear the unsaved `*` indicator (an edit made during the save keeps it). The model takes the name of the chosen file: its `.eescode` in the bundle is `<file>.eescode`. The toolbar shows the model name (click to rename it), the tab title and the button tooltip the file. Falls back to a browser download when the File System Access API is unavailable (Firefox, Safari, plain HTTP other than `localhost`): each Save is then a new download |
 | Save As | `Ctrl+Shift+S` | Always open the native OS Save picker (or prompt for a new bundle name in fallback browsers), switch the active target file to the newly chosen `.zip` and rename the model after it |
 | Solve | `F2` or `Ctrl+Enter` | Run async solve, stream progress via SSE. `F2` is the EES key; it also works while the editor has the focus (Monaco's own `F2`, *Rename Symbol*, is overridden) |
-| Try Harder | `F2` or `Ctrl+Enter` (after a failure) | Solve again with `deepSearch: true`: a block that *Solve* does not solve is tried reformulated (symbolic reduction, tearing, equation scaling), then with the methods of `deepSearchPipeline`, then from other starting values (unless `multiStartMode = never`). The attempts run on `threads` threads. The Solve button becomes Try Harder when the previous run failed; editing the model, the initials or the configuration brings Solve back. |
+| Try Harder | `F2` or `Ctrl+Enter` (after a failure) | Solve again with `deepSearch: true`: a block that *Solve* does not solve is tried reformulated (tearing, equation scaling), then from other starting values (unless `multiStartMode = never`) and with the methods of `deepSearchPipeline`. The console says which attempt solved it (`V006`). The attempts run on `threads` threads. The Solve button becomes Try Harder when the previous run failed; editing the model, the initials or the configuration brings Solve back. |
 | Debug Solve | `Ctrl+Shift+Enter` | Solve with tracing enabled, generate debug output |
 | Stop | `Escape` | Cancel running solve |
 | Update Guesses | `Ctrl+G` | Copy solved values into initial guesses |
