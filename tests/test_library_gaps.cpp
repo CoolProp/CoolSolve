@@ -6144,6 +6144,16 @@ TEST_CASE("CS-GAP-ACCENTED-IDENT: names stay case-insensitive with accented lett
     CHECK(m.count("Detarage") == 0);
 }
 
+TEST_CASE("A guess file does not change a built-in constant", "[library-gaps][initials-constant]") {
+    // `pi = 4` in the .initials file made the program compute with pi = 4
+    const std::string code = "d = 2\nA = pi*d^2/4\nW = g#*d\nx^2 = A\n";
+    auto run = runModel(code, {}, "pi = 4\ng# = 10 \"m/s^2\"\nx = 1.5\n");
+    REQUIRE(run.solveOk);
+    CHECK_THAT(run.vars.at("A"), WithinRel(3.14159265358979, 1e-12));
+    CHECK_THAT(run.vars.at("W"), WithinRel(19.6133, 1e-12));
+    CHECK_THAT(run.vars.at("x"), WithinRel(1.77245385090552, 1e-9));
+}
+
 TEST_CASE("CS-GAP-ACCENTED-IDENT: .initials, solution file and JSON in UTF-8", "[library-gaps][accented-ident]") {
     const fs::path dir = fs::temp_directory_path() / "coolsolve_test_accented_files";
     fs::remove_all(dir);

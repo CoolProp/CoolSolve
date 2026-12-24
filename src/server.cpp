@@ -2633,7 +2633,7 @@ int startServer(const ServerOptions& options) {
                             for (const auto& [name, val] : currentInitials) {
                                 if (!name.empty() && name.back() == '$') continue;
                                 auto* vinfo = ir.getVariableMutable(name);
-                                if (vinfo) {
+                                if (vinfo && !Constants::isConstant(name)) {
                                     vinfo->solutionValue = val;
                                 }
                             }

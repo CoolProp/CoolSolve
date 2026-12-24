@@ -71,6 +71,8 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
   naming the call (CoolProp's incompressibles have no molar mass).
 - **`Chlorine`, `Chloroethene`, `EthyleneOxide`, `IsoHexane`** were refused as *not in CoolProp*: they are CoolProp
   fluids. `IsoOctane` is not (the language reference listed it).
+- **Built-in constants and guess files**: a line `pi = ...` or `g# = ...` in a `.initials` file replaced the value of
+  the constant in the calculation. The constants now keep their value.
 - **String variables written twice**: the `.sol` and `.initials` files and the variable table of the GUI listed
   each string variable also as the number 0 (`fluid$ = 0.0` beside `fluid$ = 'R22'`); it is now written once, as
   its string (GitHub issue #4). A tool that compares `.sol` files should ignore the `name$ = 0.0` lines of older
