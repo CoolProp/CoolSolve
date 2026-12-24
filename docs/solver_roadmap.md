@@ -559,6 +559,9 @@ loss on the held-out set, at an equal budget.
   block took a wrong branch. The report could name the blocks that feed the
   failing one.
 
+Two limits to know: a model that *Try Harder* solves in nearly 60 s (`CSL-0315`: 53 s) may not solve on a slower
+machine (raise `timeoutSeconds`), and a parametric study does not show the warnings O001 of `coolsolve.conf`.
+
 ### 9.6 Done when
 
 | Criterion | Result |
