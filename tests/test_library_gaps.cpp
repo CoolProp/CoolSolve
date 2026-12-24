@@ -25400,7 +25400,7 @@ x*y = 0.09
         auto run = runModel(code, {}, "", [cores](SolverOptions& o) {
             o.solverPipeline = {SolverStrategy::Newton};
             o.multiStartMode = MultiStartMode::Always;
-            o.multiStartNumCores = cores;
+            o.threads = cores;
         });
         INFO(run.message);
         REQUIRE(run.solveOk);
@@ -25431,7 +25431,7 @@ x*y = 0.01
         auto run = runModel(code, {}, "", [cores](SolverOptions& o) {
             o.solverPipeline = {SolverStrategy::Newton};
             o.multiStartMode = MultiStartMode::Always;
-            o.multiStartNumCores = cores;
+            o.threads = cores;
         });
         CHECK_FALSE(run.solveOk);
         INFO(run.message);

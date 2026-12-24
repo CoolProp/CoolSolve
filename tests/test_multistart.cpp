@@ -64,8 +64,6 @@ SolveOutcome solveFromSource(const std::string& code, SolverOptions opts) {
 
 // Default options: Newton-only pipeline so the singular-Jacobian failure is
 // not masked by BisectionND/Homotopy fallbacks — this isolates multi-start.
-// Multi-start is set to Always so legacy `multiStartEnabled = true/false`
-// overrides below continue to work as a pure on/off switch for these tests.
 SolverOptions newtonOnlyOpts() {
     SolverOptions opts;
     opts.tolerance = 1e-8;
@@ -93,14 +91,13 @@ TEST_CASE("Multi-start rescues a block with singular Jacobian at default guess",
           "[solver][multistart]") {
     // Without multi-start: Newton-only fails (singular Jacobian / stall).
     SolverOptions optsOff = newtonOnlyOpts();
-    optsOff.multiStartEnabled = false;
+    optsOff.multiStartMode = MultiStartMode::Never;
     auto off = solveFromSource(kSingularScaleBlock, optsOff);
     REQUIRE(off.ir != nullptr);
     REQUIRE_FALSE(off.success);
 
     // With multi-start: the scale x0.1 candidate lands exactly on the solution.
     SolverOptions optsOn = newtonOnlyOpts();
-    optsOn.multiStartEnabled = true;
     optsOn.multiStartMaxRestarts = 4;
     auto on = solveFromSource(kSingularScaleBlock, optsOn);
     REQUIRE(on.success);
@@ -124,7 +121,7 @@ TEST_CASE("Multi-start rescues a block with singular Jacobian at default guess",
 TEST_CASE("Multi-start disabled leaves the singular block unsolved",
           "[solver][multistart]") {
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = false;
+    opts.multiStartMode = MultiStartMode::Never;
     auto out = solveFromSource(kSingularScaleBlock, opts);
     REQUIRE_FALSE(out.success);
 }
@@ -133,7 +130,6 @@ TEST_CASE("Multi-start respects multiStartMaxRestarts=0 (no candidates)",
           "[solver][multistart]") {
     // maxRestarts=0 produces no candidates, so the block is not retried.
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
     opts.multiStartMaxRestarts = 0;
     auto out = solveFromSource(kSingularScaleBlock, opts);
     REQUIRE_FALSE(out.success);
@@ -147,7 +143,6 @@ TEST_CASE("Multi-start is zero-overhead when the block converges first time",
         "b = 3\n"
         "c = a + b\n";
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
     auto out = solveFromSource(code, opts);
     REQUIRE(out.success);
     // No V006 (multi-start) diagnostic should be emitted.
@@ -163,9 +158,8 @@ TEST_CASE("Multi-start parallel mode rescues the singular block",
     // Same singular-Jacobian block as above, but candidates run concurrently.
     // The parallel path must recover the same solution (x = y = 0.1).
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
     opts.multiStartMaxRestarts = 4;
-    opts.multiStartNumCores = 2;  // enable parallel multi-start
+    opts.threads = 2;  // enable parallel multi-start
     auto out = solveFromSource(kSingularScaleBlock, opts);
     REQUIRE(out.success);
     REQUIRE(out.result.variables.count("x"));
@@ -185,9 +179,8 @@ TEST_CASE("Multi-start parallel mode rescues the singular block",
 TEST_CASE("Multi-start auto cores (0) rescues the singular block",
           "[solver][multistart][parallel]") {
     SolverOptions opts = newtonOnlyOpts();
-    opts.multiStartEnabled = true;
     opts.multiStartMaxRestarts = 4;
-    opts.multiStartNumCores = 0;  // auto = use hardware_concurrency
+    opts.threads = 0;  // auto = use hardware_concurrency
     auto out = solveFromSource(kSingularScaleBlock, opts);
     REQUIRE(out.success);
     REQUIRE_THAT(out.result.variables.at("x"), WithinAbs(0.1, 1e-4));
@@ -316,11 +309,5 @@ TEST_CASE("isMultiStartActive follows the mode + deepSearch combination",
     // Never → never active.
     opts.multiStartMode = MultiStartMode::Never;
     opts.deepSearch = true;
-    REQUIRE_FALSE(opts.isMultiStartActive());
-
-    // Legacy bool override: false wins regardless of mode.
-    opts.multiStartMode = MultiStartMode::Always;
-    opts.deepSearch = true;
-    opts.multiStartEnabled = false;
     REQUIRE_FALSE(opts.isMultiStartActive());
 }

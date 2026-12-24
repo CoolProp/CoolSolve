@@ -432,8 +432,7 @@ SolverStatus Solver::solveBlockTryHarder(size_t blockIndex, const SolverOptions&
             run(k);
         }
     };
-    int threads = options.multiStartNumCores > 0 ? options.multiStartNumCores : static_cast<int>(std::thread::hardware_concurrency());
-    threads = std::clamp(threads, 1, static_cast<int>(attempts.size()));
+    const int threads = std::clamp(options.threadCount(), 1, static_cast<int>(attempts.size()));
     std::vector<std::thread> pool;
     for (int t = 1; t < threads; ++t) pool.emplace_back(work);
     work();

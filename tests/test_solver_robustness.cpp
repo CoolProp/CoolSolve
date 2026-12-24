@@ -101,7 +101,7 @@ struct SolverConfig {
     bool enableTearing;
     bool enableSymbolicReduction = false;
     int trBroydenRecomputeInterval = 0;  // hybrd-style TrustRegion Broyden reuse (0 = legacy/disabled)
-    int multiStartNumCores = 1;          // 1 = sequential multi-start (default); 0/N>1 = parallel
+    int threads = 1;          // 1 = sequential multi-start (default); 0/N>1 = parallel
     // Globalisation strategy when the pipeline contains Kinsol (linesearch/picard/fp).
     coolsolve::KinsolGlobalStrategy kinsolStrategy = coolsolve::KinsolGlobalStrategy::LineSearch;
     bool enableEquationScaling = false;  // equilibrated Newton steps (SolverOptions::enableEquationScaling)
@@ -196,7 +196,7 @@ static RobustnessResult testFile(const fs::path& filepath, const SolverConfig& c
     opts.enableTearing = cfg.enableTearing;
     opts.enableSymbolicReduction = cfg.enableSymbolicReduction;
     opts.trBroydenRecomputeInterval = cfg.trBroydenRecomputeInterval;
-    opts.multiStartNumCores = cfg.multiStartNumCores;
+    opts.threads = cfg.threads;
     opts.kinsolGlobalStrategy = cfg.kinsolStrategy;
     opts.enableEquationScaling = cfg.enableEquationScaling;
 

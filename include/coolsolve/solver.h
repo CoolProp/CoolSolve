@@ -112,15 +112,11 @@ std::string pipelineModeToString(SolverPipelineMode mode);
 
 /**
  * @brief When to engage the multi-start fallback on a failed block.
- *
- * Replaces the legacy boolean `multiStartEnabled`.  The legacy flag is still
- * parsed from `coolsolve.conf` for backward compatibility and mapped to one
- * of these modes (`true` → `Always`, `false` → `Never`).
  */
 enum class MultiStartMode {
-    Always,        ///< Engage on every solve (legacy multiStartEnabled = true)
+    Always,        ///< Engage on every solve
     InDeepSearch,  ///< Engage only when running a Deep Search (default)
-    Never          ///< Never engage (legacy multiStartEnabled = false)
+    Never          ///< Never engage
 };
 
 /**
@@ -177,7 +173,6 @@ struct SolverOptions {
     // Trust region options
     double trInitialRadius = 10.0;    // Initial trust region radius (larger for aggressive steps)
     double trMaxRadius = 1000.0;      // Maximum trust region radius
-    double trEta = 0.05;              // Threshold for accepting step (rho >= eta) - more lenient
     double trShrinkFactor = 0.5;      // Factor to shrink trust region on rejection (less aggressive)
     double trGrowFactor = 2.0;        // Factor to grow trust region on good steps
     bool trAdaptiveRadius = true;     // Adaptive initial radius based on Cauchy step norm
@@ -217,7 +212,6 @@ struct SolverOptions {
     bool enableTearing = false;           // Use tearing for large blocks when true
     int tearingMaxIterations = 100;      // Max outer (tear) Newton iterations
     int tearingMinBlockSize = 3;         // Only apply tearing to blocks of this size or larger
-    int tearingInnerIterations = 5;      // Max 1D iterations per equation in acyclic solve
 
     // --- Symbolic Block Reduction ---
     // When enabled, blocks are pre-processed to reduce their size before the
@@ -234,31 +228,12 @@ struct SolverOptions {
     // provided.  Zero overhead when every block converges on the first try:
     // the candidate search only triggers after a block failure.
     // Size-1 blocks are skipped (Newton1D already does its own multi-probe).
-    //
-    // -- Legacy boolean (deprecated, kept for backward compatibility) --
-    // Setting `multiStartEnabled = false` in coolsolve.conf forces
-    // MultiStartMode::Never.  Setting it to `true` forces Always.  When both
-    // are present in the file, the last one wins.  When neither is present,
-    // `multiStartMode` (default InDeepSearch) decides.
-    bool multiStartEnabled = true;
-    // Canonical multi-start engagement mode (default: InDeepSearch).
+    // When it engages (default: InDeepSearch).
     MultiStartMode multiStartMode = MultiStartMode::InDeepSearch;
     // Number of alternative starting points to try on a failed block.
     // Each candidate replays the full solver pipeline, so large values increase
     // the worst-case cost of a failure.  Default: 4.
     int  multiStartMaxRestarts = 4;
-    // Number of threads used to evaluate multi-start candidates concurrently.
-    // 1  = sequential (bit-for-bit identical to the original behaviour,
-    //      zero threading overhead).
-    // N>1= run up to N candidates concurrently (first-to-converge wins).
-    // 0  = auto: min(hardware_concurrency, number of candidates).
-    // Only consulted when multi-start is engaged (a block actually fails
-    // and the mode allows it) — zero overhead otherwise.  Parallel candidates
-    // reuse the thread-safe solveBlockSequential core (see
-    // Solver::solveBlockMultiStartParallel).  Default: 4 — multi-start only
-    // triggers on failure, so the threading overhead is amortised across the
-    // expensive candidate re-solves.
-    int  multiStartNumCores = 4;
 
     // --- BisectionND options ---
     // BisectionND is a derivative-free sign-change bisection solver.
@@ -344,6 +319,12 @@ struct SolverOptions {
     bool deepSearch = false;
 
     // Performance and safety
+    /// Threads of all parallel work: the attempts of Try Harder, the candidates of multi-start, the strategies of a
+    /// parallel pipeline. 1: one after the other; 0: one thread for each processor.
+    int threads = 4;
+    int threadCount() const {
+        return threads > 0 ? threads : std::max(1, static_cast<int>(std::thread::hardware_concurrency()));
+    }
     int timeoutSeconds = 0;           // Budget of a whole solve (one point of a parametric study), in s (0 = none)
 
     // Progress callback (optional, for GUI/SSE reporting)
@@ -425,19 +406,8 @@ struct SolverOptions {
     double integralOutputInterval= 0.0;     // default output spacing when
                                             //   $IntegralTable omits the ':n'
 
-    /**
-     * @brief Resolve the multi-start engagement rule against the current
-     *        run-time state.
-     *
-     * Combines the legacy `multiStartEnabled` bool with the canonical
-     * `multiStartMode` enum:
-     *   - `multiStartEnabled == false` always wins (legacy off).
-     *   - `Always`       → engaged.
-     *   - `Never`        → not engaged.
-     *   - `InDeepSearch` → engaged only when `deepSearch == true`.
-     */
+    /// True when a block that fails is tried again from other starts (`multiStartMode`).
     bool isMultiStartActive() const {
-        if (!multiStartEnabled) return false;
         switch (multiStartMode) {
             case MultiStartMode::Always:       return true;
             case MultiStartMode::Never:        return false;
@@ -1185,7 +1155,7 @@ private:
      * @brief Solve a block, retrying from alternative starting points if the
      *        normal pipeline fails (roadmap §4.2 multi-start fallback).
      *
-     * Only engages when `options.multiStartEnabled` is true and the block has
+     * Only engages when `options.isMultiStartActive()` and the block has
      * more than one unknown.  Candidates are derived from each variable's
      * inferred physical kind so that, e.g., all pressure variables are shifted
      * together to a plausible operating level.  Zero overhead when the first
@@ -1206,7 +1176,7 @@ private:
      *        gives a physically impossible value, the ladder of reformulations, methods and starts.
      *
      * The first attempt in the order of the ladder that succeeds gives the solution, whatever the number of threads
-     * (`multiStartNumCores`). All the blocks of a solve share a budget of time.
+     * (`threads`). All the blocks of a solve share a budget of time.
      * @param rescue  the attempt that solved the block, for the user; empty when *Solve* did
      */
     SolverStatus solveBlockTryHarder(size_t blockIndex, const SolverOptions& options, SolverTrace* trace,
@@ -1240,7 +1210,7 @@ private:
      * `trace` and `multistartInfo`; on overall failure it restores the lowest-
      * residual candidate and returns `firstAttemptStatus`.
      *
-     * Only invoked when `multiStartNumCores > 1`; the default single-core path
+     * Only invoked with more than one thread (`SolverOptions::threads`); the single-core path
      * stays inline in solveBlockWithMultiStart() so the original sequential
      * behaviour is bit-for-bit unchanged when parallelism is off.
      *

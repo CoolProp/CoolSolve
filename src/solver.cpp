@@ -234,255 +234,6 @@ std::unique_ptr<NonLinearSolver> createSolver(SolverStrategy strategy) {
     }
 }
 
-// ============================================================================
-// Config file loading
-// ============================================================================
-
-static std::string trim(const std::string& s) {
-    auto start = s.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return "";
-    auto end = s.find_last_not_of(" \t\r\n");
-    return s.substr(start, end == std::string::npos ? std::string::npos : end - start + 1);
-}
-
-static bool parseBool(const std::string& v) {
-    std::string s = v;
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (s == "true" || s == "1" || s == "yes") return true;
-    if (s == "false" || s == "0" || s == "no") return false;
-    return std::stoi(v) != 0;
-}
-
-/// Parse a comma-separated list of solver strategy names into a vector.
-/// Unknown names are silently skipped (mirrors the historical behaviour of
-/// `solverPipeline`).  Returns true if at least one strategy was recognised.
-static bool parseStrategyList(const std::string& val, std::vector<SolverStrategy>& out) {
-    out.clear();
-    std::istringstream ss(val);
-    std::string token;
-    while (std::getline(ss, token, ',')) {
-        token = trim(token);
-        if (token.empty()) continue;
-        SolverStrategy strat;
-        if (parseStrategy(token, strat)) {
-            out.push_back(strat);
-        } else {
-            std::cerr << "[Warning] unknown solver strategy '" << token
-                      << "' in pipeline list; ignored.\n";
-        }
-    }
-    return !out.empty();
-}
-
-bool loadSolverOptionsFromFile(const std::string& path, SolverOptions& options) {
-    std::ifstream f(path);
-    if (!f.is_open()) return false;
-    std::string line;
-    while (std::getline(f, line)) {
-        line = trim(line);
-        if (line.empty() || line[0] == '#') continue;
-        auto eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        std::string key = trim(line.substr(0, eq));
-        std::string val = trim(line.substr(eq + 1));
-        if (key.empty()) continue;
-        try {
-            if (key == "maxIterations") options.maxIterations = std::stoi(val);
-            else if (key == "tolerance") options.tolerance = std::stod(val);
-            else if (key == "relativeTolerance")
-                std::cerr << "[Warning] relativeTolerance is deprecated and ignored: a block is solved when its equations meet "
-                             "the tolerance, or at their rounding noise, however far from the solution it started" << std::endl;
-            else if (key == "stepTolerance") options.stepTolerance = std::stod(val);
-            else if (key == "verbose") options.verbose = parseBool(val);
-            else if (key == "lsAlpha") options.lsAlpha = std::stod(val);
-            else if (key == "lsRho") options.lsRho = std::stod(val);
-            else if (key == "lsMaxIterations") options.lsMaxIterations = std::stoi(val);
-            else if (key == "lsMinStep") options.lsMinStep = std::stod(val);
-            else if (key == "lsRelaxedTolerance")
-                std::cerr << "[Warning] lsRelaxedTolerance is deprecated and ignored: a stalled iteration is a solution only "
-                             "at the rounding noise of the equations.\n";
-            else if (key == "lsNonMonotoneMemory") options.lsNonMonotoneMemory = std::stoi(val);
-            else if (key == "enableScaling") options.enableScaling = parseBool(val);
-            else if (key == "enableEquationScaling") options.enableEquationScaling = parseBool(val);
-            else if (key == "broydenRecomputeInterval") options.broydenRecomputeInterval = std::stoi(val);
-            else if (key == "trInitialRadius") options.trInitialRadius = std::stod(val);
-            else if (key == "trMaxRadius") options.trMaxRadius = std::stod(val);
-            else if (key == "trEta") options.trEta = std::stod(val);
-            else if (key == "trShrinkFactor") options.trShrinkFactor = std::stod(val);
-            else if (key == "trGrowFactor") options.trGrowFactor = std::stod(val);
-            else if (key == "trAdaptiveRadius") options.trAdaptiveRadius = parseBool(val);
-            else if (key == "trBroydenRecomputeInterval") options.trBroydenRecomputeInterval = std::stoi(val);
-            else if (key == "trBroydenRestartRejects") options.trBroydenRestartRejects = std::stoi(val);
-            else if (key == "partitionedMaxIterations") options.partitionedMaxIterations = std::stoi(val);
-            else if (key == "partitionedRelaxation") options.partitionedRelaxation = std::stod(val);
-            else if (key == "partitionedMinDiagonal") options.partitionedMinDiagonal = std::stod(val);
-            else if (key == "partitionedMinBlockSize") options.partitionedMinBlockSize = std::stoi(val);
-            else if (key == "enableTearing") options.enableTearing = parseBool(val);
-            else if (key == "enableSymbolicReduction") options.enableSymbolicReduction = parseBool(val);
-            else if (key == "debugReductionPath") options.debugReductionPath = val;
-            else if (key == "tearingMaxIterations") options.tearingMaxIterations = std::stoi(val);
-            else if (key == "tearingMinBlockSize") options.tearingMinBlockSize = std::stoi(val);
-            else if (key == "tearingInnerIterations") options.tearingInnerIterations = std::stoi(val);
-            else if (key == "timeoutSeconds") options.timeoutSeconds = std::stoi(val);
-            // Levenberg-Marquardt options
-            else if (key == "lmInitialLambda") options.lmInitialLambda = std::stod(val);
-            else if (key == "lmLambdaIncrease") options.lmLambdaIncrease = std::stod(val);
-            else if (key == "lmLambdaDecrease") options.lmLambdaDecrease = std::stod(val);
-            else if (key == "lmMinLambda") options.lmMinLambda = std::stod(val);
-            else if (key == "lmMaxLambda") options.lmMaxLambda = std::stod(val);
-            else if (key == "lmNielsenUpdate") options.lmNielsenUpdate = parseBool(val);
-            else if (key == "lmGeodesicAcceleration") options.lmGeodesicAcceleration = parseBool(val);
-            // Solver pipeline configuration
-            else if (key == "solverPipeline") {
-                parseStrategyList(val, options.solverPipeline);
-            }
-            else if (key == "pipelineMode") {
-                std::string lower = val;
-                std::transform(lower.begin(), lower.end(), lower.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (lower == "parallel") {
-                    options.pipelineMode = SolverPipelineMode::Parallel;
-                } else {
-                    options.pipelineMode = SolverPipelineMode::Sequential;
-                }
-            }
-            // The methods of Try Harder, with the parsing rules of solverPipeline
-            else if (key == "deepSearchPipeline") {
-                parseStrategyList(val, options.deepSearchPipeline);
-            }
-            else if (key == "deepSearchPipelineMode")
-                std::cerr << "[Warning] deepSearchPipelineMode is deprecated and ignored: Try Harder runs its attempts on "
-                             "multiStartNumCores threads.\n";
-            // BisectionND options
-            else if (key == "bisectionNDMaxBlockSize") options.bisectionNDMaxBlockSize = std::stoi(val);
-            else if (key == "bisectionNDIterFactor")   options.bisectionNDIterFactor   = std::stod(val);
-            // KINSOL options
-            else if (key == "kinsolGlobalStrategy") {
-                std::string lower = val;
-                std::transform(lower.begin(), lower.end(), lower.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (lower == "linesearch" || lower == "line_search" || lower == "ls" || lower == "newton")
-                    options.kinsolGlobalStrategy = KinsolGlobalStrategy::LineSearch;
-                else if (lower == "picard" || lower == "richardson")
-                    options.kinsolGlobalStrategy = KinsolGlobalStrategy::Picard;
-                else if (lower == "fp" || lower == "fixedpoint" || lower == "fixed_point" || lower == "anderson")
-                    options.kinsolGlobalStrategy = KinsolGlobalStrategy::FixedPoint;
-                else {
-                    std::cerr << "[Warning] kinsolGlobalStrategy='" << val
-                              << "' is not one of {linesearch, picard, fp}; "
-                              << "falling back to default (linesearch).\n";
-                    options.kinsolGlobalStrategy = KinsolGlobalStrategy::LineSearch;
-                }
-            }
-            else if (key == "kinsolLineSearchAlpha") {
-                double v = std::stod(val);
-                if (v <= 0.0 || v >= 1.0) {
-                    std::cerr << "[Warning] kinsolLineSearchAlpha=" << v
-                              << " out of range (0,1); falling back to default (1e-4).\n";
-                    options.kinsolLineSearchAlpha = 1e-4;
-                } else {
-                    options.kinsolLineSearchAlpha = v;
-                }
-            }
-            else if (key == "kinsolLineSearchMaxIters") options.kinsolLineSearchMaxIters = std::stoi(val);
-            else if (key == "kinsolPicardOmega") {
-                double v = std::stod(val);
-                if (v <= 0.0) {
-                    std::cerr << "[Warning] kinsolPicardOmega=" << v
-                              << " must be > 0; falling back to default (1.0).\n";
-                    options.kinsolPicardOmega = 1.0;
-                } else {
-                    options.kinsolPicardOmega = v;
-                }
-            }
-            else if (key == "kinsolAndersonDepth")   options.kinsolAndersonDepth   = std::stoi(val);
-            else if (key == "kinsolAndersonRelaxation") {
-                double v = std::stod(val);
-                if (v <= 0.0 || v > 1.0) {
-                    std::cerr << "[Warning] kinsolAndersonRelaxation=" << v
-                              << " out of range (0,1]; falling back to default (1.0).\n";
-                    options.kinsolAndersonRelaxation = 1.0;
-                } else {
-                    options.kinsolAndersonRelaxation = v;
-                }
-            }
-            // Multi-start fallback (roadmap §4.2)
-            else if (key == "multiStartEnabled") {
-                // Legacy boolean: still accepted for backward compatibility.
-                // Maps onto MultiStartMode so a single source of truth decides
-                // engagement (see SolverOptions::isMultiStartActive).
-                bool v = parseBool(val);
-                options.multiStartEnabled = v;
-                options.multiStartMode = v ? MultiStartMode::Always
-                                           : MultiStartMode::Never;
-            }
-            else if (key == "multiStartMode") {
-                MultiStartMode m;
-                if (parseMultiStartMode(val, m)) {
-                    options.multiStartMode = m;
-                    // Keep the legacy bool in sync so old code paths that still
-                    // consult `multiStartEnabled` see a consistent value.
-                    options.multiStartEnabled = (m != MultiStartMode::Never);
-                } else {
-                    std::cerr << "[Warning] multiStartMode='" << val
-                              << "' is not one of {always, deepsearch, never}; "
-                              << "falling back to default (deepsearch).\n";
-                    options.multiStartMode = MultiStartMode::InDeepSearch;
-                }
-            }
-            else if (key == "multiStartMaxRestarts") {
-                int v = std::stoi(val);
-                if (v < 0) {
-                    std::cerr << "[Warning] multiStartMaxRestarts=" << v
-                              << " is negative; falling back to default (4).\n";
-                    options.multiStartMaxRestarts = 4;
-                } else {
-                    options.multiStartMaxRestarts = v;
-                }
-            }
-            else if (key == "multiStartNumCores") {
-                int v = std::stoi(val);
-                if (v < 0) {
-                    std::cerr << "[Warning] multiStartNumCores=" << v
-                              << " is negative; falling back to default (4).\n";
-                    options.multiStartNumCores = 4;
-                } else {
-                    options.multiStartNumCores = v;
-                }
-            }
-            // CoolProp integration options
-            else if (key == "coolpropBackend") options.coolpropConfig.backend = val;
-            else if (key == "coolpropUseAbstractState") options.coolpropConfig.useAbstractState = parseBool(val);
-            else if (key == "coolpropEnableAnalyticalDerivatives") options.coolpropConfig.enableAnalyticalDerivatives = parseBool(val);
-            else if (key == "coolpropCacheEnabled") options.coolpropConfig.cacheEnabled = parseBool(val);
-            else if (key == "coolpropEnableSuperancillaries") options.coolpropConfig.enableSuperancillaries = parseBool(val);
-            else if (key == "coolpropChebyshevDensitySolver") options.coolpropConfig.chebyshevDensitySolver = parseBool(val);
-            else if (key == "coolpropIncompChebyshevCaloric") options.coolpropConfig.incompChebyshevCaloric = parseBool(val);
-            // LaTeX report options
-            else if (key == "enableLatexReport") options.enableLatexReport = parseBool(val);
-            else if (key == "latexCompiler") options.latexCompiler = val;
-            // --- Equation-based integration ---
-            else if (key == "integralMethod") {
-                std::string lower = val;
-                std::transform(lower.begin(), lower.end(), lower.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                options.integralMethod = lower;  // validated by makeIntegratorOptions
-            }
-            else if (key == "integralFixedStep")      options.integralFixedStep = std::stod(val);
-            else if (key == "integralMaxSteps")       options.integralMaxSteps = std::stoi(val);
-            else if (key == "integralRelTol")         options.integralRelTol = std::stod(val);
-            else if (key == "integralAbsTol")         options.integralAbsTol = std::stod(val);
-            else if (key == "integralMinStep")        options.integralMinStep = std::stod(val);
-            else if (key == "integralMaxStep")        options.integralMaxStep = std::stod(val);
-            else if (key == "integralRichardson")     options.integralRichardson = parseBool(val);
-            else if (key == "integralOutputInterval") options.integralOutputInterval = std::stod(val);
-        } catch (...) {
-            // Ignore malformed values
-        }
-    }
-    return true;
-}
-
 // Newton, TrustRegion, and LM solver implementations are in separate files:
 
 // Newton, TrustRegion, and LevenbergMarquardt implementations moved to:
@@ -1626,7 +1377,11 @@ SolverStatus Solver::solveBlockParallel(size_t blockIndex,
     // user's cancellation and the deadline reach every thread through its copy of the options.
     auto parallelStop = std::make_shared<std::atomic<bool>>(false);
 
+    const size_t width = static_cast<size_t>(options.threadCount());
     for (const auto& strategy : pipeline) {
+        // At most `width` at a time: each waits for the end of the one that many places before it
+        if (futures.size() >= width) futures[futures.size() - width].wait();
+        if (parallelStop->load()) break;
         // Each thread gets its own copy of x
         Eigen::VectorXd x_copy = x;
 
@@ -1980,7 +1735,6 @@ SolverStatus Solver::solveBlockTearing(size_t blockIndex,
 
     const size_t nTear = tearVarIndices.size();
     const int maxOuter = options.tearingMaxIterations;
-    const int maxInner = options.tearingInnerIterations;
 
     if (options.verbose) {
         std::cout << "Tearing: block " << blockIndex << " tear vars=" << nTear
@@ -2077,10 +1831,7 @@ SolverStatus Solver::solveBlockTearing(size_t blockIndex,
         // matched variable is updated with a single Newton step using the
         // diagonal Jacobian entry.  After each update, downstream residuals
         // are corrected via the Jacobian (off-diagonal entries), avoiding
-        // re-evaluation of the entire block.  This replaces the previous
-        // inner Newton loop that called blockEval.evaluate() for every
-        // acyclic equation × up to maxInner iterations — the dominant cost
-        // for blocks with expensive CoolProp or procedure-call evaluations.
+        // re-evaluation of the entire block.
         for (size_t k = 0; k < nonTearEqLocalIndices.size(); ++k) {
             size_t eq = nonTearEqLocalIndices[k];
             double fEq = F(static_cast<int>(eq));
@@ -2487,11 +2238,7 @@ SolverStatus Solver::solveBlockWithMultiStart(size_t blockIndex,
     // available.  The parallel path is self-contained (it updates the
     // evaluator, trace, and multistartInfo itself).  The single-core path
     // below stays inline so the default sequential behaviour is unchanged.
-    int effCores = options.multiStartNumCores;
-    if (effCores == 0) {
-        unsigned hw = std::thread::hardware_concurrency();
-        effCores = (hw == 0) ? 1 : static_cast<int>(hw);
-    }
+    const int effCores = options.threadCount();
     if (effCores > 1 && static_cast<int>(candidates.size()) > 1) {
         return solveBlockMultiStartParallel(blockIndex, candidates, originalGuess,
                                             options, effCores, status, firstError,
