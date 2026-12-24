@@ -82,6 +82,8 @@ function initRuntime(): void {
   let columns = new Map<string, number[]>();
   let integralVar: string | null = null;
   let builtShape: string | null = null;
+  /** The last integral table received: the page is built from its columns. */
+  let lastTable: DashboardData['integral'];
   let noResults = '';
   let autosolveTimer: number | null = null;
 
@@ -175,7 +177,7 @@ function initRuntime(): void {
     if (columns.has(k) && integralVar && Number.isFinite(playerState.t)) {
       const x = columns.get(integralVar);
       const col = columns.get(k);
-      if (x && col) return interpolateColumn(x, col, playerState.t);
+      if (x?.length && col) return interpolateColumn(x, col, playerState.t);
     }
     const rec = lookup.get(k);
     return rec && typeof rec.value === 'number' ? rec.value : NaN;
@@ -390,11 +392,20 @@ function initRuntime(): void {
   }
 
   function start(d: DashboardData): void {
-    const shape = dataShape(d);
+    // A solve that is running, was stopped or failed has no integral table, but the page still fits the
+    // model: an empty table takes its place
+    const noTable = !d.integral && lastTable && d.status?.state !== 'solved' ? lastTable : null;
+    const shape = dataShape(noTable ? { ...d, integral: noTable } : d);
     if (builtShape !== null && shape !== builtShape) {
       // The reloaded page posts `ready` again and is built once with the new data
       location.reload();
       return;
+    }
+    if (noTable) {
+      const columns = Object.fromEntries(Object.keys(noTable.columns).map((k) => [k, []]));
+      d.integral = { ...noTable, columns };
+    } else {
+      lastTable = d.integral;
     }
     restoreNaN(d);
     data = d;
