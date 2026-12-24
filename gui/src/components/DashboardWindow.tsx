@@ -230,6 +230,17 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
     setDataVersion((v) => v + 1);
   }, []);
 
+  // The pop-up on its own changed the session's code: the results are not those of this code
+  const showFallbackStale = useCallback(() => {
+    setStatus((prev) => ({
+      ...prev,
+      editor: 'closed',
+      state: 'stale',
+      canTryHarder: false,
+      message: 'editor closed: inputs changed, not solved yet',
+    }));
+  }, []);
+
   const handleAction = useCallback(
     async (action: string) => {
       const acked = await forwardToOwner({
@@ -263,13 +274,14 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
           if (Object.keys(originals).length === 0) return;
           await api.rewriteInputs(originals, undefined, true);
           useModelStore.getState().clearInputOriginals(name);
+          showFallbackStale();
           setDataVersion((v) => v + 1);
         }
       } catch (err: unknown) {
         showFallbackError(err);
       }
     },
-    [forwardToOwner, name, showFallbackError],
+    [forwardToOwner, name, showFallbackError, showFallbackStale],
   );
 
   const handleSetInput = useCallback(
@@ -287,17 +299,12 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
       try {
         const res = await api.rewriteInputs(values, undefined, true);
         useModelStore.getState().recordInputOriginals(name, res.changed);
-        setStatus((prev) => ({
-          ...prev,
-          editor: 'closed',
-          state: 'stale',
-          message: 'editor closed: inputs changed, not solved yet',
-        }));
+        showFallbackStale();
       } catch (err: unknown) {
         showFallbackError(err);
       }
     },
-    [forwardToOwner, name, showFallbackError],
+    [forwardToOwner, name, showFallbackError, showFallbackStale],
   );
 
   const handlePresentation = useCallback(() => {

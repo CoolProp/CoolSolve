@@ -247,6 +247,35 @@ def test_status_and_snapshots(base: str):
     wait_status(base, sid)
 
 
+def test_changed_since_solve(base: str):
+    """GET /files/eescode says whether the results of the session are those of its code."""
+    sid = secrets.token_hex(16)
+
+    def changed():
+        return get_json(base, "/api/v1/files/eescode", sid).get("changedSinceSolve")
+
+    def set_input(value):
+        req(base, "POST", "/api/v1/inputs", json.dumps({"values": {"a": value}}), sid=sid)
+
+    set_code(base, "a = 2\nb = 3*a\n", sid)
+    solve(base, sid)
+    seen = [changed()]
+    set_input(5)
+    seen.append(changed())
+    solve(base, sid)
+    seen.append(changed())
+    check("changedSinceSolve follows the input changes and the solves", seen == [False, True, False], str(seen))
+
+    set_input(7)
+    upload(base, {"m.eescode": "a = 1\n", "m.sol": "a = 1\n"}, sid)
+    seen = [changed()]
+    set_input(3)
+    seen.append(changed())
+    req(base, "POST", "/api/v1/back", "{}", sid=sid)
+    seen.append(changed())
+    check("changedSinceSolve of a model opened with its .sol, and after Back", seen == [False, True, True], str(seen))
+
+
 def test_model_change(base: str):
     """What belongs to a model (parametric study, integral table) goes with it and comes back with Back."""
     sid = secrets.token_hex(16)
@@ -595,6 +624,7 @@ def run_tests(base: str, repo_root: Path):
 
     test_bad_input(base)
     test_status_and_snapshots(base)
+    test_changed_since_solve(base)
     test_model_change(base)
     test_concurrent_writes(base)
 

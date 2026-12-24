@@ -29,7 +29,7 @@ export async function showSessionModel(): Promise<void> {
     api.getSavedPlots().catch(() => ({ format: 'coolsolve-plots' as const, version: 1 as const, plots: [] })),
   ]);
   const store = useModelStore.getState();
-  store.loadFile(ees.filePath, ees.content, init.content, sol.content, conf.content, ees.modelName, ees.libraryId);
+  store.loadFile(ees.filePath, ees.content, init.content, sol.content, conf.content, ees.modelName, ees.libraryId, ees.changedSinceSolve);
   store.setLookupTables(tables.tables);
   const normDiagrams = normalizeDiagramsDocument(diagrams);
   store.setDiagrams(normDiagrams);

@@ -158,7 +158,7 @@ the model library open a model without touching the model of another tab
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/api/v1/files/eescode` | Get current source code |
+| `GET` | `/api/v1/files/eescode` | Get current source code; `changedSinceSolve`: it is not the code of the last solve, or of the model as opened with its `.sol` |
 | `PUT` | `/api/v1/files/eescode` | Set source code; body: `{"content":"..."}` |
 | `GET` | `/api/v1/files/initials` | Get initial guesses text |
 | `PUT` | `/api/v1/files/initials` | Set initial guesses text |
@@ -444,6 +444,7 @@ Each `Session` holds:
 - `lastIntegralResult` / `lastIntegralCSV` / `lastIntegralCsvName` — last integral-solve trajectory (columnar JSON + raw CSV), guarded by a dedicated mutex; cleared on new/open/reset
 - `dashboards` / `dashboardAssets` / `savedPlots` — the dashboards of the model, their images and `plots.json`
 - `verdict` — state, message and time of the last solve, after the verification of its solution
+- `solvedCode` — the source of the last solve, or of the model as opened, for `changedSinceSolve`
 - `modelTitle` — title of a library model
 
 The source and the last `.sol` are read and replaced only through `eescode()`/`setEescode()` and

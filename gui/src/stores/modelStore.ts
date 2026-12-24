@@ -106,7 +106,8 @@ interface ModelState {
   setCanGoBack: (canGoBack: boolean) => void;
   addConsoleLine: (line: string) => void;
   clearConsole: () => void;
-  loadFile: (path: string, eescode: string, initials: string, sol: string, conf: string, modelName?: string, libraryId?: string) => void;
+  /** `changedSinceSolve`: the results of the session are not those of `eescode`. */
+  loadFile: (path: string, eescode: string, initials: string, sol: string, conf: string, modelName?: string, libraryId?: string, changedSinceSolve?: boolean) => void;
   clearModel: () => void;
   addParametricStudy: (study: SavedParametricStudy) => void;
   removeParametricStudy: (id: string) => void;
@@ -226,8 +227,8 @@ export const useModelStore = create<ModelState>((set) => ({
   addConsoleLine: (line) =>
     set((state) => ({ consoleLines: [...state.consoleLines, line] })),
   clearConsole: () => set({ consoleLines: [] }),
-  loadFile: (path, eescode, initials, sol, conf, modelName, libraryId) =>
-    set((s) => ({ filePath: path, fileHandle: null, eescode, initials, sol, conf, dirty: false, lastResult: null, resultCode: eescode, actionError: '', inputOriginals: {}, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), activeDiagramIndex: 0, diagramsEdits: 0, savedPlots: [], dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
+  loadFile: (path, eescode, initials, sol, conf, modelName, libraryId, changedSinceSolve) =>
+    set((s) => ({ filePath: path, fileHandle: null, eescode, initials, sol, conf, dirty: false, lastResult: null, resultCode: changedSinceSolve ? '' : eescode, actionError: '', inputOriginals: {}, solvedVariables: [], consoleLines: [], modelName: modelName ?? '', libraryId: libraryId ?? '', parametricStudies: [], parsedVariables: [], includes: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), activeDiagramIndex: 0, diagramsEdits: 0, savedPlots: [], dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
   clearModel: () =>
     set((s) => ({ filePath: '', modelName: '', fileHandle: null, libraryId: '', eescode: '', initials: '', sol: '', conf: '', dirty: false, lastResult: null, resultCode: '', actionError: '', inputOriginals: {}, solvedVariables: [], consoleLines: [], parseErrors: [], equationCount: 0, variableCount: 0, isSquare: true, parametricStudies: [], parsedVariables: [], includes: [], userUnitOverrides: [], lookupTables: [], lookupTableCSVs: {}, integralTable: null, integralCSV: '', diagrams: noDiagrams(), activeDiagramIndex: 0, diagramsEdits: 0, savedPlots: [], dashboards: [], dashboardsRevision: s.dashboardsRevision + 1, solveRevision: s.solveRevision + 1, tryHarderAvailable: false, deepSearchRunning: false })),
   addParametricStudy: (study) =>
