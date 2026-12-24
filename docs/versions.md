@@ -12,19 +12,6 @@ changes introduced.
 
 Notes of the changes merged since v0.5, gathered for the next changelog.
 
-### New
-
-- **HTML dashboards** of a model (`dashboards/<name>.html`): values on schematics, inputs, GUI actions, saved
-  diagrams and plots, animation of `INTEGRAL` models and parametric sweeps; a toolbar menu, bottom tabs and pop-up
-  windows, standalone export and an AI assistant prompt. See [Dashboards](dashboards.md).
-- **Saved diagrams and plots** are tabs of the bottom panel.
-- Command line: `--dashboard-prompt` (`--request`, `--no-code`), `--dashboard-check`, `--dashboard-export`
-  (`--from-sol`, `--dashboard-max-rows`).
-- ZIP bundle and model folders: `plots.json`, `dashboards/*.html`, `dashboards/assets/*`. Library models may
-  carry them, and their dashboards are served as pages of `/library/`.
-- **Parametric study**: array elements set to a constant (`P[1] = 1e5`) can be swept, and only the line that sets
-  the swept variable is rewritten.
-
 ### Security
 
 - **LaTeX compilation**: `POST /api/v1/latex/compile` ran the compiler named in the request body, or in
@@ -80,6 +67,16 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 
 ### New
 
+- **HTML dashboards** of a model (`dashboards/<name>.html`): values on schematics, inputs, GUI actions, saved
+  diagrams and plots, animation of `INTEGRAL` models and parametric sweeps; a toolbar menu, bottom tabs and pop-up
+  windows, standalone export and an AI assistant prompt. See [Dashboards](dashboards.md).
+- **Saved diagrams and plots** are tabs of the bottom panel.
+- Command line: `--dashboard-prompt` (`--request`, `--no-code`), `--dashboard-check`, `--dashboard-export`
+  (`--from-sol`, `--dashboard-max-rows`).
+- ZIP bundle and model folders: `plots.json`, `dashboards/*.html`, `dashboards/assets/*`. Library models may
+  carry them, and their dashboards are served as pages of `/library/`.
+- **Parametric study**: array elements set to a constant (`P[1] = 1e5`) can be swept, and only the line that sets
+  the swept variable is rewritten.
 - **Every pure fluid of CoolProp** is a real fluid under its CoolProp name: R1132a (new in CoolProp 8.1), R1123,
   R1336mzz(Z), `CarbonMonoxide` (the real fluid, next to the ideal gas `CO`), Ethanol, n-Decane, the xylenes, … (41
   fluids were missing). `Methanol` and `PropyleneGlycol` are the aqueous solutions with a concentration and the pure
