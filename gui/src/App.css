@@ -723,6 +723,18 @@ body {
   text-align: right;
 }
 
+/* A list of solvers: below its label, over the full width */
+.config-field-wide {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.config-field-wide .config-input {
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+}
+
 .config-input:focus {
   border-color: var(--accent-color);
   outline: none;
