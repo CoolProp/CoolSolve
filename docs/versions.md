@@ -48,7 +48,8 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
   twice beside `T = TO + 5` was solved with `TO = 1`, its default guess. The message names the variables without an
   equation and the equations that are too many. Two library models have this mistake (`CSL-0137`, `CSL-0260`).
 - **`timeoutSeconds` is the time of a whole solve**, or of one point of a study (it was per block and per method), and
-  accepts decimals.
+  accepts decimals. It also ends an evaluation that lasts, and so does *Stop*: a large block with a mixture, or a long user
+  function, went on for a minute after either.
 - **`multiStartMode = always`** makes every solve go on with *Try Harder* on a block that fails.
 - **Dynamic models**: an initial value that is undefined or infinite, and a row of the table that cannot be solved, end
   the integration with an error (they were replaced by 0, or by the values of the previous row). The numbers of
@@ -78,7 +79,9 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
   without any message. `IF` compares and returns numbers, as in EES: a string where `IF` expects a number is now a
   parse error, which names the condition that compares the strings, `IF(s$ = 'banana', X, Y)` (GitHub issue #9).
 - **Dynamic models**: the smallest step (`integralMinStep`) is tried before RK45 or BDF gives up; the initial value of a
-  state may call functions, properties and tables (`y = LOOKUP('c', 1, 1) + INTEGRAL(…)`).
+  state may call functions, properties and tables (`y = LOOKUP('c', 1, 1) + INTEGRAL(…)`); a `CALL ERROR` that only a trial
+  point of RK45 meets shortens the step instead of ending the run; the errors give the time with 12 digits (a year in
+  seconds was rounded).
 - **`coolpropCacheEnabled = false`** had no effect.
 - **Integral tab after opening a ZIP**: a table column of a 2-D array (`T[1,2]`) was read as two columns, which
   shifted the values of the next ones.
@@ -122,7 +125,9 @@ Notes of the changes merged since v0.5, gathered for the next changelog.
 
 ### Solver
 
-@@REL@@
+- **More models solve, in less time.** Without guess values, *Try Harder* finds the right solution of 314 of the 352 library
+  cases (277 before) and of 45 of the 49 examples (38 before), in 563 s instead of 1342 s and 17 s instead of 118 s. With their
+  guesses, the library models give the same results in 25 s instead of 69 s ([Solver Roadmap §3.1](solver_roadmap.md)).
 - ***Try Harder* is new**, and also on the command line: `--try-harder`. The blocks that *Solve* solves are solved the same
   way; one that fails is reformulated (tearing, equation scaling), then tried with other methods and from starting points
   spread over the temperatures and pressures that the model gives. The attempts run in parallel (`threads`, 4 by default),

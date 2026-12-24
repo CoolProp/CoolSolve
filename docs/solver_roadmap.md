@@ -68,7 +68,9 @@ nothing is written to the `.sol`, and the point seeds no other one.
   source, with the variable, the equation and the values it reads.
 - **Interruption**: `timeoutSeconds` is the time of a whole solve. Every
   strategy polls one function (`SolverOptions::interruption`) and returns
-  `Cancelled` or `TimedOut`, never retried.
+  `Cancelled` or `TimedOut`, never retried. An evaluation that lasts asks it
+  too, before each property call and at each turn of a loop of a user
+  function (`EvaluationGuard`), and the solver keeps its last iterate.
 
 Two warnings say that a solution may not be the one wanted: **W003**, a
 value that no physical state has (`src/physical_bounds.cpp`: temperatures,
@@ -154,7 +156,29 @@ the decomposition keeps the given outputs of a `CALL` out of the loop
 
 ### 3.1 Examples and library
 
-@@RESULTS@@
+"Before" is `main` at the start of the plan with the dashboards (`43c6fcb`), "after" the branch of the plan, on the same machine,
+five models at a time (24 December 2026). *Verified*: every equation is met and the values are the reference ones. The time counts
+every model, failures included.
+
+| Models | Policy, guesses | Verified: before → after | Time: before → after | Longest |
+|--------|-----------------|--------------------------|----------------------|---------|
+| Examples (49 that parse) | *Solve*, with | 47 → 47 | 0.15 → 0.13 s | |
+| | *Solve*, without | 34 → 34 | 1.0 → 1.0 s | |
+| | *Try Harder*, with | 48 → 48 | 0.9 → 0.2 s | |
+| | *Try Harder*, without | **38 → 45** | **118 → 17 s** | 63 → 9 s |
+| Library (352) | *Solve*, with | 352 → 350 (1) | **69 → 25 s** | 21 → 7 s |
+| | *Solve*, without | 251 → 251 | 60 → 41 s | 14 → 10 s |
+| | *Try Harder*, with | 351 → 350 (1) | 104 → 26 s | 29 → 7 s |
+| | *Try Harder*, without | **277 → 314** | **1342 → 563 s** | 369 → 59 s |
+
+(1) `CSL-0137` and `CSL-0260` are refused: they have a variable without equation (V8, §7).
+
+- *Try Harder* without guesses gains 39 library cases and loses two, which end at another root (`CSL-0112`, `CSL-0272:coolsolve`).
+  The solutions that are not the reference ones, or that the final check refuses, go from 21 to 17, and from 6 to 1 on the examples.
+- With guesses, 437 models of the examples and the library give the values of `main` to the tolerance of the solver; one more solves
+  (`nh3h2o_absorption_two_stage`), the two of note (1) no longer do.
+- `CSL-0326`, one block of 3599 unknowns, is not in the table: 50 to 60 s → 3 s.
+- Compare two versions on the same day: the load of the machine changes these times by a factor of two.
 
 ### 3.2 Hardest models
 
@@ -385,11 +409,12 @@ met, reference or physics not) or non-finite.
 | M2 | Policy benchmark | `[policy-benchmark]`: *Solve* and *Try Harder* through `CoolSolveRunner`, with and without guesses; verdict, time with the failures, work counters. CSV for a comparison cell by cell |
 | M3 | Held-out set | `[library-heldout]`: the same on the models of the library. Try Harder is tuned on the examples; this set guards against tuning it to them |
 | M4 | Gate the comprehensive test | `[examples-comprehensive]` fails on a mismatch or a violated equation; the known negatives are listed |
-| M5 | Fix the measurement code | Atomic counters, warm-up counted once, failed property calls timed, counters taken before the evaluations of the debug report. ThreadSanitizer reports nothing on `[parallel]`, `[deadline]`, `[multistart]` and `[ladder]` |
+| M5 | Fix the measurement code | Atomic counters, warm-up counted once, failed property calls timed, counters taken before the evaluations of the debug report. ThreadSanitizer reports nothing on `[parallel]`, `[deadline]`, `[multistart]`, `[ladder]` and `[option-effects]` |
 | M6 | Test option effects, not just parsing | `[option-effects]`: each key has a test that its value changes the solve, and a key without one fails the test |
 
 `[solver-robustness]` (the matrix of single strategies) stays as a slow
-diagnostic of the strategies; it does not measure the policies.
+diagnostic of the strategies: it counts what a strategy reports as solved,
+right or wrong. The policies are measured by M2 and M3.
 
 ---
 
@@ -414,7 +439,7 @@ diagnostic of the strategies; it does not measure the policies.
 | V5 | One final verdict for every surface | `verifySolution` in the runner; a failed point never seeds the next one of a study |
 | V6 | Physical checks and wrong roots | `physical_bounds.cpp`. Warning W003 in *Solve*; in *Try Harder* such a root is only a fallback, kept when nothing better is found, and the outcome (V006) says so |
 | V7 | Rank loss is a model diagnostic | Warning W004, with the variables that are not determined (`exchangers2`: any area `A` of a family solves it) |
-| V8 | Structural singularity (case F) | A model with as many equations as unknowns, one of them redundant, left a variable without equation at its guess. `StructuralAnalyzer` refuses it (coarse Dulmage–Mendelsohn decomposition) |
+| V8 | Structural singularity (case F) | A model with as many equations as unknowns, one of them redundant, left a variable without equation at its guess. `StructuralAnalyzer` refuses it (coarse Dulmage–Mendelsohn decomposition), and names the variables that no equation gives and the equations among which one is too many. Two library models have the mistake (§3.1) |
 
 **Known limits.** The bounds of V6 do not follow a temperature through the
 user's own procedures. V8 is structural: a redundancy that only the numbers
@@ -426,7 +451,7 @@ show is W004.
 
 | # | Item | What was done |
 |---|------|---------------|
-| B1 | One absolute deadline and real cancellation | `SolverOptions::interruption`; statuses `Cancelled` and `TimedOut`; `timeoutSeconds` is the budget of a whole solve. An indivisible property call or factorisation may overrun it |
+| B1 | One absolute deadline and real cancellation | `SolverOptions::interruption`; statuses `Cancelled` and `TimedOut`; `timeoutSeconds` is the budget of a whole solve. An evaluation stops within one property call (`EvaluationGuard`): one Jacobian of a large block with a mixture takes more than 10 s, and `CSL-0324` spent 130 s of the 60 s of Try Harder. Only a single property call or factorisation may still overrun it |
 | B2 | No sleeping monitor | The workers read the token and the stop flag themselves (50 ms saved per parallel block with the GUI's token) |
 | B3 | Deduplicate the probes of Newton1D | One evaluation per distinct value |
 | B4 | No repeated rejected steps; explicit budgets | §4.1 |
@@ -539,8 +564,8 @@ loss on the held-out set, at an equal budget.
 | Criterion | Result |
 |-----------|--------|
 | The named hard models solve without guesses, within the budget | yes, all nine: `piston_compressor`, `refrigeration_compressor`, `scroll_compressor`, `cooling_tower`, `cooling_tower2`, `internal_combustion_engine`, `orc_co2`, `humidair2`, `chemical_equilibrium_octane`; also `orc_extraction` and `heat_pump_MSTh_SB_R10`, which nothing solved before |
-| The held-out set loses no model, no model moves to another root | @@HELD@@ |
-| *Solve* unchanged on every verified model | @@SOLVE@@ |
+| The held-out set loses no model, no model moves to another root | two of 352 move to another root without guesses (`CSL-0112`, `CSL-0272:coolsolve`), 39 are gained; none is lost with guesses but the two that V8 refuses (§3.1) |
+| *Solve* unchanged on every verified model | yes, but for the two that V8 refuses |
 | The CLI and the GUI give the same outcome | one runner, one verdict; `--try-harder` |
 
 ---
@@ -578,7 +603,7 @@ false-success corpus.
 
 | # | Item | What was done |
 |---|------|---------------|
-| D1 | No non-finite or invented values in a march | An initial value is an equation of the model like the others (`__int_base_<k>`): it may call functions, and an undefined one is an error. A state, a rate or an iterated variable that is not finite ends the march with its time, variable and cause |
+| D1 | No non-finite or invented values in a march | An initial value is an equation of the model like the others (`__int_base_<k>`): it may call functions, and an undefined one is an error. A state, a rate or an iterated variable that is not finite ends the march with its time, variable and cause. A `CALL ERROR` that only a trial point of RK45 or BDF meets shortens the step, as a point without solution does; at the initial point, at a row, or with a fixed step it ends the march |
 | D2 | A failed output row is never published | The error ends the march, with its time |
 | D3 | The minimum step is tried before giving up | RK45 and BDF; a step at the minimum that is rejected ends the march and says why |
 | D4 | Count the actual work | Algebraic solves of the steps, of the Jacobians and of the rows are counted apart, and a point already solved is not solved again: six solves per step of RK45, four of RK4 |

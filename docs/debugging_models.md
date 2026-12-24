@@ -291,8 +291,9 @@ the start. Its cell is empty; the integration does not use it.
 
 **`O001`: a line of `coolsolve.conf` that is ignored**, a retired key or a value that the key cannot take.
 
-**"There are as many equations as unknowns, but the equations do not determine …"** A variable has no equation of its own (a
-name misspelt, or never given a value) while another part of the model has an equation too many. The message names both.
+**"There are as many equations as unknowns, but no equation determines …"** A variable has no equation of its own (a name
+misspelt, or never given a value) while another part of the model has an equation too many. The message names the variable,
+and lists the equations that share too few unknowns: one of them repeats, or contradicts, the others.
 
 ## Example: condenser_3zones
 
@@ -356,7 +357,7 @@ The debug folder gains two extra files for these models:
 
 | File | Use for diagnosis |
 |------|-------------------|
-| `integral.md` | Problem summary: state vs algebraic variables, integration variable, interval, chosen method, step count, min/avg/max accepted step, rejected-step count, evaluations of the right-hand side, and a trajectory preview |
+| `integral.md` | Problem summary: state vs algebraic variables, integration variable, interval, chosen method, step count, min/avg/max accepted step, rejected-step count, algebraic solves (for the integrator, of which for its Jacobians, and for the rows of the table), and a trajectory preview |
 | `integral_table.csv` | Full trajectory (integration variable first, then the `$IntegralTable` columns) |
 
 ### Common integration failures
@@ -414,6 +415,10 @@ state. Compute them from parameters only.
 **`$IntegralTable: '…' is not a variable of the model` warning.** A name of the
 directive matches no variable (check the spelling; separators are spaces, `,` and
 `;`, case is ignored). Its column stays empty.
+
+**"The step … is below the resolution of t".** The step of the model is smaller than the
+distance between two numbers around the value of the integration variable (1E-5 beside
+1E12): adding it changes nothing. Count the time from the start of the interval.
 
 **RK45 rejecting many steps.** The `rejectedSteps` count in `integral.md` is
 high. The error estimate exceeds the tolerance repeatedly, so the controller

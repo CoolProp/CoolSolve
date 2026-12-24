@@ -2036,7 +2036,9 @@ one-unknown solver (Newton1D) is invalid like any probe that cannot be evaluated
 bisection reaches the error is dropped for the next one, and an attempt of *Try Harder* is dropped for the next
 one. If no attempt solves, the block fails and its message ends with the `CALL ERROR` of the first attempt
 that raised one. The check of the solution evaluates every `ERROR` at the solution in any case, so a
-solution that lies in a guarded range is rejected. Failures of CoolProp (an input out of range) are not errors of this
+solution that lies in a guarded range is rejected. In a dynamic model, a `CALL ERROR` met only by a trial point of `RK45`
+or `BDF` shortens the step; at the initial point, at a row of the table, or with a fixed step it stops the
+calculation. Failures of CoolProp (an input out of range) are not errors of this
 kind: the iteration recovers from them, with a penalty value, and reports them only when they hold at the solution.
 
 ### CALL Colebrook (Darcy friction factor)
