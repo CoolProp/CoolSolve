@@ -192,7 +192,11 @@ bool CoolSolveRunner::run(const SolverOptions& options, bool enableTracing) {
 
         t2 = std::chrono::high_resolution_clock::now();
         timing_.solve_time_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
-    } catch (...) {
+        if (enableTracing) profilingStats_ = getProfilingStatsString();
+    } catch (const std::exception& e) {
+        solveResult_.success = false;
+        solveResult_.status = SolverStatus::EvaluationError;
+        solveResult_.errorMessage = solveResult_.detailedError = e.what();
         return false;
     }
 
@@ -710,11 +714,10 @@ void CoolSolveRunner::generateDebugOutput(const std::string& debugDirStr, const 
     prof << "| Variable Inference | " << timing_.infer_time_ms << " |\n";
     prof << "| Structural Analysis | " << timing_.analysis_time_ms << " |\n";
     prof << "| Solver | " << timing_.solve_time_ms << " |\n";
-    double end_to_end_ms = timing_.total_time_ms + timing_.coolprop_warmup_time_ms;
-    prof << "| **Total** | **" << end_to_end_ms << "** |\n";
+    prof << "| **Total** | **" << timing_.total_time_ms << "** |\n";
     
     prof << "\n## CoolProp Statistics\n\n";
-    prof << "```\n" << coolsolve::getProfilingStatsString() << "\n```\n";
+    prof << "```\n" << profilingStats_ << "\n```\n";
     writeFile(debugDir / "profiling.md", prof.str());
 
     // 13. Solver Trace

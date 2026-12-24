@@ -389,6 +389,24 @@ struct ProfilingStats {
 
 static ProfilingStats g_profilingStats;
 
+/// Counts a property call and its time, also when it throws (a state out of the range of the fluid).
+class TimedCall {
+public:
+    TimedCall(std::atomic<size_t>& calls, SharedTime& time) : calls_(calls), time_(time) {}
+    ~TimedCall() { stop(); }
+    void stop() {
+        if (stopped_) return;
+        stopped_ = true;
+        ++calls_;
+        time_.add(std::chrono::high_resolution_clock::now() - start_);
+    }
+private:
+    std::atomic<size_t>& calls_;
+    SharedTime& time_;
+    std::chrono::high_resolution_clock::time_point start_ = std::chrono::high_resolution_clock::now();
+    bool stopped_ = false;
+};
+
 /// See setBlockEvaluationTiming. Read at every block evaluation: relaxed, a stale value only misses or adds a timing.
 static std::atomic<bool> g_timeBlockEvaluations{false};
 
@@ -426,23 +444,15 @@ double warmupCoolProp() {
 // Wrapper for timed PropsSI calls
 static double timedPropsSI(const std::string& output, const std::string& name1, double val1,
                            const std::string& name2, double val2, const std::string& fluid) {
-    auto start = std::chrono::high_resolution_clock::now();
-    double result = CoolProp::PropsSI(output, name1, val1, name2, val2, fluid);
-    auto end = std::chrono::high_resolution_clock::now();
-    g_profilingStats.propsSI_calls++;
-    g_profilingStats.propsSI_time.add(end - start);
-    return result;
+    const TimedCall timed(g_profilingStats.propsSI_calls, g_profilingStats.propsSI_time);
+    return CoolProp::PropsSI(output, name1, val1, name2, val2, fluid);
 }
 
 // Wrapper for timed HAPropsSI calls
 static double timedHAPropsSI(const std::string& output, const std::string& name1, double val1,
                              const std::string& name2, double val2, const std::string& name3, double val3) {
-    auto start = std::chrono::high_resolution_clock::now();
-    double result = HumidAir::HAPropsSI(output, name1, val1, name2, val2, name3, val3);
-    auto end = std::chrono::high_resolution_clock::now();
-    g_profilingStats.hapropsSI_calls++;
-    g_profilingStats.hapropsSI_time.add(end - start);
-    return result;
+    const TimedCall timed(g_profilingStats.hapropsSI_calls, g_profilingStats.hapropsSI_time);
+    return HumidAir::HAPropsSI(output, name1, val1, name2, val2, name3, val3);
 }
 
 void resetProfilingStats() {
@@ -2708,7 +2718,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
         bool usedAbstractState = false;
         if (coolpropConfig_->useAbstractState) {
             try {
-                auto startAS = std::chrono::high_resolution_clock::now();
+                TimedCall timed(g_profilingStats.abstractState_calls, g_profilingStats.abstractState_time);
                 
                 auto state = g_abstractStateCache.getOrCreate(
                     coolpropConfig_->getBackendString(), cpFluidName);
@@ -2728,9 +2738,7 @@ ADValue ExpressionEvaluator::evaluateCoolPropFunction(const FunctionCall& func) 
                 }
                 if (!singlePhaseQuality) result = getOutputValue(*state, outputInfo.param);
                 
-                auto endAS = std::chrono::high_resolution_clock::now();
-                g_profilingStats.abstractState_calls++;
-                g_profilingStats.abstractState_time.add(endAS - startAS);
+                timed.stop();
                 
                 if (!std::isfinite(result)) {
                     std::ostringstream oss;

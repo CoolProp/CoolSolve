@@ -40,7 +40,7 @@ public:
     void generateDebugOutput(const std::string& debugDir, const std::string& sourceCode);
     
     struct PipelineTiming {
-        double coolprop_warmup_time_ms = 0.0;
+        double coolprop_warmup_time_ms = 0.0;   ///< the first call of CoolProp in the process, part of the total
         double parse_time_ms = 0.0;
         double ir_time_ms = 0.0;
         double infer_time_ms = 0.0;
@@ -131,6 +131,7 @@ private:
     IntegralSolveResult integralResult_;
     bool integralModel_ = false;   ///< set when the parsed model contains INTEGRAL()
     PipelineTiming timing_;
+    std::string profilingStats_;   ///< counters of the solve, taken before the debug report evaluates the model again
     mutable std::string latexReportContent_;  // cached LaTeX source
     DiagnosticCollector diagnostics_;
     LookupTableStore lookupTableStore_;
