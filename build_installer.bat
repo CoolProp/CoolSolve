@@ -172,6 +172,14 @@ if %ERRORLEVEL% neq 0 (
     exit /b %ERRORLEVEL%
 )
 
+:: coolsolve.exe is installed alone: every DLL it needs must be part of Windows.
+"%PYTHON_EXE%" "%PROJECT_DIR%\tools\check_windows_exe.py" "%PROJECT_DIR%\build\Release\coolsolve.exe"
+if errorlevel 1 (
+    echo Error: coolsolve.exe needs a DLL that the installer does not bring.
+    pause
+    exit /b 1
+)
+
 :: --- Section 6: Generate installer ---
 echo [5/5] Generating Windows Installer...
 cd "%PROJECT_DIR%"

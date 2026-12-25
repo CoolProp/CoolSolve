@@ -53,7 +53,8 @@ gh run download <run-id> --dir dist                     # dist/coolsolve-{window
 
 | Job | Runner | Steps | Artifact |
 |-----|--------|-------|----------|
-| `windows` | `windows-latest` (Visual Studio, CMake, Git, Python, Node) | GUI, CMake (`-A x64`, no zlib), MSVC build with the 64-bit host compiler, smoke test, NSIS (`choco install nsis` if missing) | `coolsolve-windows` |
+| `windows` | `windows-latest` (Visual Studio, CMake, Git, Python, Node) | GUI, CMake (`-A x64`, no zlib), MSVC build with the 64-bit host compiler, check of the DLLs, smoke test, NSIS (`choco install nsis` if missing) | `coolsolve-windows` |
+| `windows-clean` | `windows-2025`, container `servercore:ltsc2025` | Installs the package of `windows` on a Windows without anything else, smoke test (`tools/test_clean_windows.ps1`) | |
 | `macos` | `macos-latest` (Apple Silicon) | GUI, CMake (`CMAKE_OSX_ARCHITECTURES`, macOS 12+), build, smoke test, `tools/package_macos.sh` | `coolsolve-macos` |
 | `linux` | `ubuntu-22.04` (the oldest target: the `.deb` needs the glibc of its build machine) | GUI, CMake, build, smoke test, `tools/package_deb.sh` | `coolsolve-linux` |
 
@@ -86,6 +87,12 @@ writes `CoolSolve_vX.Y_Installer.exe` in the project root. Both pass `PreferredT
 library is about 50 MB of C arrays, on which the 32-bit host compiler runs out of heap (C1060). The CI job also
 disables zlib (`CMAKE_DISABLE_FIND_PACKAGE_ZLIB`): a zlib found on the runner would make `coolsolve.exe` depend on
 a DLL the installer does not ship (coolplot-core then writes uncompressed PDF streams, as in the hand build).
+
+`coolsolve.exe` is installed alone, so every DLL it needs must be part of Windows. The Visual C++ runtime is not:
+`CMakeLists.txt` links it into the program (`CMAKE_MSVC_RUNTIME_LIBRARY`, `/MT`), CoolProp and the other dependencies
+included. Up to v0.5 the program needed `MSVCP140.dll` and `VCRUNTIME140.dll`, and did not start without them. Both ways
+of building run `tools/check_windows_exe.py`, which reads the DLLs from the program and refuses one that Windows does not
+have; the job `windows-clean` then runs the installed program on a Windows without the runtime.
 
 ---
 

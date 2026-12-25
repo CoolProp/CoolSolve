@@ -747,9 +747,10 @@ gh run download <run-id> --dir dist                # dist/coolsolve-{windows,mac
 ```
 
 `gh` must be installed and logged in (`sudo apt install gh`, `gh auth login`). A failed job: `gh run view <run-id>
---log-failed`; fix on `main` and run again (the tag is not there yet). Never commit the packages (`.gitignore`). The
-Windows installer can still be built by hand (`set "LIBRARY_TAG=vX.Y"` then `build_installer.bat`), the `.deb`
-with `tools/package_deb.sh` (it then requires the glibc of the build machine).
+--log-failed`; fix on `main` and run again (the tag is not there yet). A change of the build itself is better tried on
+a branch (`--ref <branch>`): when the packages are good, fast-forward `main` to the commit they were built from. Never
+commit the packages (`.gitignore`). The Windows installer can still be built by hand (`set "LIBRARY_TAG=vX.Y"` then
+`build_installer.bat`), the `.deb` with `tools/package_deb.sh` (it then requires the glibc of the build machine).
 
 ### 9.7 Tag and publish
 

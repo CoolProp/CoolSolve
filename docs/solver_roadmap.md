@@ -171,7 +171,7 @@ every model, failures included.
 | | *Try Harder*, with | 351 → 350 (1) | 104 → 26 s | 29 → 7 s |
 | | *Try Harder*, without | **277 → 314** | **1342 → 563 s** | 369 → 59 s |
 
-(1) `CSL-0137` and `CSL-0260` are refused: they have a variable without equation (V8, §7).
+(1) `CSL-0137` and `CSL-0260` are refused: they have a variable without equation (V8, §7). Corrected in the library since (2026-12-25).
 
 - *Try Harder* without guesses gains 39 library cases and loses two, which end at another root (`CSL-0112`, `CSL-0272:coolsolve`).
   The solutions that are not the reference ones, or that the final check refuses, go from 21 to 17, and from 6 to 1 on the examples.

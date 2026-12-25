@@ -1,4 +1,17 @@
 cmake_minimum_required(VERSION 3.14)
+
+# --- Windows: the Visual C++ runtime is linked into coolsolve.exe ---
+# With the default of MSVC, coolsolve.exe needs MSVCP140.dll and VCRUNTIME140.dll, which are not part of Windows
+# and which the installer does not bring. The policy must be NEW before the first project(), which fixes the choice
+# for the dependencies too. CoolProp has its own option (below). For the DLLs, for instance to link a system
+# CoolProp built with them: -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL
+if(POLICY CMP0091)   # CMake 3.15
+    cmake_policy(SET CMP0091 NEW)
+    if(NOT CMAKE_MSVC_RUNTIME_LIBRARY)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+endif()
+
 project(CoolSolve VERSION 0.6.0 LANGUAGES CXX)
 
 # --- Default to Release build for performance ---
@@ -235,6 +248,13 @@ else()
     set(COOLPROP_STATIC_LIBRARY ON CACHE BOOL "" FORCE)
     set(COOLPROP_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
     set(COOLPROP_OBJECT_LIBRARY OFF CACHE BOOL "" FORCE)
+    if(MSVC)   # the same Visual C++ runtime as CoolSolve (top of this file)
+        if(CMAKE_MSVC_RUNTIME_LIBRARY AND NOT CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "DLL")
+            set(COOLPROP_MSVC_STATIC ON CACHE BOOL "" FORCE)
+        else()
+            set(COOLPROP_MSVC_STATIC OFF CACHE BOOL "" FORCE)
+        endif()
+    endif()
     set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
     
     FetchContent_MakeAvailable(coolprop)

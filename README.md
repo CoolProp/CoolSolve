@@ -191,14 +191,14 @@ cmake .. -G "Visual Studio 17 2022" -A x64 -DCOOLSOLVE_BUILD_GUI=ON -DCOOLSOLVE_
 cmake --build . --config Release --target coolsolve
 ```
 
-The compiled binary is at `build\Release\coolsolve.exe` and is fully self-contained (no external runtime or DLLs needed).
+The compiled binary is at `build\Release\coolsolve.exe` and is fully self-contained: the Visual C++ runtime is linked into it, and `python tools\check_windows_exe.py build\Release\coolsolve.exe` checks that it needs no DLL that Windows does not have.
 
 #### Generating the installer
 After a successful build:
 ```bat
 makensis coolsolve.nsi
 ```
-This produces `CoolSolve_Installer.exe`, a single-file installer that:
+This produces `CoolSolve_vX.Y_Installer.exe`, a single-file installer that:
 - Installs to `Program Files\CoolSolve`
 - Adds a Start Menu shortcut
 - Associates `.eescode` files with CoolSolve (double-click to open)

@@ -54,8 +54,8 @@ Model results can move, and a model that was wrongly called solved can fail: re-
   (`a = exp(1000)` was solved with `a = inf`).
 - **A variable that no equation determines is an error**, also when another equation is redundant: `C = 1000` written
   twice beside `T = TO + 5` was solved with `TO = 1`, its default guess. The message names the variables without an
-  equation and the equations that are too many. Two library models have this mistake and do not solve in this version (`CSL-0137`,
-  `CSL-0260`; their correction is in the roadmap of the library).
+  equation and the equations that are too many. Two library models had this mistake and are corrected
+  (`CSL-0137`, `CSL-0260`).
 - **`timeoutSeconds` is the time of a whole solve**, or of one point of a study (it was per block and per method), and
   accepts decimals. It also ends an evaluation that lasts, and so does *Stop*: a large block with a mixture, or a long user
   function, went on for a minute after either.
@@ -159,6 +159,9 @@ Model results can move, and a model that was wrongly called solved can fail: re-
 
 ### Fixed
 
+- **Windows**: CoolSolve did not start on a computer without the Microsoft Visual C++ runtime (*MSVCP140.dll was not
+  found*), which the installer did not bring. The runtime is now inside `coolsolve.exe`: nothing else to install. For
+  v0.5 and earlier, install Microsoft's *Visual C++ Redistributable* (x64).
 - **Near-azeotropic mixtures** (R410A, R404A, R507A written as their components, `'R32[0.6976]&R125[0.3024]'`): the
   (T,P) flash called most two-phase states single-phase (quality ±100, enthalpies up to 179 kJ/kg off, no error) and
   every (P,h) call failed (CoolProp #3427, fixed by #3571). The pseudo-pure `R410A`, `R404A`, `R507A` were not

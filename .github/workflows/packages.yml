@@ -95,6 +95,8 @@ jobs:
           -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
       - name: Build
         run: cmake --build build --config Release --target coolsolve --parallel 4
+      - name: No DLL that is not part of Windows
+        run: python tools/check_windows_exe.py build/Release/coolsolve.exe
       - name: Smoke test
         shell: bash
         run: tools/smoke_test.sh build/Release/coolsolve.exe
@@ -109,6 +111,30 @@ jobs:
           name: coolsolve-windows
           path: CoolSolve_v*_Installer.exe
           if-no-files-found: error
+
+  # The build machine has Visual Studio, hence the Visual C++ runtime: it cannot show that coolsolve.exe misses a DLL.
+  # This job installs the package and runs the smoke test in a container of Windows alone. The container image must be
+  # the version of Windows of the machine: change both together.
+  windows-clean:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      IMAGE: mcr.microsoft.com/windows/servercore:ltsc2025
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: coolsolve-windows
+          path: package
+      - name: Get Windows
+        run: docker pull --quiet $env:IMAGE
+      - name: Install and run CoolSolve
+        run: |
+          docker run --rm -v "${env:GITHUB_WORKSPACE}:C:\src:ro" -v "${env:ProgramFiles}\Git:C:\git:ro" $env:IMAGE `
+            powershell -NoProfile -ExecutionPolicy Bypass -File C:\src\tools\test_clean_windows.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   linux:
     runs-on: ubuntu-22.04   # the oldest supported target: the .deb requires the glibc of the build machine
