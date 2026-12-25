@@ -8,6 +8,12 @@ changes introduced.
 
 ---
 
+## Next release (unreleased)
+
+Nothing yet.
+
+---
+
 ## v0.6 — December 2026 (current)
 
 | Item | Detail |
