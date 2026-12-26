@@ -50,7 +50,7 @@ export interface BlockResult {
   success: boolean;
   status: string;
   iterations: number;
-  maxResidual: number;
+  maxResidual: number | null; // null: infinite
   errorMessage: string;
 }
 
@@ -196,7 +196,7 @@ export interface SSEBlockEvent {
   totalBlocks: number;
   event: 'start' | 'done' | 'fail';
   iterations: number;
-  residualNorm: number;
+  residualNorm: number | null; // null: infinite
   message: string;
 }
 
