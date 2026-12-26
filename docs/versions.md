@@ -10,7 +10,24 @@ changes introduced.
 
 ## Next release (unreleased)
 
-Nothing yet.
+### Dashboards
+
+- **One click to open**: a click on a dashboard in the *Dashboards* menu shows it over the editor, `Escape` closes it.
+  Dashboards are no longer tabs of the bottom panel; export, check and delete are in the bar of the dashboard.
+- **Pages that a simple chatbot can write**: the AI prompt is a short guide with one complete example, and the page is made of
+  blocks that CoolSolve draws and styles. New elements: `<cs-schematic>`, a flow diagram from the units and the pipes
+  between them, without coordinates, and `<cs-table>`, the state points of the arrays. The prompt lists the diagrams and
+  plots saved in the GUI, the only ones a dashboard shows, and says so when there is none.
+- The checker finds the errors of a schematic (unknown unit, two units in one cell, component without pipe, a stream that
+  enters a component and does not leave it, a recuperator or an absorber with one stream, an expander drawn as a
+  compressor, a splitter whose pipes have different temperatures in the solved model) and a thermodynamic diagram drawn by hand.
+  *Copy a fix-up prompt* gives them back to the assistant.
+- Units: a variable without one gets it from its equations in dashboards and in the prompt (`Q = M*(h_1 - h_2)`, `T[1] = T_su`),
+  and one that still has none is taken in SI where the page asks for a unit.
+- A plot over time also shows inputs, as horizontal lines. The toolbar of a plot no longer covers its legend on touch screens.
+- A solve that fails with an infinite residual says why, and *Try Harder* is offered: the GUI said *Lost the connection to the
+  server during the solve*.
+- More display units: kWh, MWh, kg/h, L/s, m³/h, min, h, d.
 
 ---
 

@@ -249,10 +249,10 @@ TEST_CASE("IntegralTable CSV with 2-D array columns reads back", "[dashboard]") 
 
 TEST_CASE("Embedded dashboard contract doc and HTML inspector", "[dashboard]") {
     std::string fullDoc = dashboardContractDoc();
-    std::string contract = dashboardPromptContract();
+    std::string contract = dashboardPromptPart();
     REQUIRE_FALSE(fullDoc.empty());
     REQUIRE_FALSE(contract.empty());
-    CHECK(contract.find("<cs-stage>") != std::string::npos);
+    CHECK(contract.find("<cs-schematic>") != std::string::npos);
     CHECK(contract.find("<!-- prompt:begin -->") == std::string::npos);
 
     const std::string html = R"(<!doctype html>
@@ -386,6 +386,65 @@ TEST_CASE("Variable units come from the defining statement and look like units",
 // ============================================================================
 // Data builder (live, decimation, CoolPlot diagram)
 // ============================================================================
+
+TEST_CASE("Dashboard data builder: units through equalities and arrays", "[dashboard]") {
+    const std::string code =
+        "T_su = 20 [°C]\n"
+        "h_su = enthalpy(R134a, T=T_su, x=1)\n"
+        "h[1] = h_su\n"
+        "h[2] = h[1] + 5000\n"
+        "k[1] = 2 [m]\n"
+        "k[2] = 3 [s]\n"
+        "k[3] = 4\n";
+    IR ir = parseToIR(code);
+    inferVariables(ir);
+    DashboardDataInput in;
+    in.ir = &ir;
+    in.sourceCode = code;
+    const auto vars = buildDashboardData(in)["variables"];
+    CHECK(vars["h[1]"]["units"] == "J/kg");
+    CHECK(vars["h[2]"]["units"] == "J/kg");
+    CHECK(vars["k[3]"]["units"] == "");  // the elements of k have no common unit
+}
+
+TEST_CASE("Dashboard data builder: units derived from the equations", "[dashboard]") {
+    const std::string code =
+        "T_su = 20 [°C]\n"
+        "M_dot = 0.2 [kg/s]\n"
+        "h_su = enthalpy(R134a, T=T_su, x=1)\n"
+        "Q_dot = M_dot*(h_ex - h_su)\n"          // h_ex from the difference, then Q_dot
+        "h_ex = 4.5e5\n"
+        "Q_loss = 0.05*Q_dot\n"                  // 0.05 may be a conversion: nothing
+        "Q_kW = Q_dot/1000\n"                    // and so may 1000
+        "W_dot + Q_loss_2 = Q_dot\n"
+        "Q_loss_2 = 2*W_dot\n"
+        "C_dot = 800 [W/K]\n"
+        "Q_dot = C_dot*(T_w_su - T_w_ex)\n"      // two temperatures, on the scale of the others
+        "T_w_su = 60\n"
+        "Q_dot = C_dot*DELTAT\n"
+        "T_K = T_w_ex + 273.15\n"
+        "eta = W_dot/Q_dot\n"
+        "V_dot*rho = M_dot\n"
+        "rho = 1000 [kg/m^3]\n"
+        "w = 0.01 [kg water/kg dry air]\n"
+        "M_dot_v = w*M_dot\n"
+        "tau_1 = Q_dot/M_dot\n"                  // contradictory: J/kg here
+        "tau_1 = V_dot*2\n";                     // and m^3/s here
+    IR ir = parseToIR(code);
+    inferVariables(ir);
+    DashboardDataInput in;
+    in.ir = &ir;
+    in.sourceCode = code;
+    const auto vars = buildDashboardData(in)["variables"];
+    const std::map<std::string, std::string> expected = {
+        {"h_ex", "J/kg"}, {"Q_dot", "W"},  {"Q_loss", ""}, {"Q_kW", ""},       {"W_dot", "W"}, {"Q_loss_2", "W"},
+        {"T_w_ex", "°C"}, {"T_w_su", "°C"}, {"DELTAT", "K"}, {"T_K", "K"}, {"eta", ""},    {"V_dot", "m^3/s"},
+    };
+    for (const auto& [name, unit] : expected) {
+        INFO(name);
+        CHECK(vars[name]["units"] == unit);
+    }
+}
 
 TEST_CASE("Dashboard data builder: variables, decimation, and CoolPlot diagram", "[dashboard]") {
     const std::string code =
@@ -555,7 +614,7 @@ COP = T_cond / (T_cond - T_ev)
 
     SECTION("Elements, asset paths, sizes and options the page cannot use") {
         const auto rep = checkDashboard(
-            "<cs-table></cs-table><cs-log></cs-log>\n"
+            "<cs-gauge></cs-gauge><cs-log></cs-log>\n"
             "<img src=\"assets/../../secret.txt\">\n"
             "<div style=\"background:url(assets/none.svg) , url(https://example.com/a.png)\"></div>\n"
             "<cs-plot ref=\"ph\" width=\"100%\"></cs-plot>\n"
@@ -566,7 +625,7 @@ COP = T_cond / (T_cond - T_ev)
             ctx);
         const std::string md = rep.toMarkdown();
         INFO(md);
-        CHECK(md.find("<cs-table>") != std::string::npos);
+        CHECK(md.find("<cs-gauge>") != std::string::npos);
         CHECK(md.find("<cs-log>") != std::string::npos);
         CHECK(md.find("leaves the assets folder") != std::string::npos);
         CHECK(md.find("assets/none.svg") != std::string::npos);
@@ -576,6 +635,105 @@ COP = T_cond / (T_cond - T_ev)
         CHECK(md.find("radio of the numeric input \"T_cond\"") != std::string::npos);
         CHECK(md.find("expects \"x, y\"") != std::string::npos);
         CHECK_NOTHROW(rep.toJson().dump());  // no truncated UTF-8 character in a message
+    }
+
+    SECTION("Schematics and tables") {
+        const std::string arrayCode = "T[1] = 5\nT[2] = 60\nP[1] = 3e5\nP[2] = 1e6\nW_dot = 2000 [W]\n";
+        IR air = parseToIR(arrayCode);
+        DashboardCheckContext actx;
+        actx.ir = &air;
+        const std::string head = "<meta name=\"coolsolve-dashboard\" content=\"1\">";
+        const auto good = checkDashboard(
+            head +
+                "<cs-schematic><cs-unit id=\"cp\" type=\"compressor\" at=\"2,1\" values=\"Power: W_dot in kW, W_dot\"></cs-unit>"
+                "<cs-unit id=\"Cd\" type=\"condenser\" at=\"1, 1\"/>"
+                "<cs-pipe from=\"cp\" to=\"cd\" state=\"2\" values=\"T[2], P[2] in bar\"></cs-pipe><cs-pipe from=\"cd\" to=\"cp\"></cs-pipe></cs-schematic>"
+                "<cs-table rows=\"1..2\" columns=\"T[i], p: P[i] in bar\"></cs-table>",
+            actx);
+        INFO(good.toMarkdown());
+        CHECK(good.issues.empty());
+
+        const auto bad = checkDashboard(
+            head +
+                "<cs-pipe from=\"a\" to=\"b\"></cs-pipe>"
+                "<cs-schematic><cs-unit id=\"cp\" type=\"rocket\" at=\"1,1\" values=\"W_dott\"></cs-unit>"
+                "<cs-unit id=\"cd\" type=\"condenser\" at=\"1,1\"></cs-unit><cs-unit id=\"ev\" type=\"evaporator\"></cs-unit>"
+                "<cs-pipe from=\"cp\" to=\"valve\" values=\"T[3]\"></cs-pipe></cs-schematic>"
+                "<cs-table rows=\"1..4\" columns=\"T[i]\"></cs-table><cs-table rows=\"all\" columns=\"T[i]\"></cs-table>",
+            actx);
+        const std::string md = bad.toMarkdown();
+        INFO(md);
+        for (const char* expected :
+             {"outside a <cs-schematic>", "unknown type \"rocket\"", "unknown variable \"W_dott\"", "are both at=\"1,1\"",
+              "is not a cell", "no <cs-unit> has the id \"valve\"", "unknown variable \"T[3]\"", "no pipe reaches this unit",
+              "<cs-table> row 3", "is not a list of indices"}) {
+            INFO(expected);
+            CHECK(md.find(expected) != std::string::npos);
+        }
+        CHECK(md.find("<cs-table> row 4") == std::string::npos);  // one row is enough
+    }
+
+    SECTION("The pipes of a schematic follow the streams") {
+        const auto report = [&](const std::string& body) {
+            return checkDashboard("<meta name=\"coolsolve-dashboard\" content=\"1\"><cs-schematic>" + body + "</cs-schematic>", ctx).toMarkdown();
+        };
+        const auto unit = [](const std::string& id, const std::string& type, const std::string& at) {
+            return "<cs-unit id=\"" + id + "\" type=\"" + type + "\" at=\"" + at + "\"></cs-unit>";
+        };
+        const auto pipe = [](const std::string& from, const std::string& to, const std::string& more = "") {
+            return "<cs-pipe from=\"" + from + "\" to=\"" + to + "\"" + more + "></cs-pipe>";
+        };
+        const std::string units = unit("p", "pump", "1,1") + unit("r", "recuperator", "2,1") + unit("c", "condenser", "2,2") +
+                                  unit("t", "turbine", "3,1") + unit("b", "boiler", "3,2");
+        const std::string cycle = pipe("p", "r") + pipe("r", "b") + pipe("b", "t") + pipe("c", "p");
+        const std::string wrong = report(units + cycle + pipe("t", "c"));
+        INFO(wrong);
+        CHECK(wrong.find("a recuperator has two streams, so two pipes in and two out; this one has 1 in and 1 out") != std::string::npos);
+        const std::string right = report(units + cycle + pipe("t", "r") + pipe("r", "c"));
+        INFO(right);
+        CHECK(right.find("stream") == std::string::npos);
+        CHECK(right.find("fluid enters") == std::string::npos);
+        // The bare arrow of a heat source is no stream, fuel burns in a boiler
+        const std::string sources = unit("h", "source", "1,2") + unit("f", "source", "4,2");
+        CHECK(report(units + sources + cycle + pipe("t", "r") + pipe("r", "c") + pipe("h", "c") + pipe("f", "b", " values=\"COP\""))
+                  .find("stream") == std::string::npos);
+        CHECK(report(units + cycle + pipe("t", "r")).find("the fluid enters and leaves this condenser; it has 0 in and 1 out") != std::string::npos);
+        CHECK(report(units + unit("h", "source", "1,2") + cycle + pipe("t", "r") + pipe("r", "c") + pipe("c", "h", " color=\"heat\"")).find("**warning**") ==
+              std::string::npos);
+        const std::string machine = unit("a", "absorber", "1,1") + unit("g", "generator", "2,1") + unit("e", "evaporator", "1,2") +
+                                    pipe("a", "g") + pipe("g", "a") + pipe("g", "e");
+        CHECK(report(machine + pipe("e", "g")).find("this one has 1 in and 1 out") != std::string::npos);
+        CHECK(report(machine + pipe("e", "a")).find("absorber") == std::string::npos);
+        // The symbol of the machine that the label names
+        const auto machineNamed = [&](const std::string& label, const std::string& type) {
+            return report("<cs-unit id=\"m\" type=\"" + type + "\" at=\"1,1\" label=\"" + label + "\"></cs-unit>");
+        };
+        CHECK(machineNamed("Expander", "compressor").find("Write type=\"expander\"") != std::string::npos);
+        CHECK(machineNamed("HP Turbine", "pump").find("Write type=\"turbine\"") != std::string::npos);
+        CHECK(machineNamed("Feed pump", "turbine").find("Write type=\"pump\"") != std::string::npos);
+        CHECK(machineNamed("Compressor turbine", "turbine").find("the label says") == std::string::npos);
+        CHECK(machineNamed("Expander", "expander").find("the label says") == std::string::npos);
+        // A splitter does not cool the fluid (known once the model is solved)
+        const std::string junction = unit("s", "splitter", "1,1") + unit("a", "box", "2,1") + unit("b", "box", "3,1") + unit("c", "box", "1,2") +
+                                     pipe("a", "s", " values=\"T[1], P[1]\"") + pipe("s", "b", " values=\"T[2]\"") + pipe("s", "c", " values=\"T[3] in °C\"");
+        CHECK(report(junction).find("a splitter does not change") == std::string::npos);
+        std::map<std::string, double, CaseInsensitiveLess> values = {{"T_1", 269.14}, {"T[2]", 128.2}, {"T[3]", 128.2}};
+        ctx.numericVarsCI = &values;
+        const std::string cooled = report(junction);
+        INFO(cooled);
+        CHECK(cooled.find("its pipes have T[1] = 269.1 and T[2] = 128.2") != std::string::npos);
+        values["T_1"] = 128.2;
+        CHECK(report(junction).find("a splitter does not change") == std::string::npos);
+        ctx.numericVarsCI = nullptr;
+        std::string row;
+        for (int i = 1; i <= 7; ++i) row += unit("u" + std::to_string(i), "box", std::to_string(i) + ",1");
+        CHECK(report(row).find("7 columns and is wider than the page") != std::string::npos);
+    }
+
+    SECTION("A thermodynamic diagram drawn by hand is reported") {
+        const std::string drawn = "<meta name=\"coolsolve-dashboard\" content=\"1\"><h2>T\xE2\x80\x93s diagram</h2><svg></svg>";
+        CHECK(checkDashboard(drawn, ctx).toMarkdown().find("draw a thermodynamic diagram itself") != std::string::npos);
+        CHECK(checkDashboard(drawn + "<cs-plot ref=\"ph\"></cs-plot>", ctx).issues.empty());
     }
 
     SECTION("INTEGRAL model missing column suggests $IntegralTable") {
@@ -600,6 +758,13 @@ extra = 2 * y
         auto rep = checkDashboard(dynHtml, dctx);
         CHECK(rep.hasErrors());
         CHECK(rep.toMarkdown().find("$IntegralTable t extra") != std::string::npos);
+
+        // An input is a horizontal line; it cannot be the abscissa
+        IR constIr = parseToIR(std::string(dynCode) + "T_amb = 20\n", &dpr);
+        dctx.ir = &constIr;
+        const std::string head = "<meta name=\"coolsolve-dashboard\" content=\"1\"><cs-player></cs-player>";
+        CHECK_FALSE(checkDashboard(head + "<cs-plot x=\"t\" y=\"y, T_amb\"></cs-plot>", dctx).hasErrors());
+        CHECK(checkDashboard(head + "<cs-plot x=\"T_amb\" y=\"y\"></cs-plot>", dctx).hasErrors());
     }
 }
 
@@ -725,11 +890,12 @@ TEST_CASE("Dashboard LLM prompt builder includes contract, variables, diagrams, 
 
     const std::string prompt = buildDashboardPrompt(pin);
     CHECK(prompt.find("Show COP in big and a slider for T_ev") != std::string::npos);
-    CHECK(prompt.find("<cs-stage>") != std::string::npos);  // embedded contract from docs/dashboards.md
+    CHECK(prompt.find("<cs-schematic>") != std::string::npos);  // the guide of docs/dashboards.md
+    CHECK(prompt.find("<cs-stage>") != std::string::npos);      // the full reference, for a coding agent
     CHECK(prompt.find("`T_ev`") != std::string::npos);
     CHECK(prompt.find("evaporation temp") != std::string::npos);
-    CHECK(prompt.find("`P[1..2]`") != std::string::npos);
-    CHECK(prompt.find("ref=\"ph\"") != std::string::npos);
+    CHECK(prompt.find("| 2 | 1.5e+06 |") != std::string::npos);  // arrays as a table over their index
+    CHECK(prompt.find("p-h diagram of R134a") != std::string::npos);
     CHECK(prompt.find("```ees") != std::string::npos);
     CHECK(prompt.find("coolsolve --dashboard-check") != std::string::npos);
 
@@ -737,4 +903,16 @@ TEST_CASE("Dashboard LLM prompt builder includes contract, variables, diagrams, 
     pin.includeCode = false;
     const std::string noCode = buildDashboardPrompt(pin);
     CHECK(noCode.find("```ees") == std::string::npos);
+
+    // A chatbot has no command line; without a saved diagram it is told that it cannot draw one
+    pin.includeCliCommands = false;
+    pin.diagramDefinitions = nlohmann::json();
+    const std::string chat = buildDashboardPrompt(pin);
+    CHECK(chat.find("coolsolve --dashboard-check") == std::string::npos);
+    CHECK(chat.find("<cs-stage>") == std::string::npos);
+    CHECK(chat.find("<cs-player") == std::string::npos);
+    CHECK(chat.find("None. The page cannot show a thermodynamic diagram.") != std::string::npos);
+    CHECK(chat.find("Save the diagram in the Diagrams tab") != std::string::npos);
+    CHECK(dashboardPromptPart("prompt-dynamic").find("<cs-player") != std::string::npos);
+    CHECK(dashboardPromptPart("no-such-part").empty());
 }

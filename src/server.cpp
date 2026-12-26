@@ -3307,6 +3307,17 @@ int startServer(const ServerOptions& options) {
         ctx.program = parsePtr ? &parsePtr->program : nullptr;
         ctx.sourceCode = code;
         ctx.checkAssets = true;
+        std::map<std::string, double, CaseInsensitiveLess> values;
+        bool solved = false;
+        {
+            std::lock_guard<std::mutex> lock(session.resultMutex);
+            solved = session.hasResult && session.lastResult.success;
+            if (solved) values = session.lastResult.variables;
+        }
+        if (!solved) {
+            if (const std::string solution = session.sol(); !solution.empty()) values = parseSolText(solution).variables;
+        }
+        ctx.numericVarsCI = &values;
         {
             std::lock_guard<std::mutex> lock(session.diagramMutex);
             if (!session.diagramDefinitions.empty()) {

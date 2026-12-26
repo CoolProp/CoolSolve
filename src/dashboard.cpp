@@ -15,14 +15,18 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 
 namespace fs = std::filesystem;
 
@@ -945,6 +949,335 @@ std::vector<std::pair<int, std::string>> extractScriptVarRefs(const std::string&
     return refs;
 }
 
+
+/// The base name of an element of a one-dimensional array and its index: "T[3]" -> {"T", 3}.
+std::optional<std::pair<std::string, int>> arrayElement(const std::string& name) {
+    const size_t open = name.find('[');
+    if (open == std::string::npos || open == 0 || name.back() != ']') return std::nullopt;
+    const std::string inside = name.substr(open + 1, name.size() - open - 2);
+    if (inside.empty() || inside.size() > 6 || inside.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    return std::make_pair(name.substr(0, open), std::stoi(inside));
+}
+
+using UnitMap = std::map<std::string, std::string, CaseInsensitiveLess>;
+
+/// Exponents of kg, m, s and K (a temperature in °C counts as K: only differences and ratios matter here).
+using Dims = std::array<double, 4>;
+
+Dims combine(const Dims& a, const Dims& b, double power) {
+    Dims out;
+    for (size_t i = 0; i < out.size(); ++i) out[i] = a[i] + power * b[i];
+    return out;
+}
+
+bool sameDims(const Dims& a, const Dims& b) {
+    for (size_t i = 0; i < a.size(); ++i)
+        if (std::abs(a[i] - b[i]) > 1e-9) return false;
+    return true;
+}
+
+/// The dimensions of an SI unit such as `J/kg-K` or `W/m^2-K`; none for a scaled (kJ, bar) or unknown unit.
+std::optional<Dims> dimsOfUnit(std::string unit) {
+    static const std::map<std::string, Dims> kBase = {
+        {"kg", {1, 0, 0, 0}}, {"m", {0, 1, 0, 0}}, {"s", {0, 0, 1, 0}}, {"K", {0, 0, 0, 1}}, {"C", {0, 0, 0, 1}},
+        {"N", {1, 1, -2, 0}}, {"Pa", {1, -1, -2, 0}}, {"J", {1, 2, -2, 0}}, {"W", {1, 2, -3, 0}}, {"1", {0, 0, 0, 0}},
+    };
+    static const std::regex kOfWhat(R"(\s+(dry|moist|humid|water|air|vapou?r|steam|gas|fuel)\b)", std::regex::icase);
+    unit = std::regex_replace(unit, kOfWhat, "");  // kg water/kg dry air
+    for (const auto& [from, to] : {std::pair{"\xC2\xB2", "^2"}, {"\xC2\xB3", "^3"}, {"\xC2\xB0", ""}, {"\xC2\xB7", "-"}, {"*", "-"},
+                                   {"(", ""}, {")", ""}, {"[", ""}, {"]", ""}, {" ", "-"}})
+        for (size_t at; (at = unit.find(from)) != std::string::npos;) unit.replace(at, std::strlen(from), to);
+    if (unit.empty()) return std::nullopt;
+    if (unit == "-") return Dims{};
+    Dims out{};
+    std::istringstream parts(unit);
+    double sign = 1;
+    for (std::string part; std::getline(parts, part, '/'); sign = -1) {
+        std::istringstream factors(part);
+        for (std::string factor; std::getline(factors, factor, '-');) {
+            static const std::regex kFactor(R"(^([A-Za-z]+|1)\^?(\d)?$)");
+            std::smatch m;
+            if (!std::regex_match(factor, m, kFactor)) return std::nullopt;
+            const auto base = kBase.find(m[1]);
+            if (base == kBase.end()) return std::nullopt;
+            out = combine(out, base->second, sign * (m[2].matched ? std::stod(m[2]) : 1.0));
+        }
+    }
+    return out;
+}
+
+/// The usual name of a unit of these dimensions; empty for a number and for a temperature (see unitFor).
+std::string unitOfDims(const Dims& dims) {
+    for (const char* unit : {"W", "J", "J/kg", "J/kg-K", "Pa", "kg/s", "kg", "m", "m^2", "m^3", "m^3/s", "m/s", "s", "N", "kg/m^3", "m^3/kg",
+                             "W/K", "J/K", "K/W", "W/m^2", "W/m^2-K", "W/m-K", "kg/s-m^2", "Pa-s", "m^2/s"})
+        if (sameDims(dims, *dimsOfUnit(unit))) return unit;
+    return "";
+}
+
+/**
+ * Units of the variables without one, from the equations: the terms of a sum and the two sides of an equation have
+ * the same dimensions, so that `Q = M*(h_1 - h_2)` gives a unit to any one of its variables. A product with a number
+ * that may hide a conversion (1000, 3600, 4.18) says nothing.
+ */
+class UnitDerivation {
+public:
+    explicit UnitDerivation(const UnitMap& units) : units_(units) {
+        std::set<std::string> scales;
+        for (const auto& [name, unit] : units)
+            if (const auto dims = dimsOfUnit(unit); isTemperature(name) && !inKelvin(name) && dims && sameDims(*dims, {0, 0, 0, 1})) scales.insert(unit);
+        if (scales.size() == 1) temperatureUnit_ = *scales.begin();
+    }
+
+    void addEquation(const Expression& lhs, const Expression& rhs) {
+        convertsScale_ = false;
+        const Term left = termOf(lhs), right = termOf(rhs);
+        const Term& known = left.kind == Term::Known ? left : right;
+        if (known.kind != Term::Known) return;
+        if (left.kind == Term::Known && right.kind == Term::Known && !sameDims(left.dims, right.dims)) return;
+        expect(lhs, known.dims);
+        expect(rhs, known.dims);
+    }
+
+    /// Variable -> unit, for the variables on which all the equations agree.
+    UnitMap result() const {
+        UnitMap out;
+        for (const auto& [name, found] : found_)
+            if (found.size() == 1 && !found.begin()->empty()) out[name] = *found.begin();
+        return out;
+    }
+
+private:
+    struct Term {
+        enum Kind { Known, Number, Unknown } kind = Unknown;
+        Dims dims{};
+    };
+
+    Term termOf(const Expression& e) {
+        const auto [it, isNew] = terms_.try_emplace(&e);
+        if (isNew) it->second = compute(e);
+        return terms_[&e];
+    }
+
+    static Term scaled(Term t, double power) {
+        for (double& d : t.dims) d *= power;
+        return t;
+    }
+
+    Term compute(const Expression& e) {
+        if (e.is<NumberLiteral>()) {
+            const double v = std::abs(e.as<NumberLiteral>().value);
+            if (v >= 273 && v <= 273.16) convertsScale_ = true;
+            const bool plain = v == 0.5 || v == 0.25 || (v <= 12 && v == std::floor(v));
+            return plain ? Term{Term::Number, {}} : Term{};
+        }
+        if (e.is<Variable>()) {
+            const std::string name = e.as<Variable>().flattenedName();
+            if (toLowerAscii(name) == "pi" || toLowerAscii(name) == "pi#") return {Term::Number, {}};
+            const auto it = units_.find(name);
+            const auto dims = it == units_.end() ? std::nullopt : dimsOfUnit(it->second);
+            return dims ? Term{Term::Known, *dims} : Term{};
+        }
+        if (e.is<UnaryOp>()) return termOf(*e.as<UnaryOp>().operand);
+        if (e.is<FunctionCall>()) return ofCall(e.as<FunctionCall>());
+        if (!e.is<BinaryOp>()) return {};
+        const auto& op = e.as<BinaryOp>();
+        const Term a = termOf(*op.left), b = termOf(*op.right);
+        switch (op.code) {
+            case OpCode::Add:
+            case OpCode::Sub:
+                if (a.kind == Term::Known && b.kind == Term::Known) return sameDims(a.dims, b.dims) ? a : Term{};
+                if (a.kind == Term::Known || b.kind == Term::Known) return a.kind == Term::Known ? a : b;
+                return a.kind == Term::Number && b.kind == Term::Number ? a : Term{};
+            case OpCode::Mul:
+            case OpCode::Div:
+                if (a.kind == Term::Unknown || b.kind == Term::Unknown) return {};
+                return {a.kind == Term::Number && b.kind == Term::Number ? Term::Number : Term::Known,
+                        combine(a.dims, b.dims, op.code == OpCode::Mul ? 1 : -1)};
+            case OpCode::Pow: {
+                const auto power = exponent(*op.right);
+                if (a.kind == Term::Known && power) return scaled(a, *power);
+                return a.kind == Term::Known && sameDims(a.dims, {}) ? a : Term{};
+            }
+            default: return {};
+        }
+    }
+
+    Term ofCall(const FunctionCall& call) {
+        static const std::map<std::string, const char*> kUnits = {
+            {"enthalpy", "J/kg"}, {"intenergy", "J/kg"}, {"entropy", "J/kg-K"}, {"cp", "J/kg-K"}, {"cv", "J/kg-K"},
+            {"specheat", "J/kg-K"}, {"density", "kg/m^3"}, {"volume", "m^3/kg"}, {"pressure", "Pa"}, {"p_sat", "Pa"},
+            {"temperature", "K"}, {"t_sat", "K"}, {"quality", "-"}, {"viscosity", "Pa-s"}, {"conductivity", "W/m-K"},
+            {"exp", "-"}, {"ln", "-"}, {"log10", "-"}, {"tanh", "-"}, {"sin", "-"}, {"cos", "-"}, {"tan", "-"},
+        };
+        const std::string name = toLowerAscii(call.name);
+        if (const auto it = kUnits.find(name); it != kUnits.end()) return {Term::Known, *dimsOfUnit(it->second)};
+        if (call.args.empty() || !call.args[0]) return {};
+        if (name == "abs") return termOf(*call.args[0]);
+        if (name == "sqrt") return scaled(termOf(*call.args[0]), 0.5);
+        if (name == "min" || name == "max")
+            for (const auto& arg : call.args)
+                if (arg && termOf(*arg).kind == Term::Known) return termOf(*arg);
+        return {};
+    }
+
+    static std::optional<double> exponent(const Expression& e) {
+        if (e.is<NumberLiteral>()) return e.as<NumberLiteral>().value;
+        return std::nullopt;
+    }
+
+    static bool isTemperature(const std::string& name) {
+        return (name[0] == 'T' || name[0] == 't') && (name.size() == 1 || name[1] == '_' || name[1] == '[' || std::isdigit(static_cast<unsigned char>(name[1])));
+    }
+
+    static bool inKelvin(const std::string& name) { return name.size() > 2 && name.compare(name.size() - 2, 2, "_K") == 0; }
+
+    /// The unit of a variable of these dimensions: a temperature `T_...` has the scale of the others, a difference is in K.
+    std::string unitFor(const std::string& name, const Dims& dims) const {
+        if (!sameDims(dims, {0, 0, 0, 1})) return unitOfDims(dims);
+        if (isTemperature(name)) return inKelvin(name) ? "K" : convertsScale_ ? "" : temperatureUnit_;
+        const std::string lower = toLowerAscii(name);
+        return lower.rfind("delta", 0) == 0 || lower.rfind("dt", 0) == 0 ? "K" : "";
+    }
+
+    /// `e` has the dimensions `dims`: find the unit of the variables without one in it.
+    void expect(const Expression& e, const Dims& dims) {
+        if (e.is<Variable>()) {
+            const std::string name = e.as<Variable>().flattenedName();
+            const auto it = units_.find(name);
+            if (it != units_.end() && it->second.empty()) found_[name].insert(unitFor(name, dims));
+            return;
+        }
+        if (e.is<UnaryOp>()) return expect(*e.as<UnaryOp>().operand, dims);
+        if (!e.is<BinaryOp>()) return;
+        const auto& op = e.as<BinaryOp>();
+        const Term a = termOf(*op.left), b = termOf(*op.right);
+        const bool hasA = a.kind != Term::Unknown, hasB = b.kind != Term::Unknown;
+        switch (op.code) {
+            case OpCode::Add:
+            case OpCode::Sub:
+                expect(*op.left, dims);
+                expect(*op.right, dims);
+                return;
+            case OpCode::Mul:
+            case OpCode::Div: {
+                const double sign = op.code == OpCode::Mul ? 1 : -1;
+                if (hasA && hasB) {
+                    if (a.kind == Term::Known) expect(*op.left, a.dims);
+                    if (b.kind == Term::Known) expect(*op.right, b.dims);
+                } else if (hasB) {
+                    expect(*op.left, combine(dims, b.dims, -sign));
+                } else if (hasA) {  // a*x = d, or a/x = d
+                    expect(*op.right, sign > 0 ? combine(dims, a.dims, -1) : combine(a.dims, dims, -1));
+                }
+                return;
+            }
+            case OpCode::Pow:
+                if (const auto power = exponent(*op.right); power && *power != 0 && !hasA) expect(*op.left, scaled({Term::Known, dims}, 1 / *power).dims);
+                return;
+            default: return;
+        }
+    }
+
+    const UnitMap& units_;
+    std::string temperatureUnit_;  ///< of the variables T_..., when they agree
+    bool convertsScale_ = false;   ///< the equation has 273.15: it changes the scale of a temperature
+    std::unordered_map<const Expression*, Term> terms_;
+    std::map<std::string, std::set<std::string>, CaseInsensitiveLess> found_;
+};
+
+/// Give a unit to the variables without one: `T[1] = T_su` has the unit of its other side, an element of an array
+/// the unit of the others when they agree, and any other variable the one its equations imply. For display only:
+/// a dashboard shows 32.4 bar, not 3.244e6.
+void completeUnits(UnitMap& units, const IR* ir) {
+    if (!ir) return;
+    for (int pass = 0; pass < 8; ++pass) {
+        bool changed = false;
+        auto give = [&](const std::string& to, const std::string& unit) {
+            auto it = units.find(to);
+            if (it == units.end() || !it->second.empty() || unit.empty()) return;
+            it->second = unit;
+            changed = true;
+        };
+        for (const auto& eq : ir->getEquations()) {
+            if (!eq.lhs || !eq.rhs || !eq.lhs->is<Variable>() || !eq.rhs->is<Variable>()) continue;
+            const std::string a = eq.lhs->as<Variable>().flattenedName(), b = eq.rhs->as<Variable>().flattenedName();
+            const auto ua = units.find(a), ub = units.find(b);
+            if (ua == units.end() || ub == units.end()) continue;
+            give(a, ub->second);
+            give(b, ua->second);
+        }
+        std::map<std::string, std::set<std::string>, CaseInsensitiveLess> ofArray;
+        for (const auto& [name, unit] : units)
+            if (const auto element = arrayElement(name); element && !unit.empty()) ofArray[element->first].insert(unit);
+        for (auto& [name, unit] : units) {
+            const auto element = arrayElement(name);
+            if (!element || !unit.empty()) continue;
+            const auto known = ofArray.find(element->first);
+            if (known != ofArray.end() && known->second.size() == 1) give(name, *known->second.begin());
+        }
+        UnitDerivation derivation(units);
+        for (const auto& eq : ir->getEquations())
+            if (eq.lhs && eq.rhs && !eq.procedureCall) derivation.addEquation(*eq.lhs, *eq.rhs);
+        for (const auto& [name, unit] : derivation.result()) give(name, unit);
+        if (!changed) break;
+    }
+}
+
+/// One entry of the `values` of a schematic or the `columns` of a table: `[label:] expression [in unit]`
+/// (parseItems of gui/src/dashboard/items.ts).
+std::vector<std::string> itemExpressions(std::string spec) {
+    std::replace(spec.begin(), spec.end(), ';', ',');
+    std::vector<std::string> out;
+    for (std::string part : splitTopLevelCommas(spec)) {
+        part = trimAscii(part);
+        if (const size_t colon = part.find(':'); colon != std::string::npos && colon > 0) part = trimAscii(part.substr(colon + 1));
+        const size_t in = toLowerAscii(part).rfind(" in ");
+        if (in != std::string::npos && part.find_first_of(" \t", in + 4) == std::string::npos) part = trimAscii(part.substr(0, in));
+        if (!part.empty()) out.push_back(part);
+    }
+    return out;
+}
+
+/// The rows of `<cs-table rows="1..4, 7">`.
+std::vector<int> tableRows(const std::string& spec) {
+    std::vector<int> rows;
+    static const std::regex kRange(R"(^\s*(\d{1,6})\s*(?:(?:\.\.|-|:|to)\s*(\d{1,6})\s*)?$)");
+    std::istringstream ss(spec);
+    for (std::string part; std::getline(ss, part, ',');) {
+        std::smatch m;
+        if (!std::regex_match(part, m, kRange)) continue;
+        const int first = std::stoi(m[1]), last = m[2].matched ? std::stoi(m[2]) : first;
+        for (int i = first; i <= last && rows.size() < 10000; ++i) rows.push_back(i);
+    }
+    return rows;
+}
+
+/// Whether a text of the page (a heading, a label) names a T-s or p-h chart.
+bool namesThermoChart(const std::string& html) {
+    static const std::regex kChart(R"(\b(T\s*[-,]\s*s|(log\s*)?p\s*[-,]\s*h)\b)", std::regex::icase);
+    for (size_t open = html.find('>'); open != std::string::npos; open = html.find('>', open + 1)) {
+        const size_t close = html.find('<', open);
+        if (close == std::string::npos) break;
+        std::string text = html.substr(open + 1, std::min<size_t>(close - open - 1, 200));
+        for (const char* dash : {"\xE2\x80\x93", "\xE2\x80\x91"})
+            for (size_t at; (at = text.find(dash)) != std::string::npos;) text.replace(at, 3, "-");
+        if (std::regex_search(text, kChart)) return true;
+    }
+    return false;
+}
+
+/// The types of `<cs-unit>` (SHAPES of gui/src/dashboard/schematic.ts).
+const std::set<std::string>& schematicUnitTypes() {
+    static const std::set<std::string> types = {
+        "pump", "compressor", "turbine", "expander", "fan", "blower", "valve", "expansion-valve", "exchanger",
+        "heat-exchanger", "hx", "evaporator", "condenser", "boiler", "recuperator", "regenerator", "economizer", "heater",
+        "cooler", "radiator", "gas-cooler", "coil", "cooling-coil", "heating-coil", "tank", "receiver", "separator", "storage",
+        "absorber", "desorber", "mixer", "splitter", "junction", "generator", "alternator", "motor", "collector",
+        "solar-collector", "pv", "building", "house", "room", "source", "sink", "inlet", "outlet", "box", "burner", "engine",
+        "combustor"};
+    return types;
+}
+
 }  // namespace
 
 // ============================================================================
@@ -974,16 +1307,13 @@ std::string dashboardContractDoc() {
     return std::string(reinterpret_cast<const char*>(DASHBOARD_DOC), DASHBOARD_DOC_SIZE);
 }
 
-std::string dashboardPromptContract() {
+std::string dashboardPromptPart(const std::string& name) {
     const std::string doc = dashboardContractDoc();
-    static constexpr const char* kBegin = "<!-- prompt:begin -->";
-    static constexpr const char* kEnd = "<!-- prompt:end -->";
-    size_t b = doc.find(kBegin);
-    if (b == std::string::npos) return doc;
-    b += std::char_traits<char>::length(kBegin);
-    size_t e = doc.find(kEnd, b);
-    if (e == std::string::npos) return trimAscii(doc.substr(b));
-    return trimAscii(doc.substr(b, e - b));
+    const std::string begin = "<!-- " + name + ":begin -->", end = "<!-- " + name + ":end -->";
+    const size_t b = doc.find(begin);
+    const size_t e = b == std::string::npos ? b : doc.find(end, b);
+    if (e == std::string::npos) return "";
+    return trimAscii(doc.substr(b + begin.size(), e - b - begin.size()));
 }
 
 std::optional<std::string> getDashboardRuntimeJs() {
@@ -1363,6 +1693,11 @@ nlohmann::json buildDashboardData(const DashboardDataInput& input,
 
         variablesJson[canonName] = std::move(rec);
     }
+    UnitMap allUnits;
+    for (const auto& [name, rec] : variablesJson.items())
+        if (!rec.contains("type")) allUnits[name] = rec.value("units", "");
+    completeUnits(allUnits, input.ir);
+    for (const auto& [name, unit] : allUnits) variablesJson[name]["units"] = unit;
     doc["variables"] = std::move(variablesJson);
     if (!edited.empty()) {
         const std::string warning = "the code differs from the solution for " + joinList(edited) +
@@ -1632,7 +1967,11 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
     static const std::set<std::string> kKnownActions = {"solve", "update-guesses", "stop", "reset-inputs"};
     static const std::set<std::string> kKnownCsElements = {
         "cs-dashboard", "cs-stage", "cs-value", "cs-input", "cs-button",
-        "cs-status", "cs-plot", "cs-player",
+        "cs-status", "cs-plot", "cs-player", "cs-table", "cs-schematic", "cs-unit", "cs-pipe",
+    };
+    // The runtime takes <cs-list> for <div class="cs-list"> (LAYOUT_CLASSES of runtime.ts)
+    static const std::set<std::string> kLayoutClasses = {
+        "cs-header", "cs-page", "cs-card", "cs-kpis", "cs-list", "cs-inputs", "cs-buttons",
     };
     static const std::set<std::string> kKnownDataCsAttrs = {
         "data-cs-value", "data-cs-unit", "data-cs-scale", "data-cs-decimals", "data-cs-hide-unit",
@@ -1698,8 +2037,25 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
         }
     };
 
+    auto checkItems = [&](int line, const std::string& elem, const std::string& spec) {
+        for (const auto& e : itemExpressions(spec)) checkExpr(line, elem, e);
+    };
+
+    // The units and pipes of each <cs-schematic>, checked together at the end
+    struct Schematic {
+        int line = 0;
+        struct Pipes { int in = 0, out = 0, streamsIn = 0, streamsOut = 0, energy = 0;  ///< streams: without the bare arrows of a heat source or sink
+                       std::vector<std::pair<std::string, double>> temperatures; };  ///< solved, of the pipes that show one
+        std::map<std::string, Pipes> degree;    ///< id (lower case) -> pipes of the unit
+        std::map<std::string, std::string> at;  ///< cell -> id
+        std::map<std::string, std::string> type;
+        std::vector<const HtmlTag*> pipes;
+    };
+    std::vector<Schematic> schematics;
+
     const auto tags = tokenizeHtml(html);
     bool hasMetaVersion = false;
+    bool hasDiagramPlot = false, hasDrawing = false;
     std::vector<std::string> stack;
 
     for (const auto& t : tags) {
@@ -1723,13 +2079,15 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                      "Add x=\"...\" y=\"...\" (design coordinates) or move it outside <cs-stage>");
         }
 
+        if (t.name == "svg" || t.name == "canvas") hasDrawing = true;
+
         // Check meta contract version
         if (t.name == "meta" && toLowerAscii(t.attr("name")) == "coolsolve-dashboard") {
             hasMetaVersion = true;
         }
 
         // Unknown cs-* element
-        if (t.name.rfind("cs-", 0) == 0 && !kKnownCsElements.count(t.name)) {
+        if (t.name.rfind("cs-", 0) == 0 && !kKnownCsElements.count(t.name) && !kLayoutClasses.count(t.name)) {
             addIssue(CheckSeverity::Warning, t.line, "<" + t.name + ">",
                      "unknown CoolSolve element <" + t.name + "> (possible typo)");
         }
@@ -1806,15 +2164,74 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                 addIssue(CheckSeverity::Warning, t.line, "<cs-player>",
                          "<cs-player> used on a steady model without INTEGRAL()");
             }
+        } else if (t.name == "cs-schematic") {
+            schematics.push_back({});
+            schematics.back().line = t.line;
+        } else if (t.name == "cs-unit" || t.name == "cs-pipe") {
+            if (schematics.empty()) {
+                addIssue(CheckSeverity::Error, t.line, "<" + t.name + ">", "<" + t.name + "> is outside a <cs-schematic>");
+            } else if (t.name == "cs-pipe") {
+                schematics.back().pipes.push_back(&t);
+                checkItems(t.line, "<cs-pipe from=\"" + t.attr("from") + "\" to=\"" + t.attr("to") + "\" values>", t.attr("values"));
+            } else {
+                Schematic& sch = schematics.back();
+                const std::string id = trimAscii(t.attr("id")), key = toLowerAscii(id);
+                const std::string elem = "<cs-unit id=\"" + id + "\">";
+                if (id.empty()) addIssue(CheckSeverity::Error, t.line, elem, "<cs-unit> requires an id=\"...\"");
+                else if (!sch.degree.emplace(key, Schematic::Pipes{}).second) addIssue(CheckSeverity::Error, t.line, elem, "two units have the id \"" + id + "\"");
+                std::string type = toLowerAscii(trimAscii(t.attr("type", "box")));
+                std::replace(type.begin(), type.end(), '_', '-');
+                std::replace(type.begin(), type.end(), ' ', '-');
+                sch.type[key] = type;
+                if (!schematicUnitTypes().count(type)) {
+                    addIssue(CheckSeverity::Warning, t.line, elem, "unknown type \"" + type + "\": it is drawn as a box",
+                             "Types: " + joinList({schematicUnitTypes().begin(), schematicUnitTypes().end()}));
+                }
+                // "Expander" drawn as a compressor: the symbol says the opposite of the label
+                const std::string label = toLowerAscii(t.attr("label"));
+                const auto says = [&](const char* a, const char* b) { return label.find(a) != std::string::npos || label.find(b) != std::string::npos; };
+                const bool expands = says("expander", "turbine"), compresses = says("compressor", "pump");
+                if ((expands && !compresses && (type == "compressor" || type == "pump")) ||
+                    (compresses && !expands && (type == "expander" || type == "turbine"))) {
+                    const std::string right = expands ? (label.find("turbine") != std::string::npos ? "turbine" : "expander")
+                                                      : (label.find("compressor") != std::string::npos ? "compressor" : "pump");
+                    addIssue(CheckSeverity::Warning, t.line, elem, "the label says \"" + trimAscii(t.attr("label")) + "\" but type=\"" + type +
+                             "\" draws a " + type, "Write type=\"" + right + "\"");
+                }
+                static const std::regex kCell(R"(^\s*(-?\d+)\s*[,; ]\s*(-?\d+)\s*$)");
+                std::smatch cell;
+                const std::string at = t.attr("at");
+                if (!std::regex_match(at, cell, kCell)) {
+                    addIssue(CheckSeverity::Error, t.line, elem, "at=\"" + at + "\" is not a cell \"column,row\", e.g. at=\"2,1\"");
+                } else if (const auto [other, isNew] = sch.at.emplace(cell[1].str() + "," + cell[2].str(), id); !isNew) {
+                    addIssue(CheckSeverity::Error, t.line, elem, "the units \"" + other->second + "\" and \"" + id +
+                             "\" are both at=\"" + other->first + "\"", "Give every unit its own cell");
+                }
+                checkItems(t.line, elem + " values", t.attr("values"));
+                if (t.hasAttr("level")) checkExpr(t.line, elem + " level", t.attr("level"));
+            }
+        } else if (t.name == "cs-table") {
+            const auto rows = tableRows(t.attr("rows"));
+            if (rows.empty()) {
+                addIssue(CheckSeverity::Error, t.line, "<cs-table>", "rows=\"" + t.attr("rows") + "\" is not a list of indices, e.g. rows=\"1..4\"");
+            }
+            static const std::regex kIndex(R"(\[\s*[iI]\s*\])");
+            for (int i : rows) {  // the first row with a problem is enough
+                const size_t before = report.issues.size();
+                checkItems(t.line, "<cs-table> row " + std::to_string(i),
+                           std::regex_replace(t.attr("columns"), kIndex, "[" + std::to_string(i) + "]"));
+                if (report.issues.size() > before) break;
+            }
         } else if (t.name == "cs-plot") {
             std::string ref = trimAscii(t.attr("ref"));
             std::string src = toLowerAscii(trimAscii(t.attr("source", "integral")));
             if (!ref.empty()) {
+                hasDiagramPlot = true;
                 bool found = (findDiagramDefCI(ctx.diagramDefinitions, ref) != nullptr) ||
                              (findSavedPlotCI(ctx.savedPlots, ref) != nullptr);
                 if (!found) {
                     std::string sugg = availableRefs.empty()
-                                           ? "No diagrams or saved plots are defined for this model"
+                                           ? "This model has no saved diagram or plot: save one in the GUI first, or remove this <cs-plot>"
                                            : "Available refs: " + joinList(availableRefs);
                     addIssue(CheckSeverity::Error, t.line, "<cs-plot ref=\"" + ref + "\">",
                              "unknown diagram or saved plot ref \"" + ref + "\"", sugg);
@@ -1851,7 +2268,9 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
                                  "model has no INTEGRAL() calls (no integral table)");
                     } else {
                         for (const auto& c : cols) {
-                            if (!integralCols.count(c)) {
+                            // An input is drawn as a horizontal line
+                            const ModelInput* constant = c == xCol ? nullptr : findModelInputByName(inputs, c);
+                            if (!integralCols.count(c) && !(constant && !constant->isString)) {
                                 if (!validVars.count(c)) {
                                     checkVarExists(t.line, "<cs-plot>", c);
                                 } else {
@@ -1975,6 +2394,110 @@ DashboardCheckReport checkDashboard(const std::string& html, const DashboardChec
         if (!t.selfClosing && !isVoidHtmlElement(t.name) && t.name != "script" && t.name != "style" && t.name != "title") {
             stack.push_back(t.name);
         }
+    }
+
+    // The solved temperature of a pipe: `T[3]`, `T_ex`
+    const auto temperatureOf = [&](const std::string& spec) -> std::optional<std::pair<std::string, double>> {
+        if (!ctx.numericVarsCI) return std::nullopt;
+        static const std::regex kTemperature(R"(^T(_\w+)?(\[\d+\])?$|^T\d+$)", std::regex::icase);
+        for (const std::string& name : itemExpressions(spec)) {
+            if (!std::regex_match(name, kTemperature)) continue;
+            std::string flat = name;  // T[3] is T_3 in a model written so
+            std::replace(flat.begin(), flat.end(), '[', '_');
+            flat.erase(std::remove(flat.begin(), flat.end(), ']'), flat.end());
+            for (const std::string& key : {name, flat}) {
+                if (const auto it = ctx.numericVarsCI->find(key); it != ctx.numericVarsCI->end() && std::isfinite(it->second))
+                    return std::make_pair(name, it->second);
+            }
+        }
+        return std::nullopt;
+    };
+    for (Schematic& sch : schematics) {
+        std::vector<std::string> ids;
+        for (const auto& [id, _] : sch.degree) ids.push_back(id);
+        if (ids.empty()) addIssue(CheckSeverity::Error, sch.line, "<cs-schematic>", "the schematic has no <cs-unit>");
+        for (const HtmlTag* t : sch.pipes) {
+            const std::string from = trimAscii(t->attr("from")), to = trimAscii(t->attr("to"));
+            const std::string elem = "<cs-pipe from=\"" + from + "\" to=\"" + to + "\">";
+            for (const std::string& end : {from, to}) {
+                if (!sch.degree.count(toLowerAscii(end)))
+                    addIssue(CheckSeverity::Error, t->line, elem, "no <cs-unit> has the id \"" + end + "\"", "Units: " + joinList(ids));
+            }
+            const auto start = sch.degree.find(toLowerAscii(from)), stop = sch.degree.find(toLowerAscii(to));
+            if (start != sch.degree.end() && stop != sch.degree.end()) {
+                static const std::set<std::string> kTerminals = {"source", "sink", "inlet", "outlet"};
+                const std::string color = toLowerAscii(trimAscii(t->attr("color")));
+                const bool energy = color == "heat" || color == "work";
+                const bool heat = trimAscii(t->attr("values")).empty() &&
+                                  (kTerminals.count(sch.type[start->first]) || kTerminals.count(sch.type[stop->first]));
+                start->second.energy += energy;
+                stop->second.energy += energy;
+                start->second.out += !energy;
+                stop->second.in += !energy;
+                start->second.streamsOut += !energy && !heat;
+                stop->second.streamsIn += !energy && !heat;
+                if (const auto temperature = temperatureOf(t->attr("values")); temperature && !energy) {
+                    start->second.temperatures.push_back(*temperature);
+                    stop->second.temperatures.push_back(*temperature);
+                }
+            }
+            if (!from.empty() && toLowerAscii(from) == toLowerAscii(to))
+                addIssue(CheckSeverity::Error, t->line, elem, "a pipe joins two different units");
+        }
+        for (const auto& [id, pipes] : sch.degree) {
+            static const std::set<std::string> kThrough = {
+                "pump", "compressor", "turbine", "expander", "fan", "blower", "valve", "expansion-valve", "exchanger", "heat-exchanger", "hx",
+                "evaporator", "condenser", "boiler", "recuperator", "regenerator", "economizer", "heater", "cooler", "gas-cooler", "mixer", "splitter",
+            };
+            // Extraction, fuel, junctions
+            static const std::set<std::string> kUnbalanced = {"turbine", "expander", "boiler", "heater", "mixer", "splitter"};
+            const std::string& type = sch.type[id];
+            const std::string elem = "<cs-unit id=\"" + id + "\">";
+            const std::string count = std::to_string(pipes.in) + " in and " + std::to_string(pipes.out) + " out";
+            if (pipes.in + pipes.out == 0) {
+                if (sch.degree.size() > 1 && pipes.energy == 0)
+                    addIssue(CheckSeverity::Warning, sch.line, elem, "no pipe reaches this unit", "Connect it with <cs-pipe>, or remove it");
+            } else if ((type == "recuperator" || type == "regenerator") && (pipes.in != 2 || pipes.out != 2)) {
+                addIssue(CheckSeverity::Warning, sch.line, elem, "a " + type + " has two streams, so two pipes in and two out; this one has " + count,
+                         "Follow the hot and the cold stream through it");
+            } else if (type == "absorber" && (pipes.in < 2 || pipes.out == 0)) {
+                addIssue(CheckSeverity::Warning, sch.line, elem, "an absorber receives the vapour (or gas) and the solution, so two pipes in, and the "
+                         "solution leaves it; this one has " + count, "Follow the vapour to the absorber: in an absorption machine it comes from the evaporator");
+            } else if (kThrough.count(type) && (pipes.in == 0 || pipes.out == 0)) {
+                addIssue(CheckSeverity::Warning, sch.line, elem, "the fluid enters and leaves this " + type + "; it has " + count + " pipes",
+                         "Follow the fluid through it, in the direction of the flow");
+            } else if (kThrough.count(type) && !kUnbalanced.count(type) && pipes.in != pipes.out && pipes.streamsIn != pipes.streamsOut) {
+                addIssue(CheckSeverity::Warning, sch.line, elem, "each stream that enters this " + type + " leaves it; it has " + count + " pipes",
+                         "Follow each stream through it, or remove the pipe of a stream that the model does not have");
+            }
+            if (type == "splitter" && pipes.temperatures.size() > 1) {
+                const auto [cold, hot] = std::minmax_element(pipes.temperatures.begin(), pipes.temperatures.end(),
+                                                             [](const auto& a, const auto& b) { return a.second < b.second; });
+                if (hot->second - cold->second > 1.0) {
+                    const auto text = [](const auto& p) {
+                        std::ostringstream os;
+                        os << p.first << " = " << std::setprecision(4) << p.second;
+                        return os.str();
+                    };
+                    addIssue(CheckSeverity::Warning, sch.line, elem, "a splitter does not change the state of the fluid, but its pipes have " +
+                             text(*hot) + " and " + text(*cold), "A component between them is missing, or the splitter is at another place of the path");
+                }
+            }
+        }
+        std::set<std::string> columns;
+        for (const auto& [cell, _] : sch.at) columns.insert(cell.substr(0, cell.find(',')));
+        if (columns.size() > 6) {
+            addIssue(CheckSeverity::Warning, sch.line, "<cs-schematic>", "the schematic has " + std::to_string(columns.size()) +
+                     " columns and is wider than the page", "Use at most 5 columns: continue on the next row, back towards the left");
+        }
+    }
+
+    // A chart drawn by hand cannot have the saturation curve of the fluid
+    if (hasDrawing && !hasDiagramPlot && namesThermoChart(html)) {
+        addIssue(CheckSeverity::Warning, 0, "document",
+                 "the page seems to draw a thermodynamic diagram itself: its curves are not those of the fluid",
+                 availableRefs.empty() ? "Save the diagram in the Diagrams tab of the GUI, then show it with <cs-plot ref=\"...\">"
+                                       : "Use <cs-plot ref=\"...\"> with one of: " + joinList(availableRefs));
     }
 
     if (!hasMetaVersion) {
@@ -2166,176 +2689,147 @@ std::string buildDashboardPrompt(const DashboardPromptInput& input) {
     const std::string titleLabel = input.modelTitle.empty() ? modelLabel : input.modelTitle;
     const bool isDynamic = (input.ir && hasIntegral(*input.ir)) ||
                            (input.integralTable && input.integralTable->numRows() > 0);
+    const std::string request = !trimAscii(input.request).empty()
+        ? trimAscii(input.request)
+        : std::string("The key results in big, sliders for the most important inputs with a Solve button, ") +
+              (isDynamic ? "a player and the main variables as a function of time."
+                         : "a schematic of the system with the main values, and a list of the other results.");
 
-    os << "You are writing a CoolSolve dashboard: one self-contained HTML file (`dashboards/"
-       << dashName << ".html`) that displays the results of the engineering model below.\n\n";
-    if (!input.request.empty()) {
-        os << "**Request:** " << trimAscii(input.request) << "\n\n";
-    } else {
-        os << "**Request:** Build a clear, engineering-focused interactive dashboard with key KPIs, "
-           << "a schematic placed on a `<cs-stage>`, controls for the most important model inputs, "
-           << "a Solve button";
-        if (isDynamic) os << ", an animation player (`<cs-player>`) and trajectory plots with cursors";
-        os << ".\n\n";
+    os << "You are writing a CoolSolve dashboard: one HTML page that shows the results of the engineering model described below.\n\n"
+       << "## Request\n\n" << request << "\n\n"
+       << "## How to write the page\n\n" << dashboardPromptPart() << "\n\n";
+    if (isDynamic) os << "### Results as a function of time\n\n" << dashboardPromptPart("prompt-dynamic") << "\n\n";
+    if (input.includeCliCommands) {
+        os << "### Full reference\n\nFor what the blocks above cannot do:\n\n" << dashboardPromptPart("prompt-reference") << "\n\n";
     }
 
-    // 1. Canonical contract from docs/dashboards.md
-    os << "## Dashboard authoring contract (v1)\n\n";
-    os << dashboardPromptContract() << "\n\n";
+    // ---- The model
+    os << "## The model: " << titleLabel << (isDynamic ? " (dynamic)" : " (steady state)") << "\n\n";
 
-    // 2. Rules
-    os << "## Rules\n\n"
-       << "- Answer with the complete HTML file only, inside a single ```html fenced code block.\n"
-       << "- Use inline `<svg>` for schematics and drawings (no external images unless explicitly provided).\n"
-       << "- Do not use any network URLs (no CDN scripts, no web fonts — blocked by the GUI CSP).\n"
-       << "- Use ONLY variable names listed in the model table below (names are case-insensitive).\n"
-       << "- Only bind `<cs-input>` and `data-cs-set` to variables marked `yes` in the `input` column.\n"
-       << "- Put any schematic and its overlaid labels inside one `<cs-stage width=\"...\" height=\"...\">` "
-          "using design coordinates so labels stay aligned at every viewport size.\n"
-       << "- Keep the layout responsive down to 375 px wide, and add brief HTML comments on parts a user may want to tweak.\n\n";
-
-    // 3. Model summary
-    os << "## Model: `" << modelLabel << "`";
-    if (titleLabel != modelLabel) os << " — " << titleLabel;
-    os << " (" << (isDynamic ? "dynamic / INTEGRAL" : "steady") << ")\n\n";
-
-    // Collect variable metadata
     std::vector<ModelInput> inputs;
     std::map<std::string, std::string, CaseInsensitiveLess> descriptions;
     std::map<std::string, std::string, CaseInsensitiveLess> eqLines;
     if (input.ir) {
         inputs = findModelInputs(*input.ir, input.sourceCode);
         std::vector<std::string> srcLines;
-        if (!input.sourceCode.empty()) {
-            std::istringstream ss(input.sourceCode);
-            std::string l;
-            while (std::getline(ss, l)) srcLines.push_back(l);
-        }
+        std::istringstream ss(input.sourceCode);
+        for (std::string l; std::getline(ss, l);) srcLines.push_back(l);
         for (const auto& eq : input.ir->getEquations()) {
             if (!eq.lhs || !eq.lhs->is<Variable>()) continue;
-            std::string vname = eq.lhs->as<Variable>().flattenedName();
-            if (!eq.inlineComment.empty() && !descriptions.count(vname)) {
-                descriptions[vname] = trimAscii(eq.inlineComment);
-            }
-            if (eq.sourceLine >= 1 && static_cast<size_t>(eq.sourceLine) <= srcLines.size() && !eqLines.count(vname)) {
+            const std::string vname = eq.lhs->as<Variable>().flattenedName();
+            if (!eq.inlineComment.empty() && !descriptions.count(vname)) descriptions[vname] = trimAscii(eq.inlineComment);
+            if (eq.sourceLine >= 1 && static_cast<size_t>(eq.sourceLine) <= srcLines.size() && !eqLines.count(vname))
                 eqLines[vname] = srcLines[static_cast<size_t>(eq.sourceLine - 1)];
-            }
         }
     }
 
-    // Build ordered list of variables (inputs first, then outputs)
-    std::set<std::string, CaseInsensitiveLess> allNames;
-    if (input.ir) {
-        for (const auto& [name, _] : input.ir->getVariables()) {
-            if (!Constants::isConstant(name)) allNames.insert(name);
-        }
-    }
-    if (input.numericVarsCI) {
-        for (const auto& [name, _] : *input.numericVarsCI) {
-            if (!Constants::isConstant(name)) allNames.insert(name);
-        }
-    }
-    if (input.stringVarsCI) {
-        for (const auto& [name, _] : *input.stringVarsCI) allNames.insert(name);
-    }
+    std::set<std::string, CaseInsensitiveLess> names;
+    if (input.ir)
+        for (const auto& [name, _] : input.ir->getVariables())
+            if (!Constants::isConstant(name)) names.insert(name);
+    if (input.numericVarsCI)
+        for (const auto& [name, _] : *input.numericVarsCI)
+            if (!Constants::isConstant(name)) names.insert(name);
+    if (input.stringVarsCI)
+        for (const auto& [name, _] : *input.stringVarsCI) names.insert(name);
 
-    // Track arrays summary (e.g., h[1..4])
-    std::map<std::string, std::vector<int>, CaseInsensitiveLess> arrayIndices;
-    for (const auto& nm : allNames) {
-        auto lb = nm.find('[');
-        auto rb = nm.find(']');
-        if (lb != std::string::npos && rb != std::string::npos && rb > lb + 1) {
-            try {
-                size_t parsed = 0;
-                std::string idxStr = nm.substr(lb + 1, rb - lb - 1);
-                int idx = std::stoi(idxStr, &parsed);
-                if (parsed == idxStr.size()) arrayIndices[nm.substr(0, lb)].push_back(idx);
-            } catch (...) {}
+    UnitMap units;
+    for (const auto& nm : names) {
+        std::string unit;
+        if (input.extraUnits)
+            if (auto it = input.extraUnits->find(nm); it != input.extraUnits->end()) unit = cleanUnitString(it->second);
+        const VariableInfo* vinfo = input.ir ? input.ir->getVariable(nm) : nullptr;
+        if (unit.empty() && vinfo) {
+            const auto line = eqLines.find(nm);
+            const auto comment = descriptions.find(nm);
+            unit = resolveVariableUnit(*vinfo, line != eqLines.end() ? line->second : (comment != descriptions.end() ? comment->second : ""));
         }
+        if (unit.empty())
+            if (const ModelInput* inp = findModelInputByName(inputs, nm)) unit = inp->units;
+        units[nm] = unit;
     }
+    completeUnits(units, input.ir);
 
     auto formatVal = [](double v) {
-        if (!std::isfinite(v)) return std::string("—");
+        if (!std::isfinite(v)) return std::string("");
         std::ostringstream s;
         s << std::setprecision(5) << v;
         return s.str();
     };
+    auto valueOf = [&](const std::string& nm) -> std::string {
+        const ModelInput* inp = findModelInputByName(inputs, nm);
+        if (input.stringVarsCI && input.stringVarsCI->count(nm)) return "'" + input.stringVarsCI->at(nm) + "'";
+        if (inp && inp->isString) return "'" + inp->stringValue + "'";
+        if (input.numericVarsCI && input.numericVarsCI->count(nm)) return formatVal(input.numericVarsCI->at(nm));
+        return inp ? formatVal(inp->numericValue) : "";
+    };
 
-    if (!allNames.empty()) {
-        os << "### Variables (" << allNames.size() << " total, " << inputs.size() << " direct input(s))\n\n";
-        if (input.includeValues) {
-            os << "| name | units | value | input | description |\n"
-               << "|---|---|---|---|---|\n";
-        } else {
-            os << "| name | units | input | description |\n"
-               << "|---|---|---|---|\n";
-        }
-
-        // Inputs first so LLMs see every editable variable right at the top
-        std::vector<std::string> ordered;
-        for (const auto& inp : inputs) ordered.push_back(inp.name);
-        for (const auto& nm : allNames) {
-            if (!findModelInputByName(inputs, nm)) ordered.push_back(nm);
-        }
-
-        for (const auto& nm : ordered) {
-            const ModelInput* inp = findModelInputByName(inputs, nm);
-            const VariableInfo* vinfo = input.ir ? input.ir->getVariable(nm) : nullptr;
-            std::string unit;
-            if (input.extraUnits) {
-                auto uit = input.extraUnits->find(nm);
-                if (uit != input.extraUnits->end()) unit = cleanUnitString(uit->second);
-            }
-            if (unit.empty() && vinfo) {
-                auto lit = eqLines.find(nm);
-                auto dit = descriptions.find(nm);
-                unit = resolveVariableUnit(*vinfo, lit != eqLines.end() ? lit->second : (dit != descriptions.end() ? dit->second : ""));
-            }
-            if (unit.empty() && inp) unit = inp->units;
-
-            std::string valStr = "—";
-            if (input.stringVarsCI && input.stringVarsCI->count(nm)) {
-                valStr = "'" + input.stringVarsCI->at(nm) + "'";
-            } else if (inp && inp->isString) {
-                valStr = "'" + inp->stringValue + "'";
-            } else if (input.numericVarsCI && input.numericVarsCI->count(nm)) {
-                valStr = formatVal(input.numericVarsCI->at(nm));
-            } else if (inp) {
-                valStr = formatVal(inp->numericValue);
-            }
-
-            std::string desc = inp ? inp->description : (descriptions.count(nm) ? descriptions.at(nm) : "");
-            if (inp && inp->isString && !inp->options.empty()) {
-                if (!desc.empty()) desc += "; ";
-                desc += "options: " + joinList(inp->options);
-            }
-            std::string inpCell = inp ? (inp->isString ? "yes (string)" : "yes") : "";
-
-            os << "| `" << markdownTableCell(nm) << "` | " << markdownTableCell(unit) << " | ";
-            if (input.includeValues) os << markdownTableCell(valStr) << " | ";
-            os << inpCell << " | " << markdownTableCell(desc) << " |\n";
+    if (!inputs.empty()) {
+        os << "### Inputs\n\nThe only variables that `<cs-input>` and `data-cs-set` can change.\n\n"
+           << "| name |" << (input.includeValues ? " value |" : "") << " unit | description |\n"
+           << "|---|" << (input.includeValues ? "---|" : "") << "---|---|\n";
+        for (const ModelInput& inp : inputs) {
+            std::string desc = inp.description;
+            if (inp.isString && !inp.options.empty()) desc += (desc.empty() ? "options: " : "; options: ") + joinList(inp.options);
+            os << "| `" << markdownTableCell(inp.name) << "` | ";
+            if (input.includeValues) os << markdownTableCell(valueOf(inp.name)) << " | ";
+            os << markdownTableCell(units[inp.name]) << " | " << markdownTableCell(desc) << " |\n";
         }
         os << "\n";
     }
 
-    if (!arrayIndices.empty()) {
-        os << "**Arrays:** ";
-        bool first = true;
-        for (auto& [base, idxs] : arrayIndices) {
-            std::sort(idxs.begin(), idxs.end());
-            idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
-            if (!first) os << ", ";
-            first = false;
-            if (idxs.size() >= 2 && idxs.back() - idxs.front() + 1 == static_cast<int>(idxs.size())) {
-                os << "`" << base << "[" << idxs.front() << ".." << idxs.back() << "]`";
-            } else {
-                os << "`" << base << "[...]` (" << idxs.size() << " elements)";
-            }
+    // Results: scalars one by one, the arrays together as a table over their index
+    std::map<std::string, std::set<int>, CaseInsensitiveLess> arrays;
+    for (const auto& nm : names)
+        if (const auto element = arrayElement(nm)) arrays[element->first].insert(element->second);
+    std::map<std::set<int>, std::vector<std::string>> arraysByIndices;
+    for (const auto& [base, indices] : arrays) arraysByIndices[indices].push_back(base);
+
+    std::vector<std::string> scalars;
+    for (const auto& nm : names) {
+        const auto element = arrayElement(nm);
+        if (element || findModelInputByName(inputs, nm)) continue;
+        scalars.push_back(nm);
+    }
+    constexpr size_t kMaxResults = 400;  // elements of large matrices: their names follow the same pattern
+    if (!scalars.empty()) {
+        os << "### Results\n\n| name |" << (input.includeValues ? " value |" : "") << " unit | description |\n"
+           << "|---|" << (input.includeValues ? "---|" : "") << "---|---|\n";
+        for (size_t k = 0; k < scalars.size() && k < kMaxResults; ++k) {
+            const std::string& nm = scalars[k];
+            os << "| `" << markdownTableCell(nm) << "` | ";
+            if (input.includeValues) os << markdownTableCell(valueOf(nm)) << " | ";
+            os << markdownTableCell(units[nm]) << " | "
+               << markdownTableCell(descriptions.count(nm) ? descriptions.at(nm) : "") << " |\n";
         }
-        os << "\n\n";
+        if (scalars.size() > kMaxResults) os << "\nand " << scalars.size() - kMaxResults << " more elements of arrays of two dimensions.\n";
+        os << "\n";
+    }
+    for (const auto& [indices, bases] : arraysByIndices) {
+        os << "### Arrays " << joinList(bases) << "\n\nTheir elements are written `" << bases.front() << "[" << *indices.begin()
+           << "]`, with the index in square brackets.\n\n| i |";
+        for (const auto& base : bases) {
+            const std::string unit = units[base + "[" + std::to_string(*indices.begin()) + "]"];
+            os << " " << markdownTableCell(base) << (unit.empty() ? "" : " [" + markdownTableCell(unit) + "]") << " |";
+        }
+        os << "\n|---|";
+        for (size_t k = 0; k < bases.size(); ++k) os << "---|";
+        os << "\n";
+        size_t row = 0;
+        for (int i : indices) {
+            ++row;
+            if (indices.size() > 30 && row > 5 && row < indices.size()) {
+                if (row == 6) os << "| … |" << std::string(bases.size(), '|') << "\n";
+                continue;
+            }
+            os << "| " << i << " |";
+            for (const auto& base : bases)
+                os << " " << (input.includeValues ? markdownTableCell(valueOf(base + "[" + std::to_string(i) + "]")) : "") << " |";
+            os << "\n";
+        }
+        os << "\n";
     }
 
-    // Integral table summary
     if (isDynamic) {
         os << "### Integral table\n\n";
         if (input.integralTable && input.integralTable->numRows() > 0) {
@@ -2343,49 +2837,46 @@ std::string buildDashboardPrompt(const DashboardPromptInput& input) {
             const auto& xcol = input.integralTable->column(iv);
             os << "- Integration variable: `" << iv << "`";
             if (!xcol.empty()) {
-                os << " from `" << formatVal(xcol.front()) << "` to `" << formatVal(xcol.back())
-                   << "` (" << input.integralTable->numRows() << " rows)";
+                os << " from " << formatVal(xcol.front()) << " to " << formatVal(xcol.back()) << " " << units[iv] << " ("
+                   << input.integralTable->numRows() << " rows)";
             }
             os << "\n- Columns: " << joinList(input.integralTable->columns()) << "\n\n";
         } else if (auto spec = findIntegralTableSpec(input.program)) {
-            os << "- Integration variable: `" << spec->integrationVar << "`\n"
-               << "- `$IntegralTable` columns: " << joinList(spec->columns) << "\n\n";
+            os << "- Integration variable: `" << spec->integrationVar << "`\n- Columns: " << joinList(spec->columns) << "\n\n";
         } else {
-            os << "- Model uses `INTEGRAL(...)` without a `$IntegralTable` directive (only integration variable and state variables are tabulated by default).\n\n";
+            os << "- The integration variable and the state variables of the `INTEGRAL(...)` calls are its columns.\n\n";
         }
     }
 
-    // Diagrams & saved plots summary
-    bool hasDiagrams = input.diagramDefinitions.is_object() &&
-                       input.diagramDefinitions.contains("diagrams") &&
-                       input.diagramDefinitions["diagrams"].is_array() &&
-                       !input.diagramDefinitions["diagrams"].empty();
-    const nlohmann::json* spArr = nullptr;
-    if (input.savedPlots.is_array() && !input.savedPlots.empty()) spArr = &input.savedPlots;
-    else if (input.savedPlots.is_object() && input.savedPlots.contains("plots") &&
-             input.savedPlots["plots"].is_array() && !input.savedPlots["plots"].empty()) {
-        spArr = &input.savedPlots["plots"];
+    // ---- Saved diagrams and plots: the only charts of a fluid a page can show
+    std::vector<std::string> plots;
+    if (input.diagramDefinitions.is_object() && input.diagramDefinitions.contains("diagrams") &&
+        input.diagramDefinitions["diagrams"].is_array()) {
+        static const std::map<std::string, std::string> kCharts = {
+            {"ph", "p-h diagram"}, {"Ts", "T-s diagram"}, {"hs", "h-s diagram"}, {"ps", "p-s diagram"}, {"prho", "p-rho diagram"},
+            {"Trho", "T-rho diagram"}, {"pT", "p-T diagram"}, {"Th", "T-h diagram"}, {"WT", "psychrometric chart"},
+            {"ThxW", "Mollier chart of humid air"}};
+        for (const auto& d : input.diagramDefinitions["diagrams"]) {
+            if (!d.is_object()) continue;
+            const std::string kind = d.contains("spec") && d["spec"].is_object() ? stringMember(d["spec"], "diagram") : "";
+            const auto chart = kCharts.find(kind);
+            plots.push_back("`<cs-plot ref=\"" + stringMember(d, "name") + "\"></cs-plot>`: " +
+                            (chart != kCharts.end() ? chart->second : kind + " diagram") + " of " + stringMember(d, "fluid"));
+        }
     }
-
-    if (hasDiagrams || spArr) {
-        os << "### Available plots (`<cs-plot ref=\"...\">`)\n\n";
-        if (hasDiagrams) {
-            for (const auto& d : input.diagramDefinitions["diagrams"]) {
-                if (!d.is_object()) continue;
-                std::string name = stringMember(d, "name");
-                std::string fluid = stringMember(d, "fluid");
-                std::string kind = d.contains("spec") && d["spec"].is_object() ? stringMember(d["spec"], "diagram") : "";
-                os << "- Diagram `ref=\"" << name << "\"`: fluid `" << fluid << "`, chart `" << kind << "`\n";
-            }
+    if (const nlohmann::json* saved = savedPlotArray(input.savedPlots)) {
+        for (const auto& p : *saved) {
+            if (!p.is_object()) continue;
+            const std::string kind = stringMember(p, "kind"), title = stringMember(p, "title");
+            plots.push_back("`<cs-plot ref=\"" + savedPlotRef(p) + "\"></cs-plot>`: " + (kind.empty() ? "" : kind + " ") + "plot" +
+                            (title.empty() ? "" : " \"" + title + "\""));
         }
-        if (spArr) {
-            for (const auto& p : *spArr) {
-                if (!p.is_object()) continue;
-                const std::string kind = stringMember(p, "kind");
-                os << "- Saved " << (kind.empty() ? "plot" : kind) << " plot `ref=\"" << savedPlotRef(p)
-                   << "\"`: " << stringMember(p, "title") << "\n";
-            }
-        }
+    }
+    os << "### Saved diagrams and plots\n\n";
+    if (plots.empty()) {
+        os << "None. The page cannot show a thermodynamic diagram.\n\n";
+    } else {
+        for (const auto& p : plots) os << "- " << p << "\n";
         os << "\n";
     }
 
@@ -2397,20 +2888,46 @@ std::string buildDashboardPrompt(const DashboardPromptInput& input) {
             if (s.is_string()) sweeps.push_back(s.get<std::string>());
         }
         os << "### Parametric study\n\n"
-           << "- Swept variable(s): " << joinList(sweeps) << " ("
-           << input.parametricStudy["runs"].size() << " converged runs)\n\n";
+           << input.parametricStudy["runs"].size() << " runs over " << joinList(sweeps)
+           << ": `<cs-plot source=\"parametric\" x=\"" << (sweeps.empty() ? "x" : sweeps.front())
+           << "\" y=\"...\"></cs-plot>` plots any variable of the model over it.\n\n";
     }
 
     if (input.includeCode && !input.sourceCode.empty()) {
-        os << "### Model source (`" << modelLabel << ".eescode`)\n\n"
-           << "```ees\n" << input.sourceCode;
+        os << "### Code\n\n```ees\n" << input.sourceCode;
         if (input.sourceCode.back() != '\n') os << "\n";
         os << "```\n\n";
     }
 
+    // ---- The answer: what matters is said last, where a small model still has it in mind
+    os << "## Your answer\n\nThe request again: " << request << "\n\n"
+       << "1. First, in a few lines of text: follow the fluid through the code and list its path, component by component, with the "
+          "state point (or the variables) between two components. Then write one line for each component, sources and sinks too: its "
+          "cell, the pipes in, the pipes out. A recuperator has two pipes in and two out; the pipes of a splitter all have the "
+          "same temperature. Skip this when the page has no schematic.\n"
+       << "2. Then the complete page, from `<!doctype html>` to `</html>`, in one ```html block.\n\n"
+       << "Check before you answer:\n\n"
+       << "- Every variable is spelled as in the tables above"
+       << (inputs.empty() ? ".\n" : ", and every `<cs-input>` is one of the *Inputs*.\n")
+       << "- Everything the request asks for is on the page, and little else.\n"
+       << "- No number of the tables is typed in a label or a text (\"Heater 10 kW\"): it would not follow the inputs. Show it with `values` or `<cs-value>`.\n"
+       << "- The schematic follows the path you listed: every pipe is there once, and every unit has its own cell.\n";
+    if (plots.empty()) {
+        os << "- No thermodynamic diagram (T-s, p-h, ...): none is saved with this model, and you cannot draw one, since you do not have the "
+              "properties of the fluid. If the request asks for one, leave it out and write after the page: \"Save the diagram in "
+              "the Diagrams tab of CoolSolve, then generate the prompt again.\"\n";
+    } else {
+        os << "- Thermodynamic diagrams (T-s, p-h, ...) are only those of *Saved diagrams and plots*. Do not draw one yourself. If the "
+              "request asks for another one, leave it out and write after the page: \"Save this diagram in the Diagrams tab of "
+              "CoolSolve, then generate the prompt again.\"\n";
+    }
+    os << "- No CSS, no JavaScript, no external file.\n";
+
     if (input.includeCliCommands) {
-        std::string modelArg = input.modelFilePath.empty() ? (modelLabel + ".eescode") : input.modelFilePath;
-        os << "## Verify and export with the CoolSolve CLI\n\n"
+        const std::string modelArg = input.modelFilePath.empty() ? (modelLabel + ".eescode") : input.modelFilePath;
+        os << "\n## Verify and export with the CoolSolve CLI\n\n"
+           << "Save the page as `dashboards/" << dashName << ".html` next to the model. Check it, export it, open the export in a "
+              "browser and look at it; correct the page until it shows what the request asks for.\n\n"
            << "```bash\n"
            << "coolsolve --dashboard-check dashboards/" << dashName << ".html " << modelArg << "\n"
            << "coolsolve --dashboard-export dashboards/" << dashName << ".html " << modelArg

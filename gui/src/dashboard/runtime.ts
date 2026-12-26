@@ -15,11 +15,13 @@ import {
   setupButton,
   setupInput,
   setupStatus,
+  setupTable,
   setupValue,
 } from './elements';
 import { setupLayoutHelper } from './layout';
 import { createPlayerState, interpolateColumn, makePlayerController, setupPlayer } from './player';
 import { setupPlot } from './plots';
+import { setupSchematic } from './schematic';
 import { setupStage } from './stage';
 import { injectDefaultStyle } from './style';
 import type {
@@ -70,6 +72,27 @@ function restoreNaN(d: DashboardData): void {
   for (const run of d.parametric?.runs ?? []) {
     for (const k of Object.keys(run)) {
       if (run[k] === null) run[k] = NaN;
+    }
+  }
+}
+
+/** Classes of the default style that a page may write as elements. */
+const LAYOUT_CLASSES = ['cs-header', 'cs-page', 'cs-card', 'cs-kpis', 'cs-list', 'cs-inputs', 'cs-buttons'];
+
+/**
+ * `<cs-value name="T"/>`: HTML has no self-closing custom elements, the browser puts what follows inside it.
+ * The elements that hold no other element give it back.
+ */
+function closeElements(): void {
+  // <cs-list> for <div class="cs-list">
+  for (const el of Array.from(document.querySelectorAll(LAYOUT_CLASSES.join()))) el.classList.add(el.localName);
+  for (const el of Array.from(document.querySelectorAll('cs-value, cs-input, cs-status, cs-plot, cs-player, cs-table'))) {
+    if (el.children.length > 0) el.after(...Array.from(el.childNodes));
+  }
+  // A button may hold the markup of its label
+  for (const el of Array.from(document.querySelectorAll('cs-button'))) {
+    if (el.querySelector('cs-button, cs-status, cs-value, cs-input, cs-plot, div, section, button')) {
+      el.after(...Array.from(el.childNodes));
     }
   }
 }
@@ -417,6 +440,9 @@ function initRuntime(): void {
 
     if (builtShape === null) {
       builtShape = shape;
+      closeElements();
+      for (const el of Array.from(document.querySelectorAll('cs-schematic'))) setupSchematic(el as HTMLElement, env);
+      for (const el of Array.from(document.querySelectorAll('cs-table'))) setupTable(el as HTMLElement, env);
       for (const s of Array.from(document.querySelectorAll('cs-stage'))) setupStage(s as HTMLElement);
       for (const el of Array.from(document.querySelectorAll('cs-player'))) {
         setupPlayer(el as HTMLElement, playerState, env, playerController);
@@ -479,8 +505,11 @@ function initRuntime(): void {
       // A value still being typed is sent first
       if (e.target instanceof HTMLInputElement) e.target.blur();
       api.action('solve');
-    } else if (e.key === 'Escape' && hostStatus.state === 'solving') {
-      api.action('stop');
+    } else if (e.key === 'Escape') {
+      if (hostStatus.state === 'solving') api.action('stop');
+      // The first Escape leaves the field being edited, the next one the dashboard
+      else if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) e.target.blur();
+      else post({ type: 'close' });
     }
   });
 

@@ -374,6 +374,8 @@ static int run(int argc, char* argv[]) {
         fs::path diagPath = !diagramFile.empty() ? fs::path(diagramFile) : (modelDir / "diagrams.json");
         checkCtx.diagramDefinitions = loadOptionalJson(diagPath, "diagrams.json");
         checkCtx.savedPlots = loadOptionalJson(modelDir / "plots.json", "plots.json");
+        const auto solOpt = coolsolve::loadSolFile((modelDir / (fs::path(inputFile).stem().string() + ".sol")).string());
+        if (solOpt) checkCtx.numericVarsCI = &solOpt->variables;
 
         auto report = coolsolve::checkDashboard(*htmlOpt, checkCtx);
         // A Latin-1 page puts bytes that are not UTF-8 in the messages: replace them, do not throw
@@ -435,6 +437,7 @@ static int run(int argc, char* argv[]) {
         checkCtx.diagramDefinitions = dataIn.diagramDefinitions;
         checkCtx.savedPlots = dataIn.savedPlots;
         checkCtx.integralTable = dataIn.integralTable;
+        checkCtx.numericVarsCI = dataIn.numericVarsCI;
         for (const auto& issue : coolsolve::checkDashboard(dashboardHtml, checkCtx).issues) {
             if (issue.severity == coolsolve::CheckSeverity::Info) continue;
             std::cerr << "\033[33mwarning\033[0m";

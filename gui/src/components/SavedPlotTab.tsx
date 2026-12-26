@@ -262,8 +262,8 @@ export default function SavedPlotTab({ kind, refName }: SavedPlotTabProps) {
   }
 
   return (
-    <div className="dashboard-tab saved-plot-tab">
-      <div className="dashboard-tab-bar">
+    <div className="saved-plot-tab">
+      <div className="pane-bar">
         {renaming !== null ? (
           <span className="diagram-save-inline">
             <input
@@ -285,12 +285,12 @@ export default function SavedPlotTab({ kind, refName }: SavedPlotTabProps) {
             </button>
           </span>
         ) : (
-          <span className="dashboard-tab-title">
+          <span className="pane-bar-title">
             {kind === 'diagram' ? `${diagramDef!.name} (${diagramDef!.fluid}, ${diagramDef!.spec.diagram})` : (savedPlot!.title || savedPlot!.id)}
           </span>
         )}
 
-        <div className="dashboard-tab-actions">
+        <div className="pane-bar-actions">
           {kind === 'diagram' && (
             <button
               type="button"

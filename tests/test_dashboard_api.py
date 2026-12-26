@@ -410,7 +410,7 @@ def run_tests(base: str, repo_root: Path):
     pr_txt = pr_j.get("prompt", "")
     check(
         "POST /api/v1/dashboards/prompt returns contract, variables, diagram ref, and code",
-        st == 200 and "Show COP and ph" in pr_txt and "<cs-stage>" in pr_txt and "`COP`" in pr_txt and 'ref="ph"' in pr_txt and "```ees" in pr_txt,
+        st == 200 and "Show COP and ph" in pr_txt and "<cs-schematic>" in pr_txt and "`COP`" in pr_txt and 'ref="ph"' in pr_txt and "```ees" in pr_txt,
         f"status={st}, len={len(pr_txt)}",
     )
 

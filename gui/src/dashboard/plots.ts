@@ -428,6 +428,13 @@ function plotlyHost(el: HTMLElement): HTMLElement {
   return host;
 }
 
+/** The toolbar of a chart shows on hover; without a mouse Plotly would leave it over the legend. */
+const plotConfig = () => ({
+  responsive: true,
+  displaylogo: false,
+  displayModeBar: window.matchMedia('(hover: hover)').matches ? ('hover' as const) : false,
+});
+
 function renderPlotlyLine(
   el: HTMLElement,
   plotly: PlotlyGlobal,
@@ -456,8 +463,7 @@ function renderPlotlyLine(
   );
 
   void plotly.react(host, built.data, { ...built.layout, uirevision: 'keep' }, {
-    responsive: true,
-    displaylogo: false,
+    ...plotConfig(),
     modeBarButtonsToRemove: ['lasso2d', 'select2d'],
   });
 
@@ -529,7 +535,7 @@ function renderPlotlyContour(
     readPlotTheme(),
   );
 
-  void plotly.react(host, built.data, { ...built.layout, uirevision: 'keep' }, { responsive: true, displaylogo: false });
+  void plotly.react(host, built.data, { ...built.layout, uirevision: 'keep' }, plotConfig());
 }
 
 // ------------------------------------------------ series resolution helpers
@@ -574,7 +580,12 @@ function resolveColumnsPlot(
   } else {
     if (!data?.integral) return noResults('integral table');
     xname = saved?.x || el.getAttribute('x') || data.integral.var;
-    getSeries = (col) => env.getColumn(col) ?? null;
+    // An input is constant during the integration: a horizontal line
+    const rows = data.integral.columns[data.integral.var]?.length ?? 0;
+    getSeries = (col) => {
+      const rec = env.getVar(col);
+      return env.getColumn(col) ?? (rec?.input && typeof rec.value === 'number' ? Array<number>(rows).fill(rec.value) : null);
+    };
   }
 
   if (!xname || ynames.length === 0) {
@@ -638,8 +649,9 @@ function resolveColumnsPlot(
   return {
     title: el.getAttribute('title') || saved?.title || '',
     xlabel: axisLabel(xname, x.unit),
+    // The legend names the curves of a plot with several
     ylabel: sameUnit
-      ? axisLabel(ynames.join(', '), ys[0].unit)
+      ? (ynames.length > 1 && prettyUnit(ys[0].unit)) || axisLabel(ynames.join(', '), ys[0].unit)
       : ynames.map((n, j) => axisLabel(n, ys[j].unit)).join(', '),
     logx: el.hasAttribute('log-x') || !!saved?.logX,
     logy: el.hasAttribute('log-y') || !!saved?.logY,
