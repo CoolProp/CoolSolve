@@ -40,8 +40,10 @@ bool isValidDashboardAssetName(const std::string& filename);
 /// Full text of `docs/dashboards.md` embedded in every build.
 std::string dashboardContractDoc();
 
-/// The LLM authoring contract extracted between `<!-- prompt:begin -->` and `<!-- prompt:end -->`.
-std::string dashboardPromptContract();
+/// A part of `docs/dashboards.md` written for LLM prompts, between `<!-- NAME:begin -->` and `<!-- NAME:end -->`:
+/// "prompt" (the guide: blocks, a complete example), "prompt-dynamic" (integral models), "prompt-reference" (the full
+/// contract, for coding agents). Empty when there is none.
+std::string dashboardPromptPart(const std::string& name = "prompt");
 
 /// Embedded `coolsolve-dashboard.js` runtime (empty optional on CLI-only builds without GUI assets).
 std::optional<std::string> getDashboardRuntimeJs();
@@ -194,6 +196,8 @@ struct DashboardCheckContext {
     nlohmann::json diagramDefinitions;
     nlohmann::json savedPlots;
     const IntegralTable* integralTable = nullptr;
+    /// Optional solution: shows a splitter whose pipes have different temperatures.
+    const std::map<std::string, double, CaseInsensitiveLess>* numericVarsCI = nullptr;
     nlohmann::json parametricStudy;
     /// Optional set of available asset filenames (relative to `assets/`, e.g. `"schematic.svg"`).
     /// When `checkAssets` is true, references to missing local assets are warned.
@@ -271,10 +275,11 @@ struct DashboardPromptInput {
  * @brief Build the Markdown prompt for an LLM assistant (or coding agent) to
  *        author a CoolSolve dashboard for a model.
  *
- * Uses the canonical contract from `docs/dashboards.md` (`dashboardPromptContract()`),
- * lists every valid variable, unit, solved/sol value, input flag, diagram, saved
- * plot, and integral column, and optionally appends the model code and CLI
- * validation commands.
+ * Written so that a simple chatbot gets a good page in one answer: a short guide with one
+ * complete example (`dashboardPromptPart()`), then the model (inputs, results, arrays as
+ * tables, saved diagrams and plots, integral columns, code), and last the request again with
+ * the points to respect. `includeCliCommands` (a coding agent) adds the full contract and the
+ * commands that check and render the page.
  */
 std::string buildDashboardPrompt(const DashboardPromptInput& input);
 

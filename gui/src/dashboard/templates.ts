@@ -29,7 +29,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplateOption[] = [
   {
     id: 'schematic',
     title: 'Values on a schematic',
-    description: 'Responsive <cs-stage> canvas with starter SVG layout and placed value badges (press L to drag).',
+    description: 'Flow diagram drawn from its units and pipes (<cs-schematic>), inputs, and key output values.',
   },
   {
     id: 'animation',
@@ -73,198 +73,114 @@ function buildInputMarkup(vars: VariableInfo[], maxCount = 6): string {
     .join('\n');
 }
 
+/** The first results of the model, or its first variables when all are inputs. */
+function mainOutputs(vars: VariableInfo[], maxCount: number): VariableInfo[] {
+  const outputs = vars.filter((v) => !v.isImposed);
+  return (outputs.length > 0 ? outputs : vars).slice(0, maxCount);
+}
+
+const DISPLAY_UNITS: Record<string, string> = { Pa: 'bar', W: 'kW', J: 'kJ', 'J/kg': 'kJ/kg', 'J/kg-K': 'kJ/kg-K' };
+
 function buildOutputMarkup(vars: VariableInfo[], maxCount = 8): string {
-  const outputs = vars.filter((v) => !v.isImposed).slice(0, maxCount);
-  const chosen = outputs.length > 0 ? outputs : vars.slice(0, maxCount);
+  const chosen = mainOutputs(vars, maxCount);
   if (chosen.length === 0) {
     return '      <!-- Add <cs-value name="..."></cs-value> for model variables -->';
   }
   return chosen
-    .map((v) => `      <cs-value name="${escapeHtml(v.name)}" label="${escapeHtml(v.name)}" decimals="3"></cs-value>`)
+    .map((v) => {
+      const unit = DISPLAY_UNITS[v.units] ? ` unit="${DISPLAY_UNITS[v.units]}"` : '';
+      return `      <cs-value name="${escapeHtml(v.name)}" label="${escapeHtml(v.name)}"${unit}></cs-value>`;
+    })
     .join('\n');
 }
 
 /** Generate a ready-to-edit HTML dashboard pre-populated with the model's real variable names. */
 export function generateDashboardTemplate(kind: TemplateKind, ctx: TemplateModelContext): string {
-  const title = ctx.modelName || 'CoolSolve dashboard';
-  const inputsMarkup = buildInputMarkup(ctx.variables);
-  const outputsMarkup = buildOutputMarkup(ctx.variables);
-
-  const head = `<!doctype html>
+  const title = escapeHtml(ctx.modelName || 'CoolSolve dashboard');
+  const card = (size: string, heading: string, body: string) => `  <section class="cs-card${size && ` ${size}`}">
+    <h2>${heading}</h2>
+${body}
+  </section>`;
+  const inputs = card('cs-third', 'Inputs', `    <div class="cs-inputs">
+${buildInputMarkup(ctx.variables)}
+    </div>
+    <div class="cs-buttons">
+      <cs-button action="solve"></cs-button>
+      <cs-button action="update-guesses"></cs-button>
+      <cs-button action="reset-inputs"></cs-button>
+    </div>`);
+  const results = card('cs-two-thirds', 'Results', `    <div class="cs-list">
+${buildOutputMarkup(ctx.variables)}
+    </div>`);
+  const page = (...cards: string[]) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="coolsolve-dashboard" content="1">
-<title>${escapeHtml(title)}</title>
-<style>
-  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: var(--cs-bg); color: var(--cs-fg); }
-  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: .5em 1em; padding: 14px 18px 6px; }
-  h1 { font-size: 1.25em; margin: 0; }
-  h2 { font-size: 1em; margin: 0 0 10px; }
-  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; padding: 10px 18px 18px; }
-  .card { background: var(--cs-card); border: 1px solid var(--cs-line); border-radius: 10px; padding: 14px; }
-  .inputs, .kpi { display: grid; gap: 8px; }
-  .kpi { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
-  .kpi cs-value { display: flex; flex-direction: column; gap: 2px; }
-  .kpi .cs-num { font-size: 1.25em; font-weight: 600; }
-  .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-  .badge { background: color-mix(in srgb, var(--cs-card) 90%, transparent); border: 1px solid var(--cs-line); border-radius: 6px; padding: 4px 8px; }
-</style>
+<title>${title}</title>
 </head>
 <body>
 <cs-dashboard autosolve="false" theme="auto"></cs-dashboard>
 
-<header>
-  <h1>${escapeHtml(title)}</h1>
+<header class="cs-header">
+  <h1>${title}</h1>
   <cs-status></cs-status>
-</header>`;
+</header>
 
-  if (kind === 'blank') {
-    return `${head}
-
-<main>
-  <section class="card">
-    <h2>Inputs</h2>
-    <div class="inputs">
-${inputsMarkup}
-    </div>
-    <div class="buttons">
-      <cs-button action="solve"></cs-button>
-      <cs-button action="update-guesses"></cs-button>
-      <cs-button action="reset-inputs"></cs-button>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>Results</h2>
-    <div class="kpi">
-${outputsMarkup}
-    </div>
-  </section>
+<main class="cs-page">
+${cards.join('\n\n')}
 </main>
 
 <script src="coolsolve-dashboard.js"></script>
 </body>
 </html>
 `;
-  }
 
   if (kind === 'schematic') {
-    const placed = (ctx.variables.filter((v) => !v.isImposed).slice(0, 4).length > 0
-      ? ctx.variables.filter((v) => !v.isImposed).slice(0, 4)
-      : ctx.variables.slice(0, 4));
-    const coords = [
-      [180, 120],
-      [720, 120],
-      [720, 340],
-      [180, 340],
-    ];
-    const placedMarkup = placed
-      .map(
-        (v, idx) =>
-          `      <cs-value class="badge" x="${coords[idx][0]}" y="${coords[idx][1]}" anchor="center" name="${escapeHtml(v.name)}" label="${escapeHtml(v.name)}" decimals="2"></cs-value>`,
-      )
-      .join('\n');
-
-    return `${head}
-
-<main>
-  <section class="card" style="grid-column: 1 / -1;">
-    <!-- Press L on the dashboard to toggle the layout helper and drag labels into place -->
-    <cs-stage width="900" height="460">
-      <svg width="900" height="460" viewBox="0 0 900 460" aria-label="System schematic">
-        <rect x="60" y="60" width="780" height="340" rx="16" fill="none" stroke="var(--cs-line)" stroke-width="3"/>
-        <rect x="360" y="180" width="180" height="100" rx="10" fill="var(--cs-card)" stroke="var(--cs-muted)" stroke-width="2"/>
-        <text x="450" y="235" text-anchor="middle" fill="var(--cs-muted)" font-size="16" font-weight="600">Component</text>
-      </svg>
-${placedMarkup}
-    </cs-stage>
-  </section>
-
-  <section class="card">
-    <h2>Inputs</h2>
-    <div class="inputs">
-${inputsMarkup}
-    </div>
-    <div class="buttons">
-      <cs-button action="solve"></cs-button>
-      <cs-button action="update-guesses"></cs-button>
-    </div>
-  </section>
-</main>
-
-<script src="coolsolve-dashboard.js"></script>
-</body>
-</html>
-`;
+    const [a, b, c, d] = mainOutputs(ctx.variables, 4).map((v) => ` values="${escapeHtml(v.name)}"`);
+    const schematic = card('', 'Schematic', `    <!-- at="column,row"; type: pump, compressor, expander, valve, condenser, evaporator, tank, box, ... -->
+    <cs-schematic>
+      <cs-unit id="in" type="source" at="1,1" label="Inlet"></cs-unit>
+      <cs-unit id="pump" type="pump" at="2,1" label="Pump"${c ?? ''}></cs-unit>
+      <cs-unit id="hx" type="exchanger" at="3,1" label="Heat exchanger"${d ?? ''}></cs-unit>
+      <cs-unit id="out" type="sink" at="4,1" label="Outlet"></cs-unit>
+      <cs-pipe from="in" to="pump" state="1"${a ?? ''}></cs-pipe>
+      <cs-pipe from="pump" to="hx" state="2"${b ?? ''}></cs-pipe>
+      <cs-pipe from="hx" to="out" state="3"></cs-pipe>
+    </cs-schematic>`);
+    return page(schematic, results, inputs);
   }
 
   if (kind === 'animation') {
-    const xVar = ctx.integralTable?.integrationVar ?? 't';
-    const yCols = (ctx.integralTable?.columns ?? []).filter((c) => c !== xVar).slice(0, 2);
-    const yVar = yCols[0] || ctx.variables[0]?.name || 'y';
-    return `${head}
-
-<main>
-  <section class="card">
-    <h2>Trajectory</h2>
-    <cs-plot title="${escapeHtml(yVar)} vs ${escapeHtml(xVar)}" x="${escapeHtml(xVar)}" y="${escapeHtml(yVar)}" cursor></cs-plot>
-  </section>
-
-  <section class="card">
-    <h2>Live values</h2>
-    <div class="kpi">
-      <cs-value name="${escapeHtml(xVar)}" label="${escapeHtml(xVar)}" decimals="2"></cs-value>
-      <cs-value name="${escapeHtml(yVar)}" label="${escapeHtml(yVar)}" decimals="3"></cs-value>
+    const xVar = escapeHtml(ctx.integralTable?.integrationVar ?? 't');
+    const column = (ctx.integralTable?.columns ?? []).find((c) => c !== (ctx.integralTable?.integrationVar ?? 't'));
+    const yVar = escapeHtml(column ?? ctx.variables[0]?.name ?? 'y');
+    return page(
+      '  <section class="cs-card">\n    <cs-player duration="10"></cs-player>\n  </section>',
+      card('cs-two-thirds', `${yVar} over ${xVar}`, `    <cs-plot x="${xVar}" y="${yVar}" cursor></cs-plot>`),
+      card('cs-third', 'Live values', `    <div class="cs-kpis">
+      <cs-value name="${xVar}" label="${xVar}"></cs-value>
+      <cs-value name="${yVar}" label="${yVar}"></cs-value>
     </div>
-    <div class="buttons">
+    <div class="cs-buttons">
       <cs-button action="solve"></cs-button>
-    </div>
-  </section>
-
-  <section class="card" style="grid-column: 1 / -1;">
-    <cs-player duration="10"></cs-player>
-  </section>
-</main>
-
-<script src="coolsolve-dashboard.js"></script>
-</body>
-</html>
-`;
+    </div>`),
+    );
   }
 
-  // kind === 'diagram'
-  const firstDiag = ctx.diagrams[0]?.name;
-  const plotTag = firstDiag
-    ? `<cs-plot ref="${escapeHtml(firstDiag)}" width="640" height="440"></cs-plot>`
-    : '<!-- Save a diagram from the Diagrams tab first, then reference it here: <cs-plot ref="ph"></cs-plot> -->';
+  if (kind === 'diagram') {
+    const firstDiag = ctx.diagrams[0]?.name;
+    return page(
+      card('cs-two-thirds', 'Thermodynamic diagram', firstDiag
+        ? `    <cs-plot ref="${escapeHtml(firstDiag)}"></cs-plot>`
+        : '    <!-- Save a diagram on the Diagrams tab first, then show it here: <cs-plot ref="ph"></cs-plot> -->'),
+      inputs,
+      card('', 'Results', `    <div class="cs-list">
+${buildOutputMarkup(ctx.variables)}
+    </div>`),
+    );
+  }
 
-  return `${head}
-
-<main>
-  <section class="card">
-    <h2>Thermodynamic diagram</h2>
-    ${plotTag}
-  </section>
-
-  <section class="card">
-    <h2>Inputs &amp; KPIs</h2>
-    <div class="inputs">
-${inputsMarkup}
-    </div>
-    <div class="buttons">
-      <cs-button action="solve"></cs-button>
-      <cs-button action="update-guesses"></cs-button>
-    </div>
-    <div class="kpi" style="margin-top: 14px;">
-${outputsMarkup}
-    </div>
-  </section>
-</main>
-
-<script src="coolsolve-dashboard.js"></script>
-</body>
-</html>
-`;
+  return page(results, inputs);
 }

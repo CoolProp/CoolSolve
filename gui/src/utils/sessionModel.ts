@@ -37,14 +37,10 @@ export async function showSessionModel(): Promise<void> {
   if (dashResp.sessionId) store.setSessionId(dashResp.sessionId);
   store.setDashboards(dashResp.dashboards);
 
-  // If the previously selected bottom tab no longer exists in the loaded model, switch to Console
+  // Close the dashboard, or leave the bottom tab, that the loaded model does not have
   const ui = useUIStore.getState();
-  if (ui.bottomTab.startsWith('dashboard:')) {
-    const activeDash = ui.bottomTab.slice('dashboard:'.length);
-    if (!dashResp.dashboards.some((d) => d.name === activeDash)) {
-      ui.setBottomTab('console');
-    }
-  } else if (ui.bottomTab.startsWith('diagram:')) {
+  if (ui.openDashboard && !dashResp.dashboards.some((d) => d.name === ui.openDashboard)) ui.setOpenDashboard('');
+  if (ui.bottomTab.startsWith('diagram:')) {
     const activeDiag = ui.bottomTab.slice('diagram:'.length);
     if (!normDiagrams.diagrams.some((d) => d.name === activeDiag)) {
       ui.setBottomTab('console');

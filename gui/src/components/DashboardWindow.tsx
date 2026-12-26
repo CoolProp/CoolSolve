@@ -343,7 +343,7 @@ export default function DashboardWindow({ name }: DashboardWindowProps) {
         <span className={`dashboard-popup-status state-${status.state}`}>
           {status.message || (!editorOpen ? 'editor closed: solving the code of the last solve' : status.state)}
         </span>
-        <div className="dashboard-tab-actions">
+        <div className="pane-bar-actions">
           {!editorOpen && (
             <button
               type="button"

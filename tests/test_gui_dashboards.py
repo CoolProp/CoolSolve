@@ -208,8 +208,28 @@ def dashboard_html(title: str, body: str) -> str:
     )
 
 
+def pick(menu_button, item):
+    """Open a menu and click the item with this text; the promise ends after the click."""
+    return (
+        f"document.querySelector('{menu_button}').click();"
+        "new Promise(r => setTimeout(r, 100)).then(() => "
+        f"[...document.querySelectorAll('.dashboard-dropdown-item')].find(b => b.textContent.trim() === '{item}').click())"
+    )
+
+
 def tab(title):
-    return f"[...document.querySelectorAll('.dashboard-tab-btn')].find(b => b.title === '{title}').click()"
+    """One click in the Dashboards menu opens the dashboard."""
+    return pick(".dashboard-menu-wrap > .toolbar-btn", title)
+
+
+def more(item):
+    """An item of the '...' menu of the pane that shows a dashboard."""
+    return pick(".dashboard-overlay [aria-label=\"More actions\"]", item)
+
+
+COUNT = "+(document.querySelector('.dashboard-count-badge')?.textContent ?? 0)"
+OVERLAY = "!!document.querySelector('.dashboard-overlay')"
+CLOSE = "document.querySelector('.dashboard-overlay-close')?.click(); true"
 
 
 def click(action):
@@ -282,9 +302,11 @@ async def test_editor_side(base: str):
         await page.wait_for("!!document.querySelector('.toolbar')")
         await page.eval(f"sessionStorage.setItem('coolsolve_tab_session', '{sid}'); location.reload(); true")
         await asyncio.sleep(0.3)
-        await page.wait_for("document.querySelectorAll('.dashboard-tab-btn').length === 2")
+        await page.wait_for(COUNT + " === 2")
 
     async def open_dashboard(page):
+        await page.eval(CLOSE)
+        await asyncio.sleep(0.1)
         await page.eval(tab("Edit test"))
         ctx = await page.find_dashboard_session()
         await page.wait_for("!!document.querySelector('cs-input input')", session_id=ctx)
@@ -317,15 +339,16 @@ async def test_editor_side(base: str):
 
             # Unsaved mark and open mode, on the model as loaded
             ctx = await open_dashboard(page)
-            await page.eval(
-                "[...document.querySelectorAll('.dashboard-bar-btn')].find(b => b.textContent.includes('Always in window')).click()"
-            )
-            await page.wait_for("!!document.querySelector('.dashboard-bar-btn.active')")
+            await page.eval(more("Always open in a window"))
+            await page.wait_for("document.title.startsWith('* ')")
             html = await page.eval(
                 f"fetch('/api/v1/dashboards/main', {{headers: {{'X-CoolSolve-Session': '{sid}'}}}}).then(r => r.text())"
             )
-            check("'Always in window' rewrites the file and marks the model unsaved",
+            check("'Always open in a window' rewrites the file and marks the model unsaved",
                   'open="window"' in html and await page.eval("document.title.startsWith('* ')"), html[:200])
+
+            await page.eval(more("Open in this pane from now on"))
+            await asyncio.sleep(0.4)
 
             await page.eval(click("solve"), ctx)
             await page.wait_for(PILL + " === 'solved'", session_id=ctx)
@@ -335,12 +358,11 @@ async def test_editor_side(base: str):
             await page.wait_for(PILL + " === 'stale'", timeout=5.0, session_id=ctx)
             check("Changing an input without solving shows 'stale'", await page.eval(PILL, ctx) == "stale")
 
-            # Reset touches only what the dashboard changed, also after another tab was shown
+            # Reset touches only what the dashboard changed, also after it was closed
             await page.eval(
                 "{ const m = window.monaco.editor.getModels()[0];"
                 "m.setValue(m.getValue().replace('L_pipe = 1.50', 'L_pipe = 7.25')); } true"
             )
-            await page.eval("document.querySelectorAll('.bottom-panel-header .tab-btn')[0].click()")
             ctx = await open_dashboard(page)
             await page.eval(click("reset-inputs"), ctx)
             await page.wait_for(EDITOR_VALUE + ".includes('T_ev = 5 [C]')", timeout=5.0)
@@ -381,6 +403,22 @@ async def test_editor_side(base: str):
             )
             await page.eval("window.__refuse = {}; true")
 
+            # Escape in the dashboard leaves the field being edited, then closes the pane; ✕ closes it too
+            escape = "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); true"
+            await page.eval("document.querySelector('cs-input input[type=number]').focus(); true", ctx)
+            await page.eval(escape, ctx)
+            await asyncio.sleep(0.2)
+            still_open = await page.eval(OVERLAY)
+            await page.eval(escape, ctx)
+            await asyncio.sleep(0.2)
+            closed = not await page.eval(OVERLAY)
+            await page.eval(tab("Edit test"))
+            await page.wait_for(OVERLAY)
+            await page.eval(CLOSE)
+            await asyncio.sleep(0.1)
+            check("Escape and the close button close the dashboard", still_open and closed and not await page.eval(OVERLAY),
+                  f"open after the first Escape: {still_open}, closed by the second: {closed}")
+
             # Maximising keeps the editor and the Diagrams tab mounted
             await page.eval(type_line("w = 3\n"))
             dbl = "document.querySelector('.bottom-panel-header').dispatchEvent(new MouseEvent('dblclick', {bubbles: true})); true"
@@ -396,17 +434,15 @@ async def test_editor_side(base: str):
                   mounted and hidden and "w = 3" not in text, f"{mounted} {hidden} {text}")
 
             # Deleting asks first
-            menu_delete = (
-                "document.querySelector('.dashboard-menu-wrap > button').click();"
-                "new Promise(r => setTimeout(r, 200)).then(() => "
-                "document.querySelector('.dashboard-dropdown-item.danger').click())"
-            )
+            await page.eval(tab("Edit test"))
+            await page.wait_for(OVERLAY)
             await page.eval("window.__asked = ''; window.confirm = (m) => { window.__asked = m; return false; }; true")
-            await page.eval(menu_delete)
+            await page.eval(more("Delete"))
             await asyncio.sleep(0.4)
             check("Delete asks for confirmation and keeps the dashboard when refused",
                   "Delete" in await page.eval("window.__asked")
-                  and await page.eval("document.querySelectorAll('.dashboard-tab-btn').length") == 2)
+                  and await page.eval(COUNT) == 2)
+            await page.eval(CLOSE)
 
             # A rename cannot take the name of another saved plot
             await page.eval("[...document.querySelectorAll('.saved-plot-tab-btn')].find(b => b.textContent === 'bb').click()")
@@ -422,6 +458,14 @@ async def test_editor_side(base: str):
             await asyncio.sleep(0.5)
             names = await page.eval("[...document.querySelectorAll('.saved-plot-tab-btn')].map(b => b.textContent).join()")
             check("Renaming a saved plot to a used name is refused", names == "aa,bb", names)
+
+            # A failed solve says why, also when its residual is infinite (null in JSON)
+            await page.eval("window.monaco.editor.getModels()[0].setValue('T_ev = 5 [C]\\nx = T_ev/(x-1) + ln(-abs(x))\\n'); true")
+            ctx = await open_dashboard(page)
+            await page.eval(click("solve"), ctx)
+            await page.wait_for("/Block|connection/.test(document.querySelector('cs-status').textContent)", timeout=20.0, session_id=ctx)
+            said = await page.eval("document.querySelector('cs-status').textContent", ctx)
+            check("A solve that fails with an infinite residual says why", "Block" in said and "connection" not in said, said)
 
             # Stop from the dashboard ends a running solve
             await page.eval(
@@ -449,16 +493,20 @@ async def test_editor_side(base: str):
                     "location.href = '/?dashboard=main'; true"
                 )
                 await popup.wait_for("!!document.querySelector('.dashboard-popup-header')")
-                await page.wait_for("!!document.querySelector('.dashboard-popped-placeholder')", timeout=5.0)
                 await page.eval("location.reload(); true")
                 await asyncio.sleep(0.3)
-                await page.wait_for("document.querySelectorAll('.dashboard-tab-btn').length === 2")
-                await page.eval(tab("Edit test"))
-                await page.wait_for("!!document.querySelector('.dashboard-popped-placeholder')", timeout=5.0)
-                check(
-                    "A reloaded editor window learns that the dashboard is popped out",
-                    await page.eval("!!document.querySelector('.dashboard-popped-placeholder')"),
+                await page.wait_for(COUNT + " === 2")
+                await asyncio.sleep(0.5)
+                await page.eval("document.querySelector('.dashboard-menu-wrap > .toolbar-btn').click()")
+                await page.wait_for("!!document.querySelector('.dashboard-dropdown')")
+                marked = await page.eval(
+                    "[...document.querySelectorAll('.dashboard-dropdown-item')].filter(b => b.querySelector('.dashboard-item-hint'))"
+                    ".map(b => b.textContent.trim()).join()"
                 )
+                check("A reloaded editor window learns that the dashboard is popped out", marked == "Edit test", marked)
+                await page.eval("document.querySelector('.dashboard-menu-wrap > .toolbar-btn').click()")
+                await page.eval(tab("Leaves"))
+                await page.wait_for(OVERLAY)
 
                 await page.eval("document.querySelector('button[title^=\"New model\"]').click()")
                 await popup.wait_for("document.body.textContent.includes('was not found')", timeout=8.0)
@@ -466,10 +514,7 @@ async def test_editor_side(base: str):
                     "Pop-up reloads when the editor replaces the model",
                     await popup.eval("document.body.textContent.includes('was not found')"),
                 )
-                console_active = await page.eval(
-                    "document.querySelector('.bottom-panel-header .tab-btn.active')?.textContent"
-                )
-                check("New leaves the dashboard tab for the Console", console_active == "Console", str(console_active))
+                check("New closes the dashboard", not await page.eval(OVERLAY))
 
         async with open_page(base + "/?reconnect") as page:
             await page.wait_for("!!document.querySelector('.toolbar')")
@@ -480,8 +525,8 @@ async def test_editor_side(base: str):
         async with open_page(base + "/") as page:
             await page.wait_for("!!document.querySelector('.toolbar')")
             await asyncio.sleep(0.8)
-            count = await page.eval("document.querySelectorAll('.dashboard-tab-btn').length")
-            check("An empty editor shows no dashboard tab", count == 0, f"tabs={count}")
+            count = await page.eval(COUNT)
+            check("An empty editor lists no dashboard", count == 0, f"dashboards={count}")
     finally:
         server.shutdown()
         server.server_close()
@@ -772,10 +817,11 @@ async def run_browser_tests(base: str):
                 await main.wait_for("!!document.querySelector('.toolbar')")
                 await main.eval(FETCH_HOOK)
 
-                # 1. Dashboard tab & saved diagram tab appear automatically from disk-opened example
-                await main.wait_for("!!document.querySelector('.dashboard-tab-btn')")
-                tab_text = await main.eval("document.querySelector('.dashboard-tab-btn').textContent.trim()")
-                check("GUI shows dashboard bottom tab from disk model", "heat pump" in tab_text.lower(), f"tab={tab_text}")
+                # 1. The dashboard is in the menu, not in the lower pane; the saved diagram is a bottom tab
+                await main.wait_for(COUNT + " === 1")
+                tabs = await main.eval("document.querySelector('.bottom-panel-header').textContent")
+                check("The dashboard of the model on disk is in the menu and not in the lower pane",
+                      "heat pump" not in tabs.lower(), f"tabs={tabs}")
 
                 # Phase 4: saved diagram 'ph' from diagrams.json is a bottom tab rendering CoolPlot SVG
                 saved_diag_btn = await main.eval("document.querySelector('.saved-plot-tab-btn')?.textContent?.trim()")
@@ -794,8 +840,8 @@ async def run_browser_tests(base: str):
                 has_selector = await main.eval("!!document.querySelector('#diagram-def-select')")
                 check("Saving diagram copy creates 2nd bottom tab and Diagrams tab selector", bool(has_selector))
 
-                # 2. Click the dashboard tab and wait for sandboxed hosted iframe to boot
-                await main.eval("document.querySelector('.dashboard-tab-btn').click()")
+                # 2. One click in the menu opens the pane over the editor, with the sandboxed frame
+                await main.eval(tab("R134a heat pump cycle"))
                 dash_ctx = await main.find_dashboard_session()
                 check("Sandboxed iframe loads /d/{sid}/main.html in hosted mode", dash_ctx is not None)
 
@@ -851,8 +897,10 @@ async def run_browser_tests(base: str):
                     console_text[:200],
                 )
 
-                # Switch back to dashboard tab and test SVG data-cs-action="solve"
-                await main.eval("document.querySelector('.dashboard-tab-btn').click()")
+                # Close, open again and test SVG data-cs-action="solve"
+                await main.eval(CLOSE)
+                await asyncio.sleep(0.1)
+                await main.eval(tab("R134a heat pump cycle"))
                 dash_ctx2 = await main.find_dashboard_session()
                 solves = await main.eval("window.__solves")
                 await main.eval(
@@ -906,16 +954,18 @@ async def run_browser_tests(base: str):
                 await main.wait_for("!!document.querySelector('.dashboard-dropdown')")
                 await main.eval("[...document.querySelectorAll('.dashboard-dropdown-item')].find(b => b.textContent.includes('Add dashboard')).click()")
                 await main.wait_for("!!document.querySelector('.dash-modal')")
-                await main.wait_for("document.querySelector('.dash-code-box')?.value?.includes('<cs-stage>')", timeout=8.0)
+                await main.wait_for("document.querySelector('.dash-code-box')?.value?.includes('<cs-schematic>')", timeout=8.0)
+                hint = await main.eval("document.querySelector('.dash-hint').textContent")
+                check("The dialog names the saved diagrams that a dashboard can show", "can show: ph" in hint, hint)
                 check("Add dashboard dialog generates AI prompt with contract and model vars", True)
                 # Switch to 'From a template' route and add a dashboard directly
                 await main.eval("[...document.querySelectorAll('.dash-modal-tab')].find(b => b.textContent.includes('template')).click()")
                 await main.wait_for("!!document.querySelector('.dash-template-grid')")
                 await main.eval("[...document.querySelectorAll('.dash-modal-footer button')].find(b => b.textContent.includes('Add to model')).click()")
-                await main.wait_for("!document.querySelector('.dash-modal') && document.querySelectorAll('.dashboard-tab-btn').length === 2", timeout=10.0)
-                check("Adding dashboard from template creates & opens 2nd dashboard tab", True)
+                await main.wait_for("!document.querySelector('.dash-modal') && " + COUNT + " === 2 && " + OVERLAY, timeout=10.0)
+                check("Adding dashboard from template creates & opens the 2nd dashboard", True)
                 # Re-select the first dashboard ('main') before popup test
-                await main.eval("document.querySelector('.dashboard-tab-btn').click()")
+                await main.eval(tab("R134a heat pump cycle"))
                 await asyncio.sleep(0.3)
 
                 # 4c. Phase 3: String radio widget & autosolve test (CSL-0345 pattern)
@@ -954,8 +1004,8 @@ async def run_browser_tests(base: str):
                       location.reload();
                     })()""")
                     await asyncio.sleep(0.5)
-                    await sp.wait_for("!!document.querySelector('.dashboard-tab-btn')")
-                    await sp.eval("document.querySelector('.dashboard-tab-btn').click()")
+                    await sp.wait_for(COUNT + " === 1")
+                    await sp.eval(tab("Throttle"))
                     s_ctx = await sp.find_dashboard_session()
                     # A change made before the editor has loaded has no undo entry
                     await sp.wait_for("window.monaco?.editor?.getEditors().length > 0")

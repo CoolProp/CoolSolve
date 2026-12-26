@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 type RightTab = 'variables' | 'arrays' | 'config' | 'debug' | 'diagrams';
-/** Built-in bottom tabs plus dynamic `dashboard:<name>` and `plot:<ref>` tabs. */
+/** Built-in bottom tabs plus dynamic `diagram:<name>` and `plot:<ref>` tabs. */
 export type BottomTab = 'console' | 'sensitivity' | 'diagrams' | 'lookuptables' | 'integral' | (string & {});
 
 interface UIState {
@@ -11,6 +11,8 @@ interface UIState {
   bottomPanelOpen: boolean;
   bottomPanelMaximized: boolean;
   splitPosition: number; // percentage for left pane
+  /** The dashboard shown in the overlay pane over the editor, or '' (closed). */
+  openDashboard: string;
   /** Dashboards currently open in a pop-up window (name -> true). */
   poppedOutDashboards: Record<string, boolean>;
 
@@ -22,6 +24,7 @@ interface UIState {
   toggleBottomPanel: () => void;
   toggleBottomPanelMaximized: () => void;
   setSplitPosition: (pos: number) => void;
+  setOpenDashboard: (name: string) => void;
   setDashboardPoppedOut: (name: string, popped: boolean) => void;
 }
 
@@ -32,6 +35,7 @@ export const useUIStore = create<UIState>((set) => ({
   bottomPanelOpen: true,
   bottomPanelMaximized: false,
   splitPosition: 50,
+  openDashboard: '',
   poppedOutDashboards: {},
 
   setTheme: (theme) => {
@@ -50,6 +54,7 @@ export const useUIStore = create<UIState>((set) => ({
   toggleBottomPanel: () => set((s) => ({ bottomPanelOpen: !s.bottomPanelOpen, bottomPanelMaximized: false })),
   toggleBottomPanelMaximized: () => set((s) => ({ bottomPanelMaximized: !s.bottomPanelMaximized, bottomPanelOpen: true })),
   setSplitPosition: (pos) => set({ splitPosition: pos }),
+  setOpenDashboard: (name) => set({ openDashboard: name }),
   setDashboardPoppedOut: (name, popped) =>
     set((s) => {
       const next = { ...s.poppedOutDashboards };

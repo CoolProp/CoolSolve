@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { LayoutDashboard, ExternalLink, LineChart } from 'lucide-react';
+import { LineChart } from 'lucide-react';
 import Toolbar from './components/Toolbar';
 import CodeEditor from './components/CodeEditor';
 import VariableTable from './components/VariableTable';
@@ -11,7 +11,7 @@ import ParametricStudy from './components/ParametricStudy';
 import Console from './components/Console';
 import LookupTableEditor from './components/LookupTableEditor';
 import IntegralTable from './components/IntegralTable';
-import DashboardTab from './components/DashboardTab';
+import DashboardOverlay from './components/DashboardOverlay';
 import DashboardWindow from './components/DashboardWindow';
 import SavedPlotTab from './components/SavedPlotTab';
 import UsageStats from './components/UsageStats';
@@ -27,7 +27,6 @@ import { applyEditorInputChanges, buildHostStatus, executeEditorDashboardAction 
 import {
   broadcastSessionMessage,
   getSessionChannel,
-  openDashboardPopup,
   WINDOW_ID,
   type SessionChannelMessage,
 } from './utils/sessionChannel';
@@ -78,11 +77,11 @@ function MainApp() {
   const toggleBottomPanelMaximized = useUIStore((s) => s.toggleBottomPanelMaximized);
   const bottomTab = useUIStore((s) => s.bottomTab);
   const setBottomTab = useUIStore((s) => s.setBottomTab);
-  const poppedOutDashboards = useUIStore((s) => s.poppedOutDashboards);
+  const openDashboard = useUIStore((s) => s.openDashboard);
+  const setOpenDashboard = useUIStore((s) => s.setOpenDashboard);
   const setDashboardPoppedOut = useUIStore((s) => s.setDashboardPoppedOut);
 
   const sessionId = useModelStore((s) => s.sessionId);
-  const dashboards = useModelStore((s) => s.dashboards);
   const diagrams = useModelStore((s) => s.diagrams);
   const savedPlots = useModelStore((s) => s.savedPlots);
   const equationCount = useModelStore((s) => s.equationCount);
@@ -212,7 +211,7 @@ function MainApp() {
           break;
         case 'show-in-main':
           setDashboardPoppedOut(m.dashboard, false);
-          setBottomTab(`dashboard:${m.dashboard}`);
+          setOpenDashboard(m.dashboard);
           window.focus();
           break;
       }
@@ -239,7 +238,7 @@ function MainApp() {
       window.removeEventListener('pageshow', claimAsLatest);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [sessionId, setDashboardPoppedOut, setBottomTab]);
+  }, [sessionId, setDashboardPoppedOut, setOpenDashboard]);
 
   // Apply theme
   useEffect(() => {
@@ -256,7 +255,6 @@ function MainApp() {
     );
   }
 
-  const activeDashboardName = bottomTab.startsWith('dashboard:') ? bottomTab.slice('dashboard:'.length) : '';
   const activeSavedDiagramName = bottomTab.startsWith('diagram:') ? bottomTab.slice('diagram:'.length) : '';
   const activeSavedPlotId = bottomTab.startsWith('plot:') ? bottomTab.slice('plot:'.length) : '';
 
@@ -324,32 +322,6 @@ function MainApp() {
             </button>
           );
         })}
-        {dashboards.map((d) => {
-          const tabId = `dashboard:${d.name}`;
-          const isActive = bottomTab === tabId;
-          return (
-            <button
-              key={d.name}
-              className={`tab-btn dashboard-tab-btn ${isActive ? 'active' : ''}`}
-              onClick={() => {
-                if (isActive && bottomPanelOpen && d.open !== 'window') {
-                  toggleBottomPanel();
-                  return;
-                }
-                setBottomTab(tabId);
-                if (d.open === 'window' && !poppedOutDashboards[d.name]) {
-                  const win = openDashboardPopup(d, sessionId);
-                  if (win) setDashboardPoppedOut(d.name, true);
-                }
-              }}
-              title={d.title || d.name}
-            >
-              <LayoutDashboard size={12} />
-              <span>{d.title || d.name}</span>
-              {(d.open === 'window' || poppedOutDashboards[d.name]) && <ExternalLink size={11} />}
-            </button>
-          );
-        })}
       </div>
       {bottomPanelOpen && (
         <>
@@ -359,7 +331,6 @@ function MainApp() {
           {bottomTab === 'integral' && <IntegralTable />}
           {activeSavedDiagramName && <SavedPlotTab kind="diagram" refName={activeSavedDiagramName} />}
           {activeSavedPlotId && <SavedPlotTab kind="plot" refName={activeSavedPlotId} />}
-          {activeDashboardName && <DashboardTab name={activeDashboardName} />}
         </>
       )}
     </div>
@@ -370,8 +341,9 @@ function MainApp() {
       {/* Toolbar */}
       <Toolbar />
 
-      {/* Main content: split vertically (top: editor+panel, bottom: console/dashboards). Maximising
+      {/* Main content: split vertically (top: editor+panel, bottom: console and plots). Maximising
           only hides the top half (CSS): remounting it would lose the editor's undo history */}
+      <div className="main-area">
       <SplitPane
         direction="vertical"
         defaultSize={bottomPanelOpen ? 70 : 96}
@@ -436,6 +408,9 @@ function MainApp() {
 
         {bottomPanelElement}
       </SplitPane>
+      {/* Over the editor, which stays mounted */}
+      {openDashboard && <DashboardOverlay key={openDashboard} name={openDashboard} />}
+      </div>
 
       {/* Status bar */}
       <div className="status-bar">

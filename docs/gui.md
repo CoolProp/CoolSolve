@@ -496,7 +496,7 @@ The "New" action clears all in-memory state while keeping the session alive.
 │                            │  └──────────────────────────────────────┘   │
 ├────────────────────────────┴─────────────────────────────────────────────┤
 │  BOTTOM PANEL (collapsible, tabbed)                                      │
-│  Console │ Parametric │ Lookup Tables │ Integral │ saved plots, dashboards│
+│  Console │ Parametric │ Lookup Tables │ Integral │ saved plots            │
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -526,7 +526,7 @@ Implemented in `Toolbar.tsx`.  All actions include keyboard shortcuts:
 | Toggle `{ }` Comment | `Ctrl+/` | Wrap/unwrap selection in brace comments |
 | Toggle `" "` Comment | `Ctrl+Shift+/` | Wrap/unwrap selection in double-quote comments |
 | Theme | — | Toggle light/dark theme (persisted in `localStorage`) |
-| Dashboards | — | Drop-down: the dashboards of the model, add or import one, export, check, delete (§6.12) |
+| Dashboards | — | Drop-down: the dashboards of the model, opened over the editor in one click; add or import one (§6.12) |
 
 ### 6.3 Code Editor (Left Pane) — `CodeEditor.tsx`
 
@@ -805,6 +805,9 @@ focus during a solve; the tab populates immediately once clicked.
 
 The user side is described in [Dashboards](dashboards.md#using-dashboards-in-the-gui). Architecture:
 
+- The *Dashboards* menu (`DashboardMenu.tsx`) opens a dashboard in one click in `DashboardOverlay.tsx`, a pane over
+  the editor area with the actions on the page (pop out, full screen, reload, export, check, delete), closed with
+  `Escape` or ✕. A dashboard with `open="window"`, or popped out, opens or raises its window instead.
 - `DashboardHost.tsx` frames `/d/{sid}/{name}.html` in an `<iframe sandbox="allow-scripts">` and talks to
   the runtime (`gui/src/dashboard/`, built apart from the GUI) with `postMessage`: it sends the data and the
   status, and receives actions and input changes, run one after the other (*stop* goes first).
@@ -817,7 +820,10 @@ The user side is described in [Dashboards](dashboards.md#using-dashboards-in-the
   Of several editor windows, the last focused one answers; when it closes, the others agree on one of them.
 - The GUI page sends `frame-src 'self'` (`index.html`), so that a dashboard cannot send its frame, with the
   model's data, to another site.
-- A reloaded tab whose editor starts empty shows no dashboard tabs.
+- A reloaded tab whose editor starts empty shows no dashboard.
+- `<cs-schematic>` (`schematic.ts`) draws a flow diagram from its units, placed on a coarse grid, and its pipes: it routes
+  the pipes at right angles around the units (Dijkstra on a lattice, with a cost for bends, crossings and shared
+  runs) and gives each label the cheapest free place. A page, and so a language model, writes no coordinates.
 
 ---
 

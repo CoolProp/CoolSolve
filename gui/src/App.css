@@ -237,8 +237,16 @@ body {
   min-height: 0;
 }
 
+.main-area {
+  position: relative;  /* the overlay pane of a dashboard covers it */
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
 .main-vertical-split {
   flex: 1;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -1584,7 +1592,7 @@ body {
 }
 
 /* ============================================================================
-   Dashboards (toolbar menu, bottom tabs, sandboxed host, pop-up window)
+   Dashboards (toolbar menu, overlay pane, sandboxed host, pop-up window)
    ============================================================================ */
 .dashboard-menu-wrap {
   position: relative;
@@ -1617,6 +1625,22 @@ body {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
   padding: 4px 0;
   z-index: 200;
+}
+
+.dashboard-dropdown.align-right {
+  left: auto;
+  right: 0;
+}
+
+.dashboard-overlay-close {
+  margin-left: 6px;
+}
+
+.dashboard-overlay > .dash-check-box {
+  max-height: 40%;
+  overflow-y: auto;
+  margin: 6px 10px;
+  flex-shrink: 0;
 }
 
 .dashboard-dropdown-section {
@@ -1666,14 +1690,13 @@ body {
   margin: 4px 0;
 }
 
-.dashboard-tab-btn,
 .saved-plot-tab-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
 
-.dashboard-tab {
+.saved-plot-tab {
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -1681,7 +1704,17 @@ body {
   background: var(--panel-bg);
 }
 
-.dashboard-tab-bar,
+.dashboard-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 100;  /* over the editor, under the menus of the toolbar */
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-bg);
+  outline: none;
+}
+
+.pane-bar,
 .dashboard-popup-header {
   display: flex;
   align-items: center;
@@ -1693,7 +1726,7 @@ body {
   min-height: 32px;
 }
 
-.dashboard-tab-title,
+.pane-bar-title,
 .dashboard-popup-title {
   font-size: 12px;
   font-weight: 600;
@@ -1703,12 +1736,12 @@ body {
   text-overflow: ellipsis;
 }
 
-.dashboard-tab-notice {
+.pane-bar-notice {
   font-size: 11px;
   color: var(--warning-color);
 }
 
-.dashboard-tab-actions {
+.pane-bar-actions {
   margin-left: auto;
   display: flex;
   align-items: center;
@@ -1760,8 +1793,7 @@ body {
   background: var(--bg-primary);
 }
 
-.dashboard-empty,
-.dashboard-popped-placeholder {
+.dashboard-empty {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -1771,11 +1803,6 @@ body {
   padding: 24px;
   color: var(--text-secondary);
   font-size: 13px;
-}
-
-.dashboard-popped-buttons {
-  display: flex;
-  gap: 8px;
 }
 
 .dashboard-popup-page {
@@ -2019,6 +2046,11 @@ body {
 .dash-code-box {
   font-family: 'Menlo', 'Monaco', 'Courier New', monospace;
   font-size: 11px !important;
+}
+
+.dash-hint {
+  margin: 0;
+  color: var(--text-muted);
 }
 
 .dash-options-row {

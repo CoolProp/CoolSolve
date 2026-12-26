@@ -210,7 +210,7 @@ async function solveEditorCode(debug: boolean, deepSearch: boolean, requestedBy?
                 for (const block of result.blockResults) {
                   if (!block.success) {
                     st.addConsoleLine(
-                      `    Block ${block.id}: ${block.status} (res=${block.maxResidual.toExponential(2)}) ${block.errorMessage}`,
+                      `    Block ${block.id}: ${block.status} (res=${block.maxResidual?.toExponential(2) ?? 'inf'}) ${block.errorMessage}`,
                     );
                   }
                 }

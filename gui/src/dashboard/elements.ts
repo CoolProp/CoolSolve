@@ -5,6 +5,8 @@
 
 import { parseColormap, sampleColormap } from './colormap';
 import { compileExpression, splitList } from './expr';
+import { parseItems } from './items';
+import { statePlaces } from './schematic';
 import type { RuntimeEnv } from './types';
 import { prettyUnit, unitScale } from './units';
 
@@ -277,6 +279,52 @@ function setupChoiceInput(
   enable();
   env.addStatusListener(enable);
   env.addDataListener(sync);
+}
+
+// ---------------------------------------------------------------- <cs-table>
+
+/** One row per index `i` of the arrays in `columns="T[i], P[i] in bar"`, named by `names="a; b; c"`, else by the pipe of the schematic with that state. */
+export function setupTable(el: HTMLElement, env: RuntimeEnv): void {
+  const spec = el.getAttribute('columns') ?? '';
+  const rowsAttr = el.getAttribute('rows') ?? '';
+  const rows = rowsAttr.split(',').flatMap((part) => {
+    const range = part.match(/^\s*(\d+)\s*(?:\.\.|-|:|to)\s*(\d+)\s*$/);
+    if (range) return Array.from({ length: Math.max(0, +range[2] - +range[1] + 1) }, (_, k) => +range[1] + k);
+    return /^\s*\d+\s*$/.test(part) ? [+part] : [];
+  });
+  if (rows.length === 0) env.addProblem(`<cs-table rows="${rowsAttr}">: the rows are written "1..8" or "1, 2, 5"`);
+  const named = el.getAttribute('names');
+  const names = named?.trim() ? named.split(';').map((s) => s.trim()) : rows.map((i) => statePlaces.get(String(i)) ?? '');
+  const items = rows.map((i) => parseItems(spec.replace(/\[\s*i\s*\]/gi, `[${i}]`), `<cs-table> row ${i}`, env));
+  const table = document.createElement('table');
+  table.className = 'cs-table';
+  const titleOf = (label: string) => label.replace(/\[\d+\]$/, ''); // a_x[1], of the first row
+  const head = table.createTHead().insertRow();
+  const body = table.createTBody();
+  head.innerHTML = `<th></th>${(items[0] ?? []).map((it) => `<th>${escapeHtml(titleOf(it.label))}</th>`).join('')}`;
+  const cells = rows.map((i, k) => {
+    const row = body.insertRow();
+    row.innerHTML = `<th><span class="cs-badge">${i}</span> ${escapeHtml(names[k] ?? '')}</th>`;
+    return items[k].map((it) => {
+      const cell = row.insertCell();
+      cell.title = it.source;
+      return cell;
+    });
+  });
+  el.textContent = '';
+  el.appendChild(table);
+  env.addUpdater(() => {
+    const shown = items.map((row) => row.map((it) => it.read()));
+    (items[0] ?? []).forEach((it, c) => {
+      // One unit for the column goes to its head
+      const units = new Set(shown.map((row) => row[c]?.unit ?? ''));
+      const unit = units.size === 1 ? [...units][0] : '';
+      head.cells[c + 1].textContent = titleOf(it.label) + (unit ? ` [${unit}]` : '');
+      shown.forEach((row, k) => {
+        if (row[c]) cells[k][c].textContent = row[c].number + (unit || !row[c].unit ? '' : ` ${row[c].unit}`);
+      });
+    });
+  });
 }
 
 // --------------------------------------------------------------- <cs-button>

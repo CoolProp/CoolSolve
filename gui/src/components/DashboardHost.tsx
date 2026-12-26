@@ -2,7 +2,7 @@
  * DashboardHost.tsx — Sandboxed iframe host (`sandbox="allow-scripts"`) and
  * ordered `postMessage` bridge for one dashboard (docs/plans/dashboards.md §9.2–9.3).
  *
- * Reused by both `DashboardTab` (bottom panel) and `DashboardWindow` (pop-up).
+ * Reused by both `DashboardOverlay` (pane over the editor) and `DashboardWindow` (pop-up).
  */
 
 import { useEffect, useRef, useCallback } from 'react';
@@ -21,6 +21,8 @@ export interface DashboardHostProps {
   status: HostStatusPayload;
   onAction: (action: string) => Promise<void>;
   onSetInput?: (values: Record<string, number | string>) => Promise<void>;
+  /** Escape was pressed in the dashboard. */
+  onClose?: () => void;
 }
 
 export default function DashboardHost({
@@ -32,6 +34,7 @@ export default function DashboardHost({
   status,
   onAction,
   onSetInput,
+  onClose,
 }: DashboardHostProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const readyRef = useRef(false);
@@ -41,11 +44,13 @@ export default function DashboardHost({
   const themeRef = useRef(theme);
   const onActionRef = useRef(onAction);
   const onSetInputRef = useRef(onSetInput);
+  const onCloseRef = useRef(onClose);
 
   statusRef.current = status;
   themeRef.current = theme;
   onActionRef.current = onAction;
   onSetInputRef.current = onSetInput;
+  onCloseRef.current = onClose;
 
   const postToIframe = useCallback((msg: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow;
@@ -94,6 +99,11 @@ export default function DashboardHost({
         // The data can take a while: a first message keeps the runtime from going standalone
         postToIframe({ type: 'status', status: statusRef.current });
         void pushData(true);
+        return;
+      }
+
+      if (msg.type === 'close') {
+        onCloseRef.current?.();
         return;
       }
 

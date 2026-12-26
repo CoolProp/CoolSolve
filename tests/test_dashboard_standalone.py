@@ -33,6 +33,7 @@ import functools
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -287,7 +288,7 @@ async def run_runtime_checks(page: Page, dist: Path, folder: Path):
         probs = await page.eval(problems)
         check(
             "units: an unconvertible unit keeps the model's one; degC and kJ/kg·K are known",
-            got["units"] == ["C", "40", "kJ/kg·K", "1.2"] and len(probs) == 2 and '"K" of y' in probs[0] and '"bar" of Tb' in probs[1],
+            got["units"] == ["°C", "40", "kJ/kg·K", "1.2"] and len(probs) == 2 and '"K" of y' in probs[0] and '"bar" of Tb' in probs[1],
             f"{got['units']} {probs}",
         )
         check("name= is one variable, whatever its characters; .5e-3 is a number", [got["odd"], got["num"]] == ["7", "1"], str(got))
@@ -304,11 +305,158 @@ async def run_runtime_checks(page: Page, dist: Path, folder: Path):
         )
         check(
             "y-unit converts each column by its own unit",
-            got["temp"] == [20, 25, 30] and [round(p, 9) for p in got["pres"]] == [1, 2, 3] and got["ytitle"] == "P [bar], Tb [C]",
+            got["temp"] == [20, 25, 30] and [round(p, 9) for p in got["pres"]] == [1, 2, 3] and got["ytitle"] == "P [bar], Tb [°C]",
             f"{got['temp']} {got['pres']} {got['ytitle']}",
         )
         check("x-range accepts \"lo; hi\"", got["xrange"] == [0, 120], str(got["xrange"]))
         check("band label on a log axis keeps the range", got["decades"][1] < 5, str(got["decades"]))
+
+        # The example of the AI prompt (docs/dashboards.md): its schematic, its table and its styles
+        guide = (Path(__file__).parent.parent / "docs" / "dashboards.md").read_text(encoding="utf-8")
+        example = re.search(r"<!-- prompt:begin -->.*?<body>(.*?)<script", guide, re.S).group(1)
+        example = re.sub(r"<cs-dashboard.*?</cs-dashboard>|<cs-plot.*?</cs-plot>", "", example)
+        cycle = {f"{q}[{i}]": var(v, u) for q, u, vals in (
+            ("T", "", (5, 80, 45, 0)), ("P", "Pa", (3e5, 1.6e6, 1.6e6, 3e5)),
+            ("h", "J/kg", (4.0e5, 4.5e5, 2.6e5, 2.6e5)), ("s", "J/kg-K", (1730, 1760, 1210, 1230)),
+        ) for i, v in enumerate(vals, 1)}
+        for i in range(1, 5):
+            cycle[f"T[{i}]"]["units"] = "°C"
+        others = {n: var(v, u, n in ("T_ev", "T_cd")) for n, v, u in (
+            ("COP", 3.8, ""), ("Q_dot_cd", 9500, "W"), ("Q_dot_ev", 7000, "W"), ("W_dot_cp", 2500, "W"), ("eta_s", 0.7, "-"),
+            ("T_ev", 0, "°C"), ("T_cd", 50, "°C"), ("T_w_su", 35, "°C"), ("T_w_ex", 45, "°C"), ("M_dot_w", 0.227, "kg/s"))}
+        await page.set_viewport(1280, 1400)
+        await standalone("example", example, data_doc({**cycle, **others}))
+        got = await page.eval(
+            """(() => {
+              const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
+              const all = (s) => [...document.querySelectorAll('cs-schematic ' + s)];
+              const hit = (a, b, d = 1) => a[0] < b[2] - d && b[0] < a[2] - d && a[1] < b[3] - d && b[1] < a[3] - d;
+              const bodies = all('.cs-body').map(box);
+              const labels = [...all('.cs-chip'), ...all('.cs-note')].map(box);
+              const over = [];
+              labels.forEach((a, i) => {
+                bodies.forEach((b) => { if (hit(a, b, 3)) over.push('label ' + i + ' on a unit'); });
+                labels.forEach((b, j) => { if (j > i && hit(a, b, 3)) over.push('label ' + i + ' on label ' + j); });
+              });
+              // Along a pipe: how many units it goes through
+              const through = all('.cs-line').map((p) => {
+                const m = p.getScreenCTM(), n = p.getTotalLength(), seen = new Set();
+                for (let l = 0; l <= n; l += 3) {
+                  const q = p.getPointAtLength(l).matrixTransform(m);
+                  bodies.forEach((b, k) => { if (q.x > b[0] && q.x < b[2] && q.y > b[1] && q.y < b[3]) seen.add(k); });
+                }
+                return seen.size;
+              });
+              const cards = [...document.querySelectorAll('.cs-card')].map(box);
+              return {
+                counts: [bodies.length, through.length, all('.cs-badge').length], over, through,
+                chip: all('.cs-chip .cs-num').slice(3, 6).map((e) => e.textContent),
+                head: [...document.querySelectorAll('.cs-table thead th')].map((e) => e.textContent),
+                row: [...document.querySelectorAll('.cs-table tbody tr')[1].cells].map((e) => e.textContent.trim()),
+                sameRow: cards[0][1] === cards[1][1] && cards[0][2] < cards[1][0],
+                wide: document.documentElement.scrollWidth <= innerWidth,
+              };
+            })()"""
+        )
+        probs = await page.eval(problems)
+        check("prompt example: no binding problem", probs == [], str(probs))
+        check("prompt example: 6 units, 6 pipes and 4 states are drawn", got["counts"] == [6, 6, 4], str(got["counts"]))
+        check("prompt example: no label covers a unit or another label", got["over"] == [], str(got["over"]))
+        check("prompt example: a pipe touches its two units only", got["through"] == [2] * 6, str(got["through"]))
+        check("prompt example: values in engineering units", got["chip"] == ["80 °C", "16 bar", "450 kJ/kg"], str(got["chip"]))
+        check(
+            "prompt example: <cs-table> has the unit in its head, its rows are named by the pipes",
+            got["head"] == ["", "T [°C]", "P [bar]", "h [kJ/kg]", "s [kJ/kg-K]"]
+            and got["row"] == ["2 Compressor → Condenser", "80", "16", "450", "1.76"],
+            f"{got['head']} {got['row']}",
+        )
+        fits = await page.eval("(() => { const t = document.querySelector('cs-table'); return [t.scrollWidth, t.clientWidth]; })()")
+        check("prompt example: the table fits in a half card", fits[0] <= fits[1], str(fits))
+        check("prompt example: cards side by side on a wide screen", got["sameRow"] and got["wide"], str(got))
+        await page.set_viewport(400, 900)
+        narrow = await page.eval(
+            "[document.documentElement.scrollWidth <= innerWidth,"
+            " document.querySelector('cs-schematic').scrollWidth > document.querySelector('cs-schematic').clientWidth]"
+        )
+        check("prompt example: on a phone the schematic scrolls, not the page", narrow == [True, True], str(narrow))
+
+        # What a language model gets wrong: the page still shows the rest
+        await standalone(
+            "sloppy",
+            '<p><cs-value id="a" name="x"/> <b id="after">text</b></p><cs-button action="solve"/><div id="d">kept</div>'
+            '<cs-schematic><cs-unit id="u" type="rocket" label="U"/><cs-unit id="v" at="1,1"/>'
+            '<cs-pipe from="u" to="v"/><cs-pipe from="u" to="w"/></cs-schematic>'
+            '<cs-list id="l"><cs-value name="x"></cs-value><cs-value name="x"></cs-value></cs-list>',
+            data_doc({"x": var(2)}),
+        )
+        got = await page.eval(
+            "[document.querySelector('#a .cs-num').textContent, document.getElementById('after')?.textContent,"
+            " document.getElementById('d')?.textContent, document.querySelectorAll('cs-schematic .cs-body').length,"
+            " document.querySelectorAll('cs-schematic .cs-line').length, getComputedStyle(document.getElementById('l')).display]"
+        )
+        probs = await page.eval(problems)
+        check("self-closed elements do not swallow what follows", got[:3] == ["2", "text", "kept"], str(got))
+        check(
+            "a schematic with errors draws what it can and names the errors",
+            got[3:5] == [2, 1] and len(probs) == 3 and any('"rocket"' in p for p in probs) and any('no unit "w"' in p for p in probs),
+            f"{got} {probs}",
+        )
+        check("<cs-list> stands for <div class='cs-list'>", got[5] == "grid", str(got[5]))
+
+        # Cells: column 0, and a second unit in a cell goes beside it; the generator of an absorption machine
+        await standalone(
+            "cells",
+            '<cs-schematic><cs-unit id="a" type="absorber" at="1,1"></cs-unit><cs-unit id="g" type="generator" at="2,1"></cs-unit>'
+            '<cs-unit id="s" type="source" at="0,1"></cs-unit><cs-unit id="b" type="box" at="2,1"></cs-unit>'
+            '<cs-pipe from="s" to="a" color="heat"></cs-pipe><cs-pipe from="a" to="g"></cs-pipe><cs-pipe from="g" to="b"></cs-pipe></cs-schematic>',
+            data_doc({"x": var(2)}),
+        )
+        got = await page.eval(
+            """(() => {
+              const box = [...document.querySelectorAll('cs-schematic .cs-body')].map((e) => e.getBoundingClientRect());
+              const [a, g, s, b] = box.map((r) => [r.left + r.width / 2, r.top + r.height / 2]);
+              return { order: s[0] < a[0] && a[0] < g[0], apart: [Math.abs(b[0] - g[0]), Math.abs(b[1] - g[1])],
+                       same: box[0].height === box[1].height,
+                       dashed: [...document.querySelectorAll('.cs-line')].map((e) => getComputedStyle(e).strokeDasharray !== 'none') };
+            })()"""
+        )
+        probs = await page.eval(problems)
+        check("column 0 is left of column 1", got["order"], str(got))
+        near, far = sorted(got["apart"])
+        check("the second unit of a cell goes to a free cell beside it", near < 1 and 50 < far < 300 and len(probs) == 1, f"{got} {probs}")
+        check("a heat arrow is dashed, a pipe is not", got["dashed"] == [True, False, False], str(got))
+        check("a generator with an absorber is a vessel", got["same"], str(got))
+
+        # Units: a variable without one is in SI; ratios of kg; constants among the curves
+        await standalone(
+            "si",
+            '<cs-value id="q" name="Q" unit="kW"></cs-value><cs-value id="m" name="M" unit="kg/s"></cs-value>'
+            '<cs-value id="w" name="w" unit="kg/kg" decimals="4"></cs-value><cs-value id="g" name="Ma" unit="g/s"></cs-value><cs-value id="z" name="Q" unit="furlong"></cs-value>'
+            '<cs-value id="u" name="UA" unit="W/K"></cs-value><cs-value id="x" name="x" unit="%" decimals="1"></cs-value><cs-value id="c" name="T"></cs-value>'
+            '<cs-table rows="1..2" columns="a_x[i], a_y[i] in kW" names="first; second"></cs-table>'
+            '<cs-plot id="p" x="t" y="T, T_amb"></cs-plot>',
+            data_doc(
+                {"Q": var(3109409.1), "M": var(3.5), "UA": var(20, "W/C"), "x": var(58.31, "mass %"),
+                 "a_x[1]": var(1, "J"), "a_x[2]": var(2, "J"), "a_y[1]": var(1000, "W"), "a_y[2]": var(2000, "W"), "w": var(0.0095, "kg water/kg dry air"), "Ma": var(0.5, "kg/s dry air"), "T_amb": var(20, "C", True), "T": var(30, "C")},
+                integral={"var": "t", "units": {"t": "s", "T": "C"}, "columns": {"t": [0.0, 1.0, 2.0], "T": [10.0, 20.0, 30.0]}},
+            ),
+        )
+        got = await page.eval(
+            "[['q', 'm', 'w', 'g'].map((i) => document.querySelector('#' + i + ' .cs-num').textContent + ' '"
+            " + document.querySelector('#' + i + ' .cs-unit').textContent),"
+            " document.querySelector('#p .js-plotly-plot').data.slice(0, 2).map((d) => [d.name, ...d.y]),"
+            " document.querySelector('#p .js-plotly-plot').layout.yaxis.title.text]"
+        )
+        probs = await page.eval(problems)
+        got = [*got[0], *got[1:]]
+        shown = await page.eval(
+            "[document.querySelector('#x').textContent.trim(), ...['u', 'c'].map((i) => document.querySelector('#' + i + ' .cs-unit').textContent),"
+            " ...[...document.querySelectorAll('.cs-table thead th')].map((e) => e.textContent), document.querySelector('.cs-table tbody th').textContent]"
+        )
+        check("mass % is %, W/C is W/K, C is shown as °C, a column has the name of its array", shown == ["58.3%", "W/K", "°C", "", "a_x [J]", "a_y [kW]", "1 first"], str(shown))
+        check("a variable without a unit is in SI", got[:2] == ["3109 kW", "3.5 kg/s"] and len(probs) == 1 and "furlong" in probs[0], f"{got} {probs}")
+        check("kg water/kg dry air is kg/kg, kg/s dry air is kg/s", got[2:4] == ["0.0095 kg/kg", "500 g/s"], str(got[2:4]))
+        check("an input among the curves is a horizontal line", got[4] == [["T", 10, 20, 30], ["T_amb", 20, 20, 20]] and got[5] == "°C", str(got[4:]))
 
         # Placement, player, keyboard, layout helper
         await page.set_viewport(600, 400)

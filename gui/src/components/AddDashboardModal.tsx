@@ -6,9 +6,10 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { X, Copy, Check, Sparkles, FileCode, Upload, Download, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { X, Copy, Check, Sparkles, FileCode, Upload, Download } from 'lucide-react';
 import { api } from '../api/client';
 import type { DashboardCheckReport } from '../api/types';
+import DashboardCheckBox from './DashboardCheckBox';
 import { useModelStore } from '../stores/modelStore';
 import { useUIStore } from '../stores/uiStore';
 import {
@@ -33,6 +34,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
   const modelName = useModelStore((s) => s.modelName);
   const parsedVariables = useModelStore((s) => s.parsedVariables);
   const diagrams = useModelStore((s) => s.diagrams);
+  const savedPlots = useModelStore((s) => s.savedPlots);
   const integralTable = useModelStore((s) => s.integralTable);
   const dashboards = useModelStore((s) => s.dashboards);
   const setDashboards = useModelStore((s) => s.setDashboards);
@@ -40,7 +42,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
   const setDirty = useModelStore((s) => s.setDirty);
   const bumpDashboardsRevision = useModelStore((s) => s.bumpDashboardsRevision);
   const addConsoleLine = useModelStore((s) => s.addConsoleLine);
-  const setBottomTab = useUIStore((s) => s.setBottomTab);
+  const setOpenDashboard = useUIStore((s) => s.setOpenDashboard);
 
   const defaultName = useMemo(
     () => suggestUniqueRefName('main', dashboards.map((d) => d.name)),
@@ -59,7 +61,6 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
   const [promptCopied, setPromptCopied] = useState(false);
   const [pastedHtml, setPastedHtml] = useState('');
   const [checkReport, setCheckReport] = useState<DashboardCheckReport | null>(null);
-  const [fixupCopied, setFixupCopied] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -122,18 +123,14 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
     return () => window.clearTimeout(t);
   }, [pastedHtml]);
 
+  // A dashboard shows the diagrams and plots saved in the GUI, and no others
+  const charts = [...diagrams.diagrams.map((d) => d.name), ...savedPlots.map((p) => p.id)];
+
   const handleCopyPrompt = async () => {
     if (!promptText) return;
     await copyToClipboard(promptText);
     setPromptCopied(true);
     window.setTimeout(() => setPromptCopied(false), 1800);
-  };
-
-  const handleCopyFixup = async (rep: DashboardCheckReport | null) => {
-    if (!rep?.fixupPrompt) return;
-    await copyToClipboard(rep.fixupPrompt);
-    setFixupCopied(true);
-    window.setTimeout(() => setFixupCopied(false), 1800);
   };
 
   const saveDashboardAndOpen = async (htmlRaw: string, assets: File[] = []) => {
@@ -157,7 +154,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
       setDashboards(list.dashboards);
       setDirty(true);
       bumpDashboardsRevision();
-      setBottomTab(`dashboard:${cleanName}`);
+      setOpenDashboard(cleanName);
       addConsoleLine(
         `>>> Added dashboard "${cleanName}" (${res.check.errors} error(s), ${res.check.warnings} warning(s))`,
       );
@@ -202,46 +199,6 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
       const rep = await syncEditorCode().then(() => api.checkDashboard(txt)).catch(() => null);
       setImportCheck(rep);
     }
-  };
-
-  const renderCheckSummary = (rep: DashboardCheckReport | null) => {
-    if (!rep) return null;
-    return (
-      <div className={`dash-check-box ${rep.ok ? 'ok' : 'has-errors'}`}>
-        <div className="dash-check-header">
-          {rep.ok && rep.warnings === 0 ? (
-            <span className="dash-check-ok">
-              <CheckCircle2 size={14} /> Check passed — no issues found
-            </span>
-          ) : (
-            <span className="dash-check-warn">
-              <AlertTriangle size={14} /> {rep.errors} error(s), {rep.warnings} warning(s), {rep.info} info
-            </span>
-          )}
-          {rep.fixupPrompt && (
-            <button
-              type="button"
-              className="dashboard-bar-btn"
-              onClick={() => { void handleCopyFixup(rep); }}
-            >
-              {fixupCopied ? <Check size={12} /> : <Copy size={12} />}
-              {fixupCopied ? 'Fix-up prompt copied' : 'Copy a fix-up prompt'}
-            </button>
-          )}
-        </div>
-        {rep.issues.length > 0 && (
-          <ul className="dash-check-list">
-            {rep.issues.slice(0, 12).map((iss, idx) => (
-              <li key={idx} className={`sev-${iss.severity}`}>
-                <strong>{iss.severity}</strong>
-                {iss.line > 0 ? ` (line ${iss.line})` : ''} <code>{iss.element}</code>: {iss.message}
-                {iss.suggestion ? <span className="dash-check-sugg"> — {iss.suggestion}</span> : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    );
   };
 
   return (
@@ -303,6 +260,11 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
                   onChange={(e) => setUserRequest(e.target.value)}
                   placeholder="e.g. the cycle on a schematic with T, P and h at each state, COP in big, sliders for T_ev and T_cond, and the p-h diagram"
                 />
+                <p className="dash-hint">
+                  {charts.length > 0
+                    ? `Diagrams and plots it can show: ${charts.join(', ')}.`
+                    : 'No diagram or plot is saved yet. To show one, first save it on the Diagrams, Parametric or Integral tab.'}
+                </p>
               </div>
 
               <div className="dash-options-row">
@@ -357,7 +319,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
                 />
               </div>
 
-              {renderCheckSummary(checkReport)}
+              {checkReport && <DashboardCheckBox report={checkReport} />}
 
               <div className="dash-modal-footer">
                 <button type="button" className="toolbar-btn" onClick={onClose}>
@@ -440,7 +402,7 @@ export default function AddDashboardModal({ onClose }: AddDashboardModalProps) {
                 )}
               </div>
 
-              {renderCheckSummary(importCheck)}
+              {importCheck && <DashboardCheckBox report={importCheck} />}
 
               <div className="dash-modal-footer">
                 <button type="button" className="toolbar-btn" onClick={onClose}>

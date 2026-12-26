@@ -99,7 +99,8 @@ export default function Toolbar() {
       const res = await api.newModel();
       clearModel();
       broadcastSessionMessage(useModelStore.getState().sessionId, { type: 'model-changed', from: WINDOW_ID });
-      // The dashboard, diagram and plot tabs (`kind:name`) went with the model
+      // The dashboard, and the diagram and plot tabs (`kind:name`), went with the model
+      useUIStore.getState().setOpenDashboard('');
       if (useUIStore.getState().bottomTab.includes(':')) useUIStore.getState().setBottomTab('console');
       setCanGoBack(res.hadContent);
       addConsoleLine('>>> New model');
